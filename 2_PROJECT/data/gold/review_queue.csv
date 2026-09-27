@@ -1,0 +1,2 @@
+queue_id,priority,rule,reason,recommended_action,human_decision
+Q001,P1,SCHEMA_REQUIRED_COLUMNS,missing:coverage_type,HOLD_AND_REVIEW,PENDING

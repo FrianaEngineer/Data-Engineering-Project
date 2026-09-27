@@ -1,0 +1,8 @@
+{
+  "engine": "pandas runnable fallback",
+  "admission_rows": 5,
+  "joined_rows": 7,
+  "join_multiplier": 1.4,
+  "duplicate_dimension_keys": 1,
+  "pyspark_runtime": "OPTIONAL_DEPENDENCY_NOT_AVAILABLE"
+}
