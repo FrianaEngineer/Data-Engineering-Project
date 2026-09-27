@@ -5,6 +5,10 @@ p=pd.read_csv(ROOT/'data/bronze/patients.csv',keep_default_na=False)
 f=pd.read_csv(ROOT/'data/bronze/facilities.csv',keep_default_na=False)
 a=pd.read_csv(ROOT/'data/bronze/admissions.csv',keep_default_na=False)
 before=len(a)
+duplicated_rows=f[f.duplicated(subset=['facility_id'],keep=False)]
+print("Duplicated rows in facilities:")
+print(duplicated_rows)
+f=f.drop_duplicates(subset=['facility_id'],keep='first')
 joined=a.merge(f,on='facility_id',how='left')
 
 print(joined)
