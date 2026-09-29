@@ -68,16 +68,29 @@ def run():
     if not missing:
         patients.to_csv(SILVER/'patients.csv',index=False)
 
+
     facilities.drop_duplicates('facility_id',keep='first').to_csv(SILVER/'facilities.csv',index=False)
     qadm={str(x.get('admission_id','')) for x in quarantine if isinstance(x,dict)}
     trusted_adm=admissions[~admissions['admission_id'].astype(str).isin(qadm)].copy()
+# CODE ADDED TO make sure quarantine admissions dont show in decision_ready_admissions.csv
     
+    if(not missing):
+        for r in quarantine:
+            if('patient_id' in r and 'admission_id' not in r):
+                bad_id = r['patient_id']
+                trusted_adm= trusted_adm.loc[trusted_adm['patient_id']!= bad_id].copy()
+
+##############
     trusted_adm.to_csv(SILVER/'admissions.csv',index=False)
     pd.DataFrame(quarantine).to_csv(SILVER/'quarantine.csv',index=False)
     # Gold summary / queue
     high=sum(i['severity']=='HIGH' for i in issues); med=sum(i['severity']=='MEDIUM' for i in issues)
     release='RED' if high else ('YELLOW' if med else 'GREEN')
-    #show quarantine patients
+    # CODE ADDED TO show quarantine patients
+    if quarantine:
+        print("quarantined admissions:")
+        print(pd.DataFrame(quarantine))
+
     queue=pd.DataFrame([{
         'queue_id':f'Q{i+1:03d}','priority':'P1' if x['severity']=='HIGH' else 'P2',
         'rule':x['rule'],'reason':x['detail'],'recommended_action':'HOLD_AND_REVIEW' if x['severity']=='HIGH' else 'REVIEW',
