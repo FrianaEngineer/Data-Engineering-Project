@@ -72,6 +72,14 @@ def run():
     facilities.drop_duplicates('facility_id',keep='first').to_csv(SILVER/'facilities.csv',index=False)
     qadm={str(x.get('admission_id','')) for x in quarantine if isinstance(x,dict)}
     trusted_adm=admissions[~admissions['admission_id'].astype(str).isin(qadm)].copy()
+
+
+########
+    if missing:
+        quarantine.extend(admissions.to_dict('records'))
+        trusted_adm = admissions.iloc[0:0].copy()
+
+
 # CODE ADDED TO make sure quarantine admissions dont show in decision_ready_admissions.csv
     
     if(not missing):
