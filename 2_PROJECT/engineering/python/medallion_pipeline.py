@@ -78,7 +78,7 @@ def run():
     if missing:
         quarantine.extend(admissions.to_dict('records'))
         trusted_adm = admissions.iloc[0:0].copy()
-
+        print(admissions.iloc[0:0])
 
 # CODE ADDED TO make sure quarantine admissions dont show in decision_ready_admissions.csv
     

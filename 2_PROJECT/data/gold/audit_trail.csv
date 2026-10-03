@@ -1,4 +1,5 @@
 timestamp,stage,dataset,record_key,rule,status,detail
-2026-10-03T11:28:46.446799+00:00,BRONZE,patients,BATCH,SCHEMA_REQUIRED_COLUMNS,FAIL,missing:coverage_type
-2026-10-03T11:28:46.457935+00:00,VALIDATION,pack,BATCH,SCHEMA_REQUIRED_COLUMNS,FAIL,missing:coverage_type
-2026-10-03T11:28:46.457949+00:00,RELEASE,pack,BATCH,RELEASE_GATE,RED,"{""release_status"": ""RED"", ""high_issues"": 1, ""medium_issues"": 0, ""issue_count"": 1, ""human_review_required"": true, ""gold_rows"": 0}"
+2026-10-03T12:56:51.596614+00:00,VALIDATION,pack,BATCH,NOT_NULL,FAIL,coverage_type blank for P005
+2026-10-03T12:56:51.596733+00:00,VALIDATION,pack,BATCH,NOT_NULL,FAIL,source_run_id blank for P005
+2026-10-03T12:56:51.596735+00:00,VALIDATION,pack,BATCH,FACILITY_KEY_UNIQUE,FAIL,non-unique facility dimension key
+2026-10-03T12:56:51.596745+00:00,RELEASE,pack,BATCH,RELEASE_GATE,RED,"{""release_status"": ""RED"", ""high_issues"": 3, ""medium_issues"": 0, ""issue_count"": 3, ""human_review_required"": true, ""gold_rows"": 4}"
