@@ -1,5 +1,1 @@
 admission_id,patient_id,facility_id,admit_date,discharge_date,admission_type,length_of_stay,source_run_id
-A001,P001,F001,2026-01-03,2026-01-06,Emergency,3,RUN_D1
-A002,P002,F002,2026-01-08,2026-01-10,Urgent,2,RUN_D1
-A003,P003,F001,2026-01-14,2026-01-18,Elective,4,RUN_D1
-A004,P004,F003,2026-01-21,2026-01-26,Emergency,5,RUN_D1

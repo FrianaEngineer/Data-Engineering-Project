@@ -1,3 +1,4 @@
-patient_id,birth_date,sex,region,source_run_id,coverage_type
-P005,1992-07-01,M,South,,
-P005,1992-07-01,M,South,,
+patient_id,birth_date,sex,region,source_run_id,coverage_type,admission_id,facility_id,admit_date,discharge_date,admission_type,length_of_stay
+P005,1992-07-01,M,South,,,,,,,,
+P004,,,,RUN_D1,,A004,F003,2026-01-21,2026-01-26,Emergency,5
+P005,,,,RUN_D1,,A005,F002,2026-01-25,2026-01-45,Urgent,1

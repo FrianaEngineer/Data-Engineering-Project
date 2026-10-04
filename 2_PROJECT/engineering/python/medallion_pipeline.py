@@ -36,15 +36,29 @@ def run():
                 for _,r in bad.iterrows():
                     issues.append({'severity':'HIGH','rule':'NOT_NULL','detail':f'{c} blank for {r.get("patient_id","UNKNOWN")}'})
                     quarantine.append(dict(r))
-        # PK
-        if 'patient_id' in patients.columns and patients['patient_id'].duplicated().any():
-            issues.append({'severity':'HIGH','rule':'PATIENT_PK_UNIQUE','detail':'duplicate patient_id'})
+        # PK: quarantine every copy of a duplicated patient_id (can't tell which copy is correct)
+        if 'patient_id' in patients.columns:
+            dup=patients[patients['patient_id'].duplicated(keep=False)]
+            for pid,rows in dup.groupby('patient_id'):
+                issues.append({'severity':'HIGH','rule':'PATIENT_PK_UNIQUE','detail':f'duplicate patient_id {pid} ({len(rows)} rows)'})
+                quarantine.extend(rows.to_dict('records'))
     # Facility dimension uniqueness / join-cardinality protection
-    if facilities['facility_id'].duplicated().any():
-        issues.append({'severity':'HIGH','rule':'FACILITY_KEY_UNIQUE','detail':'non-unique facility dimension key'})
+    # quarantine admissions that point at an ambiguous facility_id
+    dup_fac=sorted(facilities.loc[facilities['facility_id'].duplicated(keep=False),'facility_id'].unique())
+    for fid in dup_fac:
+        hit=admissions[admissions['facility_id']==fid]
+        issues.append({'severity':'HIGH','rule':'FACILITY_KEY_UNIQUE','detail':f'duplicate facility_id {fid}; held admissions: {",".join(hit["admission_id"]) or "none"}'})
+        quarantine.extend(hit.to_dict('records'))
     # Temporal validity
-    ad=pd.to_datetime(admissions['admit_date'],errors='coerce')
-    dd=pd.to_datetime(admissions['discharge_date'],errors='coerce')
+    ad=pd.to_datetime(admissions['admit_date'],format='%Y-%m-%d',errors='coerce')
+    dd=pd.to_datetime(admissions['discharge_date'],format='%Y-%m-%d',errors='coerce')
+    # unparseable or blank dates become NaT, and NaT comparisons are always False,
+    # so they must be caught here or they slip past the discharge/admit check below
+    bad_date=admissions[ad.isna()|dd.isna()]
+    for i,r in bad_date.iterrows():
+        cols=[c for c,s in (('admit_date',ad),('discharge_date',dd)) if pd.isna(s[i])]
+        issues.append({'severity':'HIGH','rule':'DATE_VALID','detail':f'{r.admission_id} invalid {",".join(cols)}: '+', '.join(repr(r[c]) for c in cols)})
+        quarantine.append(dict(r))
     bad_time=admissions[dd<ad]
     for _,r in bad_time.iterrows():
         issues.append({'severity':'HIGH','rule':'DISCHARGE_AFTER_ADMIT','detail':f'{r.admission_id} discharge before admit'})
@@ -55,6 +69,11 @@ def run():
         for _,r in badlin.iterrows():
             issues.append({'severity':'HIGH','rule':'LINEAGE_REQUIRED','detail':f'{r.admission_id} missing source_run_id'})
             quarantine.append(dict(r))
+    # facility required: an admission with no facility_id can't be joined to the facility dimension
+    badfac=admissions[admissions['facility_id'].astype(str).str.strip()=='']
+    for _,r in badfac.iterrows():
+        issues.append({'severity':'HIGH','rule':'FACILITY_REQUIRED','detail':f'{r.admission_id} missing facility_id'})
+        quarantine.append(dict(r))
     # pack4 drift
     baseline_path=ROOT/'data/fixtures/baseline_admissions.csv'
     if baseline_path.exists():
@@ -69,7 +88,7 @@ def run():
         patients.to_csv(SILVER/'patients.csv',index=False)
 
 
-    facilities.drop_duplicates('facility_id',keep='first').to_csv(SILVER/'facilities.csv',index=False)
+    facilities[~facilities['facility_id'].isin(dup_fac)].to_csv(SILVER/'facilities.csv',index=False)
     qadm={str(x.get('admission_id','')) for x in quarantine if isinstance(x,dict)}
     trusted_adm=admissions[~admissions['admission_id'].astype(str).isin(qadm)].copy()
 
@@ -90,14 +109,18 @@ def run():
 
 ##############
     trusted_adm.to_csv(SILVER/'admissions.csv',index=False)
-    pd.DataFrame(quarantine).to_csv(SILVER/'quarantine.csv',index=False)
+    # a row can fail several rules (e.g. two blank columns); write it to quarantine once
+    quarantine_df=pd.DataFrame(quarantine).drop_duplicates()
+    quarantine_df.to_csv(SILVER/'quarantine.csv',index=False)
     # Gold summary / queue
     high=sum(i['severity']=='HIGH' for i in issues); med=sum(i['severity']=='MEDIUM' for i in issues)
     release='RED' if high else ('YELLOW' if med else 'GREEN')
+    # Release gate: a RED batch publishes no gold rows (trusted rows stay in silver for review)
+    gold_adm=trusted_adm.iloc[0:0].copy() if release=='RED' else trusted_adm
     # CODE ADDED TO show quarantine patients
     if quarantine:
         print("quarantined admissions:")
-        print(pd.DataFrame(quarantine))
+        print(quarantine_df)
 
     queue=pd.DataFrame([{
         'queue_id':f'Q{i+1:03d}','priority':'P1' if x['severity']=='HIGH' else 'P2',
@@ -106,12 +129,12 @@ def run():
     } for i,x in enumerate(issues)])
     queue.to_csv(GOLD/'review_queue.csv',index=False)
     summary={'release_status':release,'high_issues':high,'medium_issues':med,'issue_count':len(issues),
-             'human_review_required':release!='GREEN','gold_rows':len(trusted_adm)}
+             'human_review_required':release!='GREEN','gold_rows':len(gold_adm),'silver_trusted_rows':len(trusted_adm)}
     (GOLD/'release_summary.json').write_text(json.dumps(summary,indent=2))
     for i in issues: audit.append(audit_event('VALIDATION','pack','BATCH',i['rule'],'FAIL',i['detail']))
     audit.append(audit_event('RELEASE','pack','BATCH','RELEASE_GATE',release,json.dumps(summary)))
     pd.DataFrame(audit).to_csv(GOLD/'audit_trail.csv',index=False)
-    trusted_adm.to_csv(GOLD/'decision_ready_admissions.csv',index=False)
+    gold_adm.to_csv(GOLD/'decision_ready_admissions.csv',index=False)
     (OUT/'demo_result.json').write_text(json.dumps(summary,indent=2))
     return summary
 
