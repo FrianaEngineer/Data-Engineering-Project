@@ -1,3 +1,6 @@
-patient_id,field_changed,old_value,new_value,extract_date
-P002,coverage_type,Medicaid,Medicare,2026-01-02
-P002,coverage_type,Medicare,Medicaid,2026-01-03
+patient_id,field_changed,old_value,new_value,extract_date,patient_id_duplicated
+p006,patient_status,present,dropped,2026-01-02,no
+P004,patient_status,absent,inserted,2026-01-02,no
+P005,patient_status,absent,inserted,2026-01-02,"yes - birth_date differs (1949-01-30, 1960-01-30); sex differs (M, F); region differs (West, South); coverage_type differs (Commercial, Medicare)"
+P002,coverage_type,Medicaid,Medicare,2026-01-02,no
+P003,region,West,South,2026-01-02,no

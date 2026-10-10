@@ -1,14 +1,19 @@
 {
   "inserts": [
+    "P004",
     "P005"
   ],
   "updates": [
-    "P002"
+    "P002",
+    "P003"
   ],
   "unchanged": [
-    "P001",
-    "P003",
-    "P004"
+    "P001"
   ],
-  "reconciliation": 5
+  "reconciliation": 5,
+  "dropped": [],
+  "duplicated": [
+    "P005"
+  ],
+  "human_review_rows": 2
 }

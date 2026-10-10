@@ -1,0 +1,59 @@
+# Checks shared by the incremental load and the SCD build, so both flag patients the same way.
+import pandas as pd
+
+# Missing or blank values are written as MISSING so they can't be mistaken for real data.
+MISSING = 'MISSING'
+
+# Convert values to text so we can compare and save them consistently.
+def as_text(v):
+    return MISSING if v is None or pd.isna(v) or str(v).strip() == '' else str(v)
+
+# Parse a YYYY-MM-DD date. Anything else becomes NaT (not a time).
+def as_date(v):
+    return pd.to_datetime(v, format='%Y-%m-%d', errors='coerce')
+
+# The most common extract_date in a file is that day's batch date.
+def batch_date(df):
+    dates = df['extract_date'].dropna()
+    return as_text(dates.mode().iloc[0]) if len(dates) else MISSING
+
+# For each patient_id that appears more than once in a file, describe how the copies differ,
+# e.g. "yes - coverage_type differs (Commercial, Medicare)".
+def duplicate_status(raw):
+    status = {}
+    for k, rows in raw[raw['patient_id'].duplicated(keep=False)].groupby('patient_id'):
+        differs = [
+            f'{c} differs ({", ".join(rows[c].map(as_text).unique())})'
+            for c in rows.columns
+            if c != 'patient_id' and rows[c].map(as_text).nunique() > 1
+        ]
+        status[k] = 'yes - ' + ('; '.join(differs) if differs else 'identical rows')
+    return status
+
+# Check every row's birth_date, sex and extract_date. A column the file
+# doesn't have counts as MISSING for every row.
+def check_rows(raw, path, date):
+    flags = []
+    for _, r in raw.iterrows():
+        k = r['patient_id']
+        birth, sex, extract = as_text(r.get('birth_date')), as_text(r.get('sex')), as_text(r.get('extract_date'))
+
+        if birth == MISSING:
+            flags.append([k, 'missing_birth_date', f'birth_date is MISSING in {path}'])
+        elif pd.isna(as_date(birth)):
+            flags.append([k, 'invalid_birth_date', f'birth_date {birth!r} is not a YYYY-MM-DD date in {path}'])
+        elif extract != MISSING and as_date(birth) > as_date(extract):
+            flags.append([k, 'invalid_birth_date', f'birth_date {birth} is after extract_date {extract} in {path}'])
+
+        if sex == MISSING:
+            flags.append([k, 'missing_sex', f'sex is MISSING in {path}'])
+        elif sex not in ('M', 'F'):
+            flags.append([k, 'invalid_sex', f'sex is {sex!r}, expected M or F, in {path}'])
+
+        if extract == MISSING:
+            flags.append([k, 'missing_extract_date', f'extract_date is MISSING in {path}'])
+        elif pd.isna(as_date(extract)):
+            flags.append([k, 'invalid_extract_date', f'extract_date {extract!r} is not a YYYY-MM-DD date in {path}'])
+        elif extract != date:
+            flags.append([k, 'invalid_extract_date', f'extract_date {extract} does not match the batch date {date} of {path}'])
+    return [f + [date] for f in flags]

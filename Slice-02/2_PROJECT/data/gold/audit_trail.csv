@@ -1,0 +1,3 @@
+timestamp,stage,dataset,record_key,rule,status,detail
+2026-10-10T15:27:34.200152+00:00,SCD,data/fixtures/day2_patients.csv,P005,duplicated,QUARANTINED,"2 rows in data/fixtures/day2_patients.csv, birth_date differs (1949-01-30, 1960-01-30); sex differs (M, F); region differs (West, South); coverage_type differs (Commercial, Medicare)"
+2026-10-10T15:27:34.200463+00:00,SCD,data/fixtures/day2_patients.csv,P005,invalid_extract_date,QUARANTINED,extract_date 2026-01-03 does not match the batch date 2026-01-02 of data/fixtures/day2_patients.csv
