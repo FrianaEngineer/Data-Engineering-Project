@@ -1,6 +1,6 @@
 timestamp,stage,dataset,record_key,rule,status,detail
-2026-10-04T11:32:20.813189+00:00,VALIDATION,pack,BATCH,NOT_NULL,FAIL,coverage_type blank for P005
-2026-10-04T11:32:20.813317+00:00,VALIDATION,pack,BATCH,NOT_NULL,FAIL,source_run_id blank for P005
-2026-10-04T11:32:20.813319+00:00,VALIDATION,pack,BATCH,FACILITY_KEY_UNIQUE,FAIL,duplicate facility_id F003; held admissions: A004
-2026-10-04T11:32:20.813321+00:00,VALIDATION,pack,BATCH,DATE_VALID,FAIL,A005 invalid discharge_date: '2026-01-45'
-2026-10-04T11:32:20.813329+00:00,RELEASE,pack,BATCH,RELEASE_GATE,RED,"{""release_status"": ""RED"", ""high_issues"": 4, ""medium_issues"": 0, ""issue_count"": 4, ""human_review_required"": true, ""gold_rows"": 0, ""silver_trusted_rows"": 3}"
+2026-10-04T12:53:21.200389+00:00,VALIDATION,pack,BATCH,NOT_NULL,FAIL,coverage_type blank for P005
+2026-10-04T12:53:21.200655+00:00,VALIDATION,pack,BATCH,NOT_NULL,FAIL,source_run_id blank for P005
+2026-10-04T12:53:21.200659+00:00,VALIDATION,pack,BATCH,FACILITY_KEY_UNIQUE,FAIL,duplicate facility_id F003; held admissions: A004
+2026-10-04T12:53:21.200660+00:00,VALIDATION,pack,BATCH,DATE_VALID,FAIL,A005 invalid discharge_date: '2026-01-45'
+2026-10-04T12:53:21.200671+00:00,RELEASE,pack,BATCH,RELEASE_GATE,RED,"{""release_status"": ""RED"", ""high_issues"": 4, ""medium_issues"": 0, ""issue_count"": 4, ""human_review_required"": true, ""gold_rows"": 0}"

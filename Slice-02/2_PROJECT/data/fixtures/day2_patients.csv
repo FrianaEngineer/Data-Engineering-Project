@@ -1,5 +1,5 @@
-patient_id,region,coverage_type,extract_date
-P001,South,Medicare,2026-01-02
-P002,Northeast,Medicare,2026-01-02
-P003,West,Commercial,2026-01-02
-P004,Midwest,Medicare,2026-01-02
+patient_id,birth_date,sex,region,coverage_type,extract_date
+P001,1955-03-14,F,South,Medicare,2026-01-02
+P002,1968-07-22,M,Northeast,Medicare,2026-01-02
+P003,1990-11-05,F,West,Commercial,2026-01-02
+P004,1949-01-30,M,Midwest,Medicare,2026-01-02

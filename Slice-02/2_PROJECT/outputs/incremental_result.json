@@ -1,0 +1,14 @@
+{
+  "inserts": [
+    "P005"
+  ],
+  "updates": [
+    "P002"
+  ],
+  "unchanged": [
+    "P001",
+    "P003",
+    "P004"
+  ],
+  "reconciliation": 5
+}

@@ -1,5 +1,14 @@
+<<<<<<< HEAD
 patient_id,region,coverage_type,extract_date
 P001,South,Medicare,2026-01-03
 P002,Northeast,Medicaid,2026-01-03
 P004,Midwest,Medicare,2026-01-03
 P005,West,Commercial,2026-01-03
+=======
+patient_id,birth_date,sex,region,coverage_type,extract_date
+P001,1955-03-14,F,South,Medicare,2026-01-03
+P002,1968-07-22,M,Northeast,Medicaid,2026-01-03
+P003,1990-11-05,F,West,Commercial,2026-01-03
+P004,1949-01-30,M,Midwest,Medicare,2026-01-03
+P005,1983-06-18,F,South,Commercial,2026-01-03
+>>>>>>> ed94bcb (Refactor code structure for improved readability and maintainability)
