@@ -1,5 +1,2 @@
 queue_id,priority,rule,reason,recommended_action,human_decision
-Q001,P1,NOT_NULL,coverage_type blank for P005,HOLD_AND_REVIEW,PENDING
-Q002,P1,NOT_NULL,source_run_id blank for P005,HOLD_AND_REVIEW,PENDING
-Q003,P1,FACILITY_KEY_UNIQUE,duplicate facility_id F003; held admissions: A004,HOLD_AND_REVIEW,PENDING
-Q004,P1,DATE_VALID,A005 invalid discharge_date: '2026-01-45',HOLD_AND_REVIEW,PENDING
+Q001,P1,NOT_NULL,coverage_type blank for P001,HOLD_AND_REVIEW,PENDING

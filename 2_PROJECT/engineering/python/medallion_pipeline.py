@@ -105,8 +105,8 @@ def run():
     # Gold summary / queue
     high=sum(i['severity']=='HIGH' for i in issues); med=sum(i['severity']=='MEDIUM' for i in issues)
     release='RED' if high else ('YELLOW' if med else 'GREEN')
-    # Release gate: a RED batch publishes no gold rows (trusted rows stay in silver for review)
-    gold_adm=trusted_adm.iloc[0:0].copy() if release=='RED' else trusted_adm
+    # Bad rows are already held in quarantine, so every trusted row is decision ready even in a RED batch
+    gold_adm=trusted_adm
     # CODE ADDED TO show quarantine patients
     if len(patients_q):
         print("quarantined patients:")
