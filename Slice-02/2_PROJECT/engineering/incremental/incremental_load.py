@@ -9,14 +9,30 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Load the shared patient checks from the engineering folder.
 sys.path.insert(0, str(ROOT / 'engineering'))
-from patient_checks import MISSING, as_text, as_date, batch_date, duplicate_status, check_rows
+from patient_checks import MISSING, as_text, as_date, batch_date, duplicate_status, check_rows, read_batch, day_files
 
-# Let us choose the previous and incoming CSV files in the terminal.
-# If we do not specify files, compare day one with day two.
+# By default every dayN_patients.csv in --folder is loaded in day order.
+# --previous and --incoming load just one pair of files instead.
 parser = argparse.ArgumentParser()
-parser.add_argument('--previous', default='data/fixtures/day1_patients.csv')
-parser.add_argument('--incoming', default='data/fixtures/day2_patients.csv')
+parser.add_argument('--folder', default='data/fixtures')
+parser.add_argument('--previous')
+parser.add_argument('--incoming')
 args = parser.parse_args()
+
+# Every daily file needs these columns. A file missing any of them is held whole.
+required_columns = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'extract_date']
+
+# The only values these coded fields may take.
+allowed_values = {
+    'region': {'Northeast', 'South', 'Midwest', 'West'},
+    'coverage_type': {'Medicare', 'Medicaid', 'Commercial'},
+}
+
+# Fields that say who the patient is. They shouldn't change from one day to the next.
+identity_columns = ['birth_date', 'sex']
+
+# Fields compared between days. extract_date isn't compared, because it changes with each daily file.
+tracked_columns = ['region', 'coverage_type', 'sex', 'birth_date']
 
 # Load a saved CSV as text, or start an empty table with these columns.
 # Columns added since the file was saved are filled in as blank.
@@ -28,148 +44,300 @@ def load_saved(path, columns):
 
 # Combine saved rows with this run's rows, sort by date, and save the CSV.
 # index=False prevents pandas from adding an extra row-number column.
-def save_rows(path, saved, columns, rows):
+def save_rows(path, saved, columns, rows, date_column='extract_date'):
     combined = pd.concat([saved, pd.DataFrame(rows, columns=columns)], ignore_index=True)
-    combined = combined.drop_duplicates().sort_values('extract_date', kind='stable')
+    combined = combined.drop_duplicates().sort_values(date_column, kind='stable')
     combined.to_csv(path, index=False)
+
+# Check one daily file on its own, without looking at any other day.
+# reasons holds every (rule, detail) a row is quarantined for, keyed by the row's position.
+# review holds the problems a person has to resolve: [patient_id, event, detail, batch date].
+def validate(path):
+    raw, malformed = read_batch(ROOT / path)
+    date = batch_date(raw)
+    ids = raw['patient_id'].map(as_text) if 'patient_id' in raw.columns else pd.Series(MISSING, index=raw.index)
+    reasons = {i: [] for i in raw.index}
+    review = []
+    dups = {}
+    missing_columns = [c for c in required_columns if c not in raw.columns]
+
+    # A required column missing from the whole file means none of its rows can be trusted.
+    if missing_columns:
+        detail = f'required column {", ".join(missing_columns)} missing from {path}; whole batch held'
+        for i in raw.index:
+            reasons[i].append(('missing_required_column', detail))
+        review.append(['ALL', 'batch_rejected', detail, date])
+
+    # A file where no row lines up with the header has nothing to release.
+    elif raw.empty and malformed:
+        review.append(['ALL', 'batch_rejected', f'no row in {path} has the same number of fields as its header; whole batch held', date])
+
+    else:
+        # A patient should appear once per day. Every copy of a duplicated patient_id is
+        # quarantined. We don't pick one, because a person has to decide which record is right.
+        dups = duplicate_status(raw[ids != MISSING])
+        for k, status in dups.items():
+            detail = f'patient_id {k} appears {int((ids == k).sum())} times in {path}, {status.removeprefix("yes - ")}; all copies held'
+            for i in raw.index[ids == k]:
+                reasons[i].append(('duplicate_patient_id', detail))
+            review.append([k, 'duplicated', detail + ', a person must decide which record is correct', date])
+
+        for i, r in raw.iterrows():
+            # A blank patient_id is never matched to a patient or given a made-up ID.
+            if ids[i] == MISSING:
+                reasons[i].append(('missing_patient_id', f'patient_id is blank in {path}; row not assigned to any patient'))
+
+            # region and coverage_type must be filled in with an allowed value.
+            for col, allowed in allowed_values.items():
+                value = as_text(r[col])
+                if value == MISSING:
+                    reasons[i].append((f'missing_{col}', f'{col} is MISSING in {path}'))
+                elif value not in allowed:
+                    reasons[i].append((f'invalid_{col}', f'{col} is {value!r}, expected one of {", ".join(sorted(allowed))}, in {path}'))
+
+            # birth_date, sex and extract_date use the shared checks. An extract_date that is
+            # a real date but not this file's batch date gets its own rule and a human review.
+            for _, rule, detail, _ in check_rows(raw.loc[[i]], path, date):
+                if rule == 'invalid_extract_date' and not pd.isna(as_date(r['extract_date'])):
+                    rule = 'batch_date_mismatch'
+                    review.append([ids[i], rule, detail, date])
+                reasons[i].append((rule, detail))
+
+    # Rows that couldn't be read are quarantined with their raw text,
+    # using the first field as the patient_id.
+    unreadable = [
+        (fields[0] if fields else '', f'row has {len(fields)} fields but the header has {len(raw.columns)} in {path}: {",".join(fields)}')
+        for fields in malformed
+    ]
+
+    return {
+        'path': path, 'raw': raw, 'date': date, 'ids': ids, 'reasons': reasons, 'dups': dups,
+        'unreadable': unreadable, 'review': review, 'rejected': bool(missing_columns) or (raw.empty and bool(malformed)),
+    }
+
+# Every patient_id in a file, whether or not its row passed the checks.
+def present(batch):
+    ids = set(batch['ids']) | {as_text(k) for k, _ in batch['unreadable']}
+    return ids - {MISSING}
+
+# One quarantine row per held source row: the day it came from, why it was held, and its values.
+def quarantine_rows(batch):
+    rows = []
+    for i, rs in batch['reasons'].items():
+        if rs:
+            r = batch['raw'].loc[i]
+            rows.append(
+                [batch['date'], batch['path'], '; '.join(dict.fromkeys(x for x, _ in rs)), '; '.join(dict.fromkeys(d for _, d in rs))]
+                + [r.get(c, '') for c in required_columns]
+            )
+    for k, detail in batch['unreadable']:
+        rows.append([batch['date'], batch['path'], 'malformed_row', detail, k] + [''] * (len(required_columns) - 1))
+    return rows
 
 # Create the outputs folder if it does not already exist.
 (ROOT / 'outputs').mkdir(parents=True, exist_ok=True)
 
-# Rows that need a person to look at them. Earlier runs are loaded so we can
-# tell when a patient who was dropped before comes back.
-review_path = ROOT / 'outputs/human_review.csv'
-review_columns = ['patient_id', 'event', 'detail', 'extract_date', 'patient_id_duplicated']
-past_review = load_saved(review_path, review_columns)
-review = []
+# Load one day: check the incoming file against the day before it, update the saved
+# quarantine / change history / human review files, and return that day's release summary.
+def load_day(previous, incoming):
+    # Check both files on their own first.
+    prev, new = validate(previous), validate(incoming)
+    prev_date, new_date = prev['date'], new['date']
 
-# Read both files. Relative file paths start from ROOT. Absolute paths are used directly.
-raw1 = pd.read_csv(ROOT / args.previous)
-raw2 = pd.read_csv(ROOT / args.incoming)
-prev_date, new_date = batch_date(raw1), batch_date(raw2)
-dups1, dups2 = duplicate_status(raw1), duplicate_status(raw2)
+    # Whether a patient_id is duplicated, preferring the incoming file's answer.
+    def dup_flag(k):
+        return new['dups'].get(k) or prev['dups'].get(k) or 'no'
 
-# Whether a patient_id is duplicated, preferring the incoming file's answer.
-def dup_flag(k):
-    return dups2.get(k) or dups1.get(k) or 'no'
+    # Rows held from each day, with the day they came from and why.
+    quarantine_path = ROOT / 'outputs/quarantine.csv'
+    quarantine_columns = ['batch_date', 'source_file', 'reason', 'detail'] + required_columns
+    past_quarantine = load_saved(quarantine_path, quarantine_columns)
 
-# Check both files. A patient should appear once per day, so every duplicated
-# patient_id is flagged, then the first copy is kept so each patient has one row to compare.
-for raw, path, date, dups in ((raw1, args.previous, prev_date, dups1), (raw2, args.incoming, new_date, dups2)):
-    for k, status in dups.items():
-        count = int((raw['patient_id'] == k).sum())
-        review.append([k, 'duplicated', f'{count} rows in {path}; first row used', date, status])
-    for k, event, detail, d in check_rows(raw, path, date):
-        review.append([k, event, detail, d, dups.get(k, 'no')])
+    # Every change observed between days. This run's batch date is rebuilt,
+    # so a rerun after a file is fixed doesn't leave old rows behind.
+    history_path = ROOT / 'outputs/patient_change_history.csv'
+    history_columns = ['patient_id', 'field_changed', 'old_value', 'new_value', 'extract_date', 'patient_id_duplicated']
+    past_history = load_saved(history_path, history_columns)
+    past_history = past_history[past_history['extract_date'] != new_date]
 
-# Use patient_id to look up each patient's row.
-d1 = raw1.drop_duplicates('patient_id').set_index('patient_id')
-d2 = raw2.drop_duplicates('patient_id').set_index('patient_id')
+    # Rows that need a person to look at them.
+    review_path = ROOT / 'outputs/human_review.csv'
+    review_columns = ['patient_id', 'event', 'detail', 'extract_date', 'patient_id_duplicated']
+    past_review = load_saved(review_path, review_columns)
+    review = [r + [dup_flag(r[0])] for r in new['review']]
 
-# stores the new patients that appear in the incoming file but not the previous file.
-inserts = sorted(set(d2.index) - set(d1.index))
+    # The previous day's usable rows, keyed by patient_id. A row quarantined on that day,
+    # by its own checks or by an earlier run's comparison, is never compared against.
+    held_before = set(past_quarantine.loc[past_quarantine['source_file'] == previous, 'patient_id'])
+    d1 = prev['raw'].loc[[
+        i for i, rs in prev['reasons'].items() if not rs and prev['ids'][i] not in held_before
+    ]].set_index('patient_id')
 
-# stores the patients that were in the previous file but are missing from the incoming file.
-dropped = sorted(set(d1.index) - set(d2.index))
+    inserts, updates, unchanged, not_compared, discharged, returned = [], [], [], [], [], []
+    changes = []
 
-# stores the patients that appear in both files- so we can compare their info.
-common = sorted(set(d1.index) & set(d2.index))
+    # A held batch isn't compared at all. Its rows can't be trusted,
+    # so we can't say who was added, changed, or discharged.
+    if not new['rejected']:
+        # Patients in the previous file but not the incoming one are discharged.
+        discharged = sorted(present(prev) - present(new))
+        changes += [[k, 'patient_status', 'present', 'discharged', new_date, dup_flag(k)] for k in discharged]
 
-# A newly added patient is normal and isn't flagged. Only a patient an earlier
-# run flagged as dropped, who is now back, needs review: they are re-added.
-drop_dates = past_review[past_review['event'] == 'dropped'].groupby('patient_id')['extract_date'].apply(list)
-for k in inserts:
-    if k in drop_dates:
-        review.append([k, 're-added', f'dropped on {", ".join(drop_dates[k])}; back in {args.incoming}', new_date, dup_flag(k)])
+        # Dates each patient was recorded as discharged on earlier days. Later days are
+        # ignored, so rerunning an older day doesn't see discharges that came after it.
+        discharge_dates = past_history[
+            (past_history['field_changed'] == 'patient_status') & (past_history['new_value'] == 'discharged')
+            & (past_history['extract_date'] < new_date)
+        ].groupby('patient_id')['extract_date'].apply(list)
 
-# Flag patients who disappeared between the two days.
-for k in dropped:
-    review.append([k, 'dropped', f'in {args.previous}; missing from {args.incoming}', new_date, dup_flag(k)])
+        for i, rs in new['reasons'].items():
+            # Rows that already failed their own checks are quarantined and not compared.
+            if rs:
+                continue
+            k, row = new['ids'][i], new['raw'].loc[i]
 
-# Copies of a duplicated row raise the same flag twice, so keep each flag once.
-review = [list(r) for r in dict.fromkeys(map(tuple, review))]
+            # A patient not in the previous file is inserted. One who was discharged
+            # before and is now back needs a person to tell missing data from a readmission.
+            if k not in present(prev):
+                inserts.append(k)
+                if k in discharge_dates:
+                    returned.append(k)
+                    changes.append([k, 'patient_status', 'discharged', 'returned', new_date, dup_flag(k)])
+                    review.append([k, 're-added', f'discharged on {", ".join(discharge_dates[k])}; back in {incoming}; check whether data was missing or the patient was readmitted', new_date, dup_flag(k)])
+                else:
+                    changes.append([k, 'patient_status', 'absent', 'inserted', new_date, dup_flag(k)])
+                continue
 
-# Compare these four fields.
-# Dont compare extract_date, because it changes with each daily file.
-# A field missing from either file can't be compared, so it is skipped.
-tracked_columns = [
-    c for c in ['region', 'coverage_type', 'sex', 'birth_date']
-    if c in d1.columns and c in d2.columns
-]
+            # The previous row was quarantined (for example a duplicate), so there is nothing
+            # trustworthy to compare with. This row passed on its own, so it is released, but no change is inferred.
+            if k not in d1.index:
+                not_compared.append(k)
+                review.append([k, 'previous_row_quarantined', f'{k} was quarantined in {previous}; the {incoming} row was validated on its own and no change was inferred', new_date, dup_flag(k)])
+                continue
 
-# A patient is updated if at least one tracked field is different.
-updates = [
-    k for k in common
-    if [as_text(v) for v in d1.loc[k, tracked_columns]]
-    != [as_text(v) for v in d2.loc[k, tracked_columns]]
-]
+            # Record every field that changed: the old value, the new value, and the day it was seen.
+            changed = {}
+            for col in tracked_columns:
+                old, val = as_text(d1.loc[k, col]), as_text(row[col])
+                if old != val:
+                    changed[col] = (old, val)
+                    changes.append([k, col, old, val, new_date, dup_flag(k)])
 
-# Patients in both files who have no tracked changes are unchanged.
-unchanged = [k for k in common if k not in updates]
+            # A change to who the patient is gets quarantined for review.
+            # Several identity fields changing together may mean the ID belongs to a different person.
+            held = []
+            identity = {c: changed[c] for c in identity_columns if c in changed}
+            described = '; '.join(f'{c} {o} -> {v}' for c, (o, v) in identity.items())
+            if len(identity) > 1:
+                held.append(('possible_patient_id_mixup', f'{described} for {k}; these rows may not describe the same person'))
+            elif 'birth_date' in identity:
+                held.append(('birth_date_changed', f'{described} for {k}; possible correction, entry error, or wrong patient_id'))
+            elif 'sex' in identity:
+                held.append(('sex_changed', f'{described} for {k}; possible correction or identity conflict'))
 
-# Build a summary of patient IDs in each group.
-# Reconciliation counts the incoming patients classified into these groups.
-out = {
-    'inserts': inserts,
-    'updates': updates,
-    'unchanged': unchanged,
-    'reconciliation': len(inserts) + len(updates) + len(unchanged),
-    'dropped': dropped,
-    'duplicated': sorted(set(dups1) | set(dups2)),
-    'human_review_rows': len(review)
-}
+            # Coverage that changed on the previous day and changes back today is kept in the
+            # history, but the row is held until a person confirms which coverage is right.
+            if 'coverage_type' in changed:
+                old, val = changed['coverage_type']
+                flipped = past_history[
+                    (past_history['patient_id'] == k) & (past_history['field_changed'] == 'coverage_type')
+                    & (past_history['old_value'] == val) & (past_history['new_value'] == old)
+                    & (past_history['extract_date'] == prev_date)
+                ]
+                if len(flipped):
+                    held.append(('coverage_reverted', f'coverage_type {val} -> {old} on {prev_date}, then back to {val} on {new_date} for {k}'))
 
-# Define the columns for the detailed change-history CSV.
-history_columns = [
-    'patient_id', 'field_changed', 'old_value', 'new_value', 'extract_date', 'patient_id_duplicated'
-]
+            for rule, detail in held:
+                rs.append((rule, detail))
+                review.append([k, rule, detail, new_date, dup_flag(k)])
+            if not held:
+                (updates if changed else unchanged).append(k)
 
-# Inserted and dropped patients get a patient_status row, so the history
-# covers the same patients as the inserts / updates / dropped lists in the summary.
-# Every row uses the incoming batch date, the day the change was observed.
-changes = [[k, 'patient_status', 'absent', 'inserted', new_date, dup_flag(k)] for k in inserts]
-changes += [[k, 'patient_status', 'present', 'dropped', new_date, dup_flag(k)] for k in dropped]
+    # The previous day's own flags are only added if that day was never saved.
+    if not (past_review['extract_date'] == prev_date).any():
+        review += [r + [dup_flag(r[0])] for r in prev['review']]
 
-# Collect one history row for each field that changed.
-for k in common:
-    for col in tracked_columns:
-        # Get this field's previous and incoming values.
-        old, new = as_text(d1.loc[k, col]), as_text(d2.loc[k, col])
+    # Copies of a duplicated row raise the same flag twice, so keep each flag once.
+    review = [list(r) for r in dict.fromkeys(map(tuple, review))]
 
-        # Record the patient, changed field, before/after values,
-        # the batch date, and whether the patient_id was duplicated.
-        if old != new:
-            changes.append([k, col, old, new, new_date, dup_flag(k)])
+    # Rows from the incoming file that passed every check. If the whole batch was held,
+    # the last released file is left as it is.
+    ready_path = ROOT / 'outputs/decision_ready_admissions.csv'
+    ready = new['raw'].loc[[i for i, rs in new['reasons'].items() if not rs]].reindex(columns=required_columns)
+    if not new['rejected']:
+        ready.sort_values('patient_id').to_csv(ready_path, index=False)
 
-# Add this run's changes to the saved change history. A saved row for the same
-# change is replaced, so a rerun updates it instead of adding it again.
-history_path = ROOT / 'outputs/patient_change_history.csv'
-history = load_saved(history_path, history_columns)
-change_keys = history_columns[:-1]
-history = history.merge(
-    pd.DataFrame(changes, columns=history_columns)[change_keys],
-    on=change_keys, how='left', indicator=True
-)
-history = history[history['_merge'] == 'left_only'].drop(columns='_merge')
-save_rows(history_path, history, history_columns, changes)
+    # Save this run's quarantine. The incoming file's rows are rebuilt. The previous file's
+    # rows are only added if that day was never saved, so its earlier comparison results are kept.
+    new_quarantine = quarantine_rows(new)
+    if not (past_quarantine['source_file'] == previous).any():
+        new_quarantine += quarantine_rows(prev)
+    save_rows(quarantine_path, past_quarantine[past_quarantine['source_file'] != incoming],
+              quarantine_columns, new_quarantine, 'batch_date')
 
-# Add this run's flags to the human review file. Saved rows about these two
-# batches are rebuilt, so a rerun after a file is fixed doesn't leave old flags.
-# dropped / re-added rows from the previous batch's own run are kept.
-# added rows saved by older versions of this script are removed.
-pair_events = ['dropped', 're-added']
-stale = (past_review['extract_date'] == new_date) | (past_review['event'] == 'added') | (
-    (past_review['extract_date'] == prev_date) & ~past_review['event'].isin(pair_events)
-)
-save_rows(review_path, past_review[~stale], review_columns, review)
+    # Save the change history.
+    save_rows(history_path, past_history, history_columns, changes)
 
-# Save the patient classification summary as a readable JSON file.
+    # Save this run's review flags. Saved rows for the incoming day are rebuilt.
+    # added / dropped rows saved by older versions of this script are removed.
+    stale = (past_review['extract_date'] == new_date) | past_review['event'].isin(['added', 'dropped'])
+    save_rows(review_path, past_review[~stale], review_columns, review)
+
+    # Every problem found in the incoming batch, counted once per patient and rule. Like the
+    # medallion pipeline, anything that holds rows is HIGH. A flag that only asks a person
+    # to look (a patient back after discharge, or one whose previous row was held) is MEDIUM.
+    # A held batch counts once as batch_rejected, and a duplicate counts once for all its copies.
+    review_only = {'re-added', 'previous_row_quarantined'}
+    issues = {}
+    for i, rs in new['reasons'].items():
+        k = new['ids'][i] if new['ids'][i] != MISSING else f'row {i + 1}'
+        for rule, _ in rs:
+            if rule != 'missing_required_column':
+                issues[(k, rule)] = 'HIGH'
+    for k, _ in new['unreadable']:
+        issues[(k, 'malformed_row')] = 'HIGH'
+    for k, event, _, date, _ in review:
+        if date == new_date and event != 'duplicated':
+            issues[(k, event)] = 'MEDIUM' if event in review_only else 'HIGH'
+
+    # Summarise the incoming batch the same way the medallion pipeline's release_summary does.
+    high = sum(sev == 'HIGH' for sev in issues.values())
+    med = sum(sev == 'MEDIUM' for sev in issues.values())
+    release = 'RED' if high else ('YELLOW' if med else 'GREEN')
+    out = {
+        'release_status': release,
+        'high_issues': high,
+        'medium_issues': med,
+        'issue_count': len(issues),
+        'human_review_required': release != 'GREEN',
+        'gold_rows': 0 if new['rejected'] else len(ready),
+    }
+    return out
+
+# With --previous and --incoming, load just that day. Otherwise load every day in order,
+# each one compared with the day before it, so a newly added day file is picked up automatically.
+if args.previous and args.incoming:
+    pairs = [(args.previous, args.incoming)]
+else:
+    days = [str(f.relative_to(ROOT)) for f in day_files(ROOT / args.folder)]
+    pairs = list(zip(days, days[1:]))
+    if not pairs:
+        sys.exit(f'need at least two dayN_patients.csv files in {args.folder}, found {len(days)}')
+
+    # Every day is reloaded, so these files are rebuilt from scratch. Rows from a day
+    # file that has since been fixed or removed would otherwise stay in them.
+    for name in ['quarantine.csv', 'human_review.csv', 'patient_change_history.csv']:
+        (ROOT / 'outputs' / name).unlink(missing_ok=True)
+
+for previous, incoming in pairs:
+    out = load_day(previous, incoming)
+    print(f'{incoming} (compared with {previous}):')
+    print(json.dumps(out, indent=2))
+
+# Save the latest day's release summary, the same day decision_ready_admissions.csv describes.
 (ROOT / 'outputs/incremental_result.json').write_text(
     json.dumps(out, indent=2)
 )
-
-# Show the same summary in the terminal.
-print(json.dumps(out, indent=2))
 
 
 

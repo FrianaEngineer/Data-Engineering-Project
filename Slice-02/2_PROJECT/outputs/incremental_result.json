@@ -1,19 +1,8 @@
 {
-  "inserts": [
-    "P004",
-    "P005"
-  ],
-  "updates": [
-    "P002",
-    "P003"
-  ],
-  "unchanged": [
-    "P001"
-  ],
-  "reconciliation": 5,
-  "dropped": [],
-  "duplicated": [
-    "P005"
-  ],
-  "human_review_rows": 2
+  "release_status": "RED",
+  "high_issues": 1,
+  "medium_issues": 0,
+  "issue_count": 1,
+  "human_review_required": true,
+  "gold_rows": 4
 }

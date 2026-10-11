@@ -5,9 +5,10 @@ ROOT=Path(__file__).resolve().parents[2]
 GOLD=ROOT/'data/gold'
 # shared patient checks, the same ones incremental_load.py uses
 sys.path.insert(0,str(ROOT/'engineering'))
-from patient_checks import as_text, batch_date, duplicate_status, check_rows
-# each daily file and the date its rows become effective
-days=[('data/fixtures/day1_patients.csv','2026-01-01'),('data/fixtures/day2_patients.csv','2026-01-02')]
+from patient_checks import MISSING, as_text, batch_date, duplicate_status, check_rows, read_batch, day_files
+# every dayN_patients.csv in the fixtures folder, in day order, so a newly added day is picked up
+days=[str(f.relative_to(ROOT)) for f in day_files(ROOT/'data/fixtures')]
+required=['patient_id','birth_date','sex','region','coverage_type','extract_date']
 def audit_event(stage, dataset, record_key, rule, status, detail):
     return {
         'timestamp':datetime.now(timezone.utc).isoformat(),
@@ -16,35 +17,70 @@ def audit_event(stage, dataset, record_key, rule, status, detail):
     }
 # Split each day into trusted rows and quarantine, like medallion_pipeline.
 # A flagged patient has all of that day's rows held, so only trusted rows reach SCD1/SCD2.
-audit=[]; quarantine=[]; trusted_days=[]
-for path,date in days:
-    raw=pd.read_csv(ROOT/path,dtype=str,keep_default_na=False)
-    flags=[(k,'duplicated',f'{(raw.patient_id==k).sum()} rows in {path}, {s.removeprefix("yes - ")}') for k,s in duplicate_status(raw).items()]
-    flags+=[tuple(f[:3]) for f in check_rows(raw,path,batch_date(raw))]
-    # copies of a duplicated row raise the same flag twice, so record each reason once
-    for k,rule,detail in dict.fromkeys(flags):
-        audit.append(audit_event('SCD',path,k,rule,'QUARANTINED',detail))
-    held=raw.patient_id.isin({f[0] for f in flags})
+audit=[]; quarantine=[]; trusted=[]; seen={}
+for path in days:
+    raw,malformed=read_batch(ROOT/path)
+    date=batch_date(raw)
+    missing=[c for c in required if c not in raw.columns]
+    for c in missing: raw[c]=''
+    raw=raw[required]
+    ids=raw.patient_id.map(as_text)
+    # a required column missing from the file means none of its rows can be trusted
+    if missing:
+        audit.append(audit_event('SCD',path,'BATCH','missing_required_column','QUARANTINED',f'{", ".join(missing)} missing from {path}; whole day held'))
+        held=pd.Series(True,index=raw.index)
+    else:
+        # a patient_id must appear once per day; every copy of a duplicate is held
+        flags=[(k,'duplicated',f'{(ids==k).sum()} rows in {path}, {s.removeprefix("yes - ")}') for k,s in duplicate_status(raw[ids!=MISSING]).items()]
+        flags+=[tuple(f[:3]) for f in check_rows(raw,path,date)]
+        flags+=[(k,'missing_coverage_type',f'coverage_type is MISSING in {path}') for k in ids[raw.coverage_type.map(as_text)==MISSING]]
+        # copies of a duplicated row raise the same flag twice, so record each reason once
+        for k,rule,detail in dict.fromkeys(flags):
+            audit.append(audit_event('SCD',path,k,rule,'QUARANTINED',detail))
+        held=ids.isin({f[0] for f in flags})|(ids==MISSING)
+        for i in raw.index[ids==MISSING]:
+            audit.append(audit_event('SCD',path,f'row {i+1}','missing_patient_id','QUARANTINED',f'patient_id is blank in {path}'))
+    # rows that don't line up with the header are held with their raw text in the audit trail
+    for fields in malformed:
+        audit.append(audit_event('SCD',path,fields[0] if fields else '','malformed_row','QUARANTINED',f'{len(fields)} fields, header has {len(required)-len(missing)}: {",".join(fields)}'))
+        quarantine.append(pd.DataFrame([[fields[0] if fields else '']+['']*(len(required)-1)],columns=required))
     quarantine.append(raw[held])
-    for c in ['region','coverage_type']: raw[c]=raw[c].map(as_text)
-    trusted_days.append((raw[~held],date))
-# SCD1 current state
-scd1={}
-for day,_ in trusted_days:
-    for _,r in day.iterrows(): scd1[r.patient_id]=[r.region,r.coverage_type]
-scd1=pd.DataFrame([[k]+v for k,v in scd1.items()],columns=['patient_id','region','coverage_type'])
-# SCD2 coverage history
-hist=[]; prev_date=None
-for day,date in trusted_days:
-    for _,r in day.iterrows():
-        cur=next((x for x in hist if x[0]==r.patient_id and x[4]==1),None)
-        if cur and cur[1]!=r.coverage_type:
-            # close the old version on the day before the new one starts
-            cur[3]=prev_date; cur[4]=0; cur=None
-        if cur is None:
-            hist.append([r.patient_id,r.coverage_type,date,'9999-12-31',1])
-    prev_date=date
-hist=pd.DataFrame(hist,columns=['patient_id','coverage_type','effective_from','effective_to','current_flag'])
+    for k in ids: seen.setdefault(k,[]).append(path)
+    day=raw[~held].copy()
+    for c in ['region','coverage_type']: day[c]=day[c].map(as_text)
+    trusted.append(day.assign(effective_date=date))
+trusted=pd.concat(trusted,ignore_index=True)
+# Match each patient_id across the days. A patient missing from some days is flagged in the
+# audit trail but not held, since a gap alone doesn't make the other days' rows wrong.
+for k,paths in seen.items():
+    absent=[p for p in days if p not in paths]
+    if k!=MISSING and absent:
+        audit.append(audit_event('SCD','all days',k,'patient_not_in_every_day','FLAGGED',f'in {", ".join(paths)}; missing from {", ".join(absent)}'))
+# Coverage per patient across the trusted days. One change is a normal SCD2 version change.
+# More than one change (for example Medicaid -> Medicare -> Medicaid) can't be trusted as
+# history without a person checking it, so all of that patient's rows are held.
+flipping=set()
+for k,rows in trusted.groupby('patient_id',sort=False):
+    runs=rows[rows.coverage_type!=rows.coverage_type.shift()]
+    if len(runs)>2:
+        flipping.add(k)
+        path=' -> '.join(f'{r.coverage_type} ({r.effective_date})' for r in runs.itertuples())
+        audit.append(audit_event('SCD','all days',k,'coverage_changed_multiple_times','QUARANTINED',f'coverage changed {len(runs)-1} times: {path}'))
+quarantine.append(trusted[trusted.patient_id.isin(flipping)][required])
+trusted=trusted[~trusted.patient_id.isin(flipping)]
+# SCD1 current state: each patient's latest trusted row
+scd1=trusted.groupby('patient_id',sort=False).last().reset_index()[['patient_id','region','coverage_type']]
+# SCD2 coverage history: a new version starts on the day coverage changes,
+# and the old version ends on the last day it was seen
+hist=[]
+for k,rows in trusted.groupby('patient_id',sort=False):
+    for r in rows.itertuples():
+        if hist and hist[-1][0]==k and hist[-1][1]==r.coverage_type:
+            hist[-1][5]=r.effective_date; continue
+        if hist and hist[-1][0]==k:
+            hist[-1][3]=hist[-1][5]; hist[-1][4]=0
+        hist.append([k,r.coverage_type,r.effective_date,'9999-12-31',1,r.effective_date])
+hist=pd.DataFrame([h[:5] for h in hist],columns=['patient_id','coverage_type','effective_from','effective_to','current_flag'])
 quarantine=pd.concat(quarantine,ignore_index=True)
 scd1.to_csv(GOLD/'scd1_patient_current.csv',index=False)
 hist.to_csv(GOLD/'scd2_coverage_history.csv',index=False)

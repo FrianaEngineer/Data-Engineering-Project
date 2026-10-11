@@ -1,0 +1,2 @@
+batch_date,source_file,reason,detail,patient_id,birth_date,sex,region,coverage_type,extract_date
+2026-01-04,data/fixtures/day4_patients.csv,birth_date_changed,"birth_date 1960-01-30 -> 1980-05-05 for P005; possible correction, entry error, or wrong patient_id",P005,1980-05-05,F,West,Commercial,2026-01-04

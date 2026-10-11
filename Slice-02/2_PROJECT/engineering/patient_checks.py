@@ -1,4 +1,7 @@
 # Checks shared by the incremental load and the SCD build, so both flag patients the same way.
+from pathlib import Path
+import csv
+import re
 import pandas as pd
 
 # Missing or blank values are written as MISSING so they can't be mistaken for real data.
@@ -13,8 +16,12 @@ def as_date(v):
     return pd.to_datetime(v, format='%Y-%m-%d', errors='coerce')
 
 # The most common extract_date in a file is that day's batch date.
+# A file without an extract_date column has no batch date.
 def batch_date(df):
-    dates = df['extract_date'].dropna()
+    if 'extract_date' not in df.columns:
+        return MISSING
+    dates = df['extract_date'].map(as_text)
+    dates = dates[dates != MISSING]
     return as_text(dates.mode().iloc[0]) if len(dates) else MISSING
 
 # For each patient_id that appears more than once in a file, describe how the copies differ,
@@ -57,3 +64,19 @@ def check_rows(raw, path, date):
         elif extract != date:
             flags.append([k, 'invalid_extract_date', f'extract_date {extract} does not match the batch date {date} of {path}'])
     return [f + [date] for f in flags]
+
+# Daily files are named dayN_patients.csv. Return them sorted by N as a number, so day10 comes after day9.
+def day_files(folder):
+    found = [(int(m.group(1)), f) for f in Path(folder).glob('day*_patients.csv')
+             if (m := re.fullmatch(r'day(\d+)_patients\.csv', f.name))]
+    return [f for _, f in sorted(found)]
+
+# Read a daily file as text. A row with more or fewer fields than the header can't be
+# lined up with the columns (its values would land under the wrong ones), so it is set aside.
+def read_batch(path):
+    with open(path, newline='') as f:
+        lines = [r for r in csv.reader(f) if any(v.strip() for v in r)]
+    header, rows = (lines[0], lines[1:]) if lines else ([], [])
+    good = [r for r in rows if len(r) == len(header)]
+    malformed = [r for r in rows if len(r) != len(header)]
+    return pd.DataFrame(good, columns=header, dtype=str), malformed

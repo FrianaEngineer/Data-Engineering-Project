@@ -1,0 +1,6 @@
+patient_id,birth_date,sex,region,coverage_type,source_run_id
+P001,1958-04-02,F,South,Medicare,RUN_D1
+P002,1971-09-10,M,Northeast,Medicaid,RUN_D1
+P003,1984-12-15,F,West,Commercial,RUN_D1
+P004,1949-03-22,M,Midwest,Medicare,RUN_D1
+P005,1992-07-01,F,South,Medicaid,RUN_D1

@@ -1,0 +1,4 @@
+patient_id,region,coverage_type,extract_date
+P001,South,Medicare,2026-01-01
+P002,Northeast,Medicaid,2026-01-01
+P003,West,Commercial,2026-01-01
