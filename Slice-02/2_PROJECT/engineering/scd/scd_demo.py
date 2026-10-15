@@ -5,7 +5,7 @@ ROOT=Path(__file__).resolve().parents[2]
 GOLD=ROOT/'data/gold'
 # shared patient checks, the same ones incremental_load.py uses
 sys.path.insert(0,str(ROOT/'engineering'))
-from patient_checks import MISSING, as_text, batch_date, duplicate_status, check_rows, read_batch, day_files
+from patient_checks import MISSING, COVERAGE_TYPES, as_text, batch_date, duplicate_status, check_rows, read_batch, day_files
 # every dayN_patients.csv in the fixtures folder, in day order, so a newly added day is picked up
 days=[str(f.relative_to(ROOT)) for f in day_files(ROOT/'data/fixtures')]
 required=['patient_id','birth_date','sex','region','coverage_type','extract_date']
@@ -18,6 +18,8 @@ def audit_event(stage, dataset, record_key, rule, status, detail):
 # Split each day into trusted rows and quarantine, like medallion_pipeline.
 # A flagged patient has all of that day's rows held, so only trusted rows reach SCD1/SCD2.
 audit=[]; quarantine=[]; trusted=[]; seen={}
+# each patient's birth_date from their first trusted row, to catch it changing on a later day
+birth_dates={}
 for path in days:
     raw,malformed=read_batch(ROOT/path)
     date=batch_date(raw)
@@ -33,7 +35,14 @@ for path in days:
         # a patient_id must appear once per day; every copy of a duplicate is held
         flags=[(k,'duplicated',f'{(ids==k).sum()} rows in {path}, {s.removeprefix("yes - ")}') for k,s in duplicate_status(raw[ids!=MISSING]).items()]
         flags+=[tuple(f[:3]) for f in check_rows(raw,path,date)]
-        flags+=[(k,'missing_coverage_type',f'coverage_type is MISSING in {path}') for k in ids[raw.coverage_type.map(as_text)==MISSING]]
+        coverage=raw.coverage_type.map(as_text)
+        flags+=[(k,'missing_coverage_type',f'coverage_type is MISSING in {path}') for k in ids[coverage==MISSING]]
+        flags+=[(k,'invalid_coverage_type',f'coverage_type is {v!r}, expected one of {", ".join(sorted(COVERAGE_TYPES))}, in {path}')
+                for k,v in zip(ids,coverage) if v!=MISSING and v not in COVERAGE_TYPES]
+        # a birth_date that differs from the patient's earlier trusted one is held for a person to check
+        ok=~ids.isin({f[0] for f in flags})
+        flags+=[(k,'birth_date_changed',f'birth_date {birth_dates[k]} -> {b} in {path}; possible correction, entry error, or wrong patient_id')
+                for k,b in zip(ids[ok],raw.birth_date[ok].map(as_text)) if k in birth_dates and birth_dates[k]!=b]
         # copies of a duplicated row raise the same flag twice, so record each reason once
         for k,rule,detail in dict.fromkeys(flags):
             audit.append(audit_event('SCD',path,k,rule,'QUARANTINED',detail))
@@ -47,6 +56,7 @@ for path in days:
     quarantine.append(raw[held])
     for k in ids: seen.setdefault(k,[]).append(path)
     day=raw[~held].copy()
+    for k,b in zip(day.patient_id,day.birth_date.map(as_text)): birth_dates.setdefault(k,b)
     for c in ['region','coverage_type']: day[c]=day[c].map(as_text)
     trusted.append(day.assign(effective_date=date))
 trusted=pd.concat(trusted,ignore_index=True)

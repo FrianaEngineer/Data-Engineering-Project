@@ -1,0 +1,3 @@
+timestamp,stage,dataset,record_key,rule,status,detail
+2026-10-11T15:13:11.506576+00:00,VALIDATION,pack,BATCH,DISCHARGE_AFTER_ADMIT,FAIL,A002 discharge before admit
+2026-10-11T15:13:11.506692+00:00,RELEASE,pack,BATCH,RELEASE_GATE,RED,"{""release_status"": ""RED"", ""high_issues"": 1, ""medium_issues"": 0, ""issue_count"": 1, ""human_review_required"": true, ""gold_rows"": 4}"

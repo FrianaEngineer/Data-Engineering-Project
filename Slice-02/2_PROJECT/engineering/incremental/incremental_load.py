@@ -43,10 +43,13 @@ def load_saved(path, columns):
     return pd.DataFrame(columns=columns)
 
 # Combine saved rows with this run's rows, sort by date, and save the CSV.
+# dedupe=False keeps identical rows, for files with one row per source row (quarantine).
 # index=False prevents pandas from adding an extra row-number column.
-def save_rows(path, saved, columns, rows, date_column='extract_date'):
+def save_rows(path, saved, columns, rows, date_column='extract_date', dedupe=True):
     combined = pd.concat([saved, pd.DataFrame(rows, columns=columns)], ignore_index=True)
-    combined = combined.drop_duplicates().sort_values(date_column, kind='stable')
+    if dedupe:
+        combined = combined.drop_duplicates()
+    combined = combined.sort_values(date_column, kind='stable')
     combined.to_csv(path, index=False)
 
 # Check one daily file on its own, without looking at any other day.
@@ -269,11 +272,13 @@ def load_day(previous, incoming):
 
     # Save this run's quarantine. The incoming file's rows are rebuilt. The previous file's
     # rows are only added if that day was never saved, so its earlier comparison results are kept.
+    # Rows aren't deduplicated: two identical source rows are two held rows, and rebuilding
+    # rather than appending is what keeps a rerun from adding copies.
     new_quarantine = quarantine_rows(new)
     if not (past_quarantine['source_file'] == previous).any():
         new_quarantine += quarantine_rows(prev)
     save_rows(quarantine_path, past_quarantine[past_quarantine['source_file'] != incoming],
-              quarantine_columns, new_quarantine, 'batch_date')
+              quarantine_columns, new_quarantine, 'batch_date', dedupe=False)
 
     # Save the change history.
     save_rows(history_path, past_history, history_columns, changes)

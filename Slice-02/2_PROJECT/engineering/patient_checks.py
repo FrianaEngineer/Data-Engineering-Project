@@ -7,6 +7,9 @@ import pandas as pd
 # Missing or blank values are written as MISSING so they can't be mistaken for real data.
 MISSING = 'MISSING'
 
+# The only values coverage_type may take.
+COVERAGE_TYPES = {'Medicare', 'Medicaid', 'Commercial'}
+
 # Convert values to text so we can compare and save them consistently.
 def as_text(v):
     return MISSING if v is None or pd.isna(v) or str(v).strip() == '' else str(v)

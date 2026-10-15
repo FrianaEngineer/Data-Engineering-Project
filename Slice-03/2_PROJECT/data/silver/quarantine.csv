@@ -1,0 +1,2 @@
+admission_id,patient_id,facility_id,admit_date,discharge_date,admission_type,length_of_stay,source_run_id
+A002,P002,F002,2026-01-08,2026-01-05,Urgent,2,RUN_D1

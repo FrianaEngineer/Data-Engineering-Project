@@ -1,0 +1,6 @@
+admission_id,patient_id,feature_as_of,prior_admissions
+A001,P001,2026-01-03,0
+A001,P001,2026-01-25,1
+A003,P003,2026-01-14,0
+A004,P004,2026-01-21,0
+A005,P005,2026-01-27,0
