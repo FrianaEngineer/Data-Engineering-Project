@@ -49,6 +49,17 @@ def run():
     for _,r in bad_time.iterrows():
         issues.append({'severity':'HIGH','rule':'DISCHARGE_AFTER_ADMIT','detail':f'{r.admission_id} discharge before admit'})
         quarantine.append(dict(r))
+    # admit date cannot be later than the system date
+    today=pd.Timestamp.now().normalize()
+    for _,r in admissions[ad>today].iterrows():
+        issues.append({'severity':'HIGH','rule':'ADMIT_NOT_IN_FUTURE','detail':f'{r.admission_id} admit_date {r.admit_date} after system date {today.date()}'})
+        quarantine.append(dict(r))
+    # admit date cannot be before the patient's birth_date
+    if 'birth_date' in patients.columns:
+        bd=admissions['patient_id'].map(dict(zip(patients['patient_id'],pd.to_datetime(patients['birth_date'],errors='coerce'))))
+        for _,r in admissions[ad<bd].iterrows():
+            issues.append({'severity':'HIGH','rule':'ADMIT_AFTER_BIRTH','detail':f'{r.admission_id} admit_date {r.admit_date} before {r.patient_id} birth_date'})
+            quarantine.append(dict(r))
     # lineage
     if 'source_run_id' in admissions.columns:
         badlin=admissions[admissions['source_run_id'].astype(str).str.strip()=='']

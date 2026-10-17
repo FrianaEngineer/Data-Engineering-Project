@@ -1,2 +1,3 @@
 queue_id,priority,rule,reason,recommended_action,human_decision
-Q001,P1,DISCHARGE_AFTER_ADMIT,A002 discharge before admit,HOLD_AND_REVIEW,PENDING
+Q001,P1,ADMIT_NOT_IN_FUTURE,A007 admit_date 2026-11-03 after system date 2026-10-17,HOLD_AND_REVIEW,PENDING
+Q002,P1,ADMIT_AFTER_BIRTH,A008 admit_date 1974-11-05 before P003 birth_date,HOLD_AND_REVIEW,PENDING

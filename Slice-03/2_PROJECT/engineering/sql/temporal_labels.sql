@@ -5,5 +5,5 @@ WITH sequenced AS (
   FROM admissions
 )
 SELECT *,
-  CASE WHEN julianday(next_admit)-julianday(discharge_date) BETWEEN 0 AND 30 THEN 1 ELSE 0 END AS readmitted_30d
+  CASE WHEN date_diff('day', TRY_CAST(discharge_date AS DATE), TRY_CAST(next_admit AS DATE)) BETWEEN 0 AND 30 THEN 1 ELSE 0 END AS readmitted_30d
 FROM sequenced;

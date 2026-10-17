@@ -1,8 +1,8 @@
 {
   "release_status": "RED",
-  "high_issues": 1,
+  "high_issues": 2,
   "medium_issues": 0,
-  "issue_count": 1,
+  "issue_count": 2,
   "human_review_required": true,
-  "gold_rows": 4
+  "gold_rows": 6
 }
