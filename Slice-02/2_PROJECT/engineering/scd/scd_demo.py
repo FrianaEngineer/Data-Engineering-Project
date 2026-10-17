@@ -1,3 +1,8 @@
+# Added support for tracking patient coverage across all daily files.
+# Validates rows and quarantines duplicates, invalid coverage, and birth-date changes.
+# Builds current patient coverage (SCD1) and dated coverage history (SCD2)
+# using trusted rows, with separate quarantine and audit outputs.
+# Currently quarantines patients with more than one coverage change across the files.
 from pathlib import Path
 import pandas as pd, json, sys
 from datetime import datetime, timezone

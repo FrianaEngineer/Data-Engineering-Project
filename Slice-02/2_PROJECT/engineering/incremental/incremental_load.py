@@ -1,3 +1,9 @@
+# Added support for processing all daily patient files in order.
+# Records field changes, new patients, discharges, and returns.
+# Holds batches with missing columns and quarantines duplicate or invalid rows,
+# birth-date/sex changes, and coverage reversals on consecutive processed days.
+# Saves change history, human-review flags, trusted rows, and a release summary.
+# Preserves both identical duplicate rows in quarantine without adding copies on reruns.
 from pathlib import Path
 import pandas as pd
 import json
