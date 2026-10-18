@@ -1,5 +1,7 @@
-patient_id,birth_date,sex,region,source_run_id,coverage_type
-P002,1971-09-10,M,Northeast,RUN_D1,private
-P003,1984-12-15,F,West,RUN_D1,public
-P004,1949-03-22,M,Midwest,RUN_D1,private
-P005,1992-07-01,M,South,RUN_D1,public
+patient_id,birth_date,sex,region,coverage_type,source_run_id
+P001,1958-04-02,F,South,Commercial,RUN_D23
+P002,1971-09-10,M,Northeast,Commercial,RUN_D31
+P003,1984-12-15,F,West,Commercial,RUN_D18
+P004,1949-03-22,M,Midwest,Medicare,RUN_D26
+P005,1992-07-01,F,South,Medicaid,RUN_D28
+P006,1940-11-05,M,Midwest,Medicare,RUN_D31

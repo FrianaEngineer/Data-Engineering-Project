@@ -6,7 +6,7 @@ import duckdb
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sql_file = sys.argv[1] if len(sys.argv) > 1 else HERE / "quality_and_gold.sql"
+sql_file = sys.argv[1] if len(sys.argv) > 1 else HERE / "temporal_labels.sql"
 con = duckdb.connect()
 
 # make each bronze CSV available as a table with the same name

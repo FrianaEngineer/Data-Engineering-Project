@@ -1,4 +1,0 @@
-timestamp,stage,dataset,record_key,rule,status,detail
-2026-10-17T14:57:42.071421+00:00,VALIDATION,pack,BATCH,ADMIT_NOT_IN_FUTURE,FAIL,A007 admit_date 2026-11-03 after system date 2026-10-17
-2026-10-17T14:57:42.071702+00:00,VALIDATION,pack,BATCH,ADMIT_AFTER_BIRTH,FAIL,A008 admit_date 1974-11-05 before P003 birth_date
-2026-10-17T14:57:42.071728+00:00,RELEASE,pack,BATCH,RELEASE_GATE,RED,"{""release_status"": ""RED"", ""high_issues"": 2, ""medium_issues"": 0, ""issue_count"": 2, ""human_review_required"": true, ""gold_rows"": 6}"

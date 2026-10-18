@@ -1,8 +1,0 @@
-patient_id,field_changed,old_value,new_value,extract_date,patient_id_duplicated
-P002,coverage_type,Medicaid,Medicare,2026-01-02,no
-P004,patient_status,absent,inserted,2026-01-02,no
-P005,patient_status,absent,inserted,2026-01-03,no
-P002,coverage_type,Medicare,Medicaid,2026-01-04,no
-P005,region,South,West,2026-01-04,no
-P005,coverage_type,Medicare,Commercial,2026-01-04,no
-P005,birth_date,1960-01-30,1980-05-05,2026-01-04,no

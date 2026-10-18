@@ -1,4 +1,0 @@
-timestamp,stage,dataset,record_key,rule,status,detail
-2026-10-11T15:01:11.219136+00:00,SCD,all days,P004,patient_not_in_every_day,FLAGGED,"in data/fixtures/day2_patients.csv, data/fixtures/day3_patients.csv, data/fixtures/day4_patients.csv; missing from data/fixtures/day1_patients.csv"
-2026-10-11T15:01:11.219432+00:00,SCD,all days,P005,patient_not_in_every_day,FLAGGED,"in data/fixtures/day3_patients.csv, data/fixtures/day4_patients.csv; missing from data/fixtures/day1_patients.csv, data/fixtures/day2_patients.csv"
-2026-10-11T15:01:11.222021+00:00,SCD,all days,P002,coverage_changed_multiple_times,QUARANTINED,coverage changed 2 times: Medicaid (2026-01-01) -> Medicare (2026-01-02) -> Medicaid (2026-01-04)

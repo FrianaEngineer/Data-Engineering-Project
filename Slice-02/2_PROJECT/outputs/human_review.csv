@@ -1,2 +1,0 @@
-patient_id,event,detail,extract_date,patient_id_duplicated
-P005,birth_date_changed,"birth_date 1960-01-30 -> 1980-05-05 for P005; possible correction, entry error, or wrong patient_id",2026-01-04,no

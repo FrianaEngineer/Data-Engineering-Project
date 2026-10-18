@@ -1,0 +1,3 @@
+patient_id,birth_date,sex,region,coverage_type,facility_id,admission_type,extract_date
+P003,1984-12-15,F,West,Commercial,F001,Elective,2026-01-15
+P006,1940-11-05,M,Midwest,Medicare,F003,Elective,2026-01-15

@@ -1,3 +1,2 @@
 timestamp,stage,dataset,record_key,rule,status,detail
-2026-10-10T14:16:52.177201+00:00,VALIDATION,pack,BATCH,NOT_NULL,FAIL,coverage_type blank for P001
-2026-10-10T14:16:52.177339+00:00,RELEASE,pack,BATCH,RELEASE_GATE,RED,"{""release_status"": ""RED"", ""high_issues"": 1, ""medium_issues"": 0, ""issue_count"": 1, ""human_review_required"": true, ""gold_rows"": 4}"
+2026-10-18T14:44:15.167072+00:00,RELEASE,pack,BATCH,RELEASE_GATE,GREEN,"{""release_status"": ""GREEN"", ""high_issues"": 0, ""medium_issues"": 0, ""issue_count"": 0, ""human_review_required"": false, ""gold_rows"": 8}"
