@@ -1,0 +1,9 @@
+admission_id,patient_id,facility_id,admit_date,discharge_date,coverage_at_admit,coverage_at_discharge,changed_during_stay,current_coverage,patient_changed_coverage,coverage_history
+A001,P006,F003,2026-01-01,,Medicare,Medicare,no,Medicare,no,Medicare (2026-01-01)
+A002,P001,F001,2026-01-03,2026-01-06,Medicare,Medicare,no,Commercial,yes,Medicare (2026-01-03) -> Commercial (2026-01-20)
+A003,P002,F002,2026-01-08,2026-01-10,Medicaid,Medicaid,no,Commercial,yes,Medicaid (2026-01-08) -> Commercial (2026-01-29)
+A004,P003,F001,2026-01-14,2026-01-18,Commercial,Commercial,no,Commercial,no,Commercial (2026-01-14)
+A005,P001,F002,2026-01-20,2026-01-23,Commercial,Commercial,no,Commercial,yes,Medicare (2026-01-03) -> Commercial (2026-01-20)
+A006,P004,F003,2026-01-21,2026-01-26,Commercial,Medicare,yes,Medicare,yes,Commercial (2026-01-21) -> Medicare (2026-01-24)
+A007,P005,F002,2026-01-27,2026-01-28,Medicaid,Medicaid,no,Medicaid,no,Medicaid (2026-01-27)
+A008,P002,F001,2026-01-29,,Commercial,Commercial,no,Commercial,yes,Medicaid (2026-01-08) -> Commercial (2026-01-29)

@@ -11,7 +11,8 @@
 #      at the same facility with the same admission type. A held row still shows the patient was in
 #      hospital that day, so it doesn't split a stay, but its values are never used. A stay with no
 #      released row at all is held whole. A patient still in the latest file has no discharge_date yet.
-# 3. Prints what was held, what needs human review and what was released, then checks the bronze
+# 3. Prints what was held, what needs human review and what was released (also saved to
+#    outputs/patient_tracking_summary.json), then checks the bronze
 #    files against the daily files. A check prints only if it fails, and then the script exits with 1.
 # Usage:  python run_patient_tracking.py   (from inside 2_PROJECT)
 from pathlib import Path
@@ -25,7 +26,7 @@ INCREMENTAL = ROOT / 'engineering/incremental/incremental_load.py'
 
 # shared patient checks, the same ones incremental_load.py and scd_demo.py use
 sys.path.insert(0, str(ROOT / 'engineering'))
-from patient_checks import MISSING, as_text, batch_date, read_batch, day_files
+from patient_checks import MISSING, as_text, as_date, batch_date, read_batch, day_files
 
 patient_columns = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'source_run_id']
 admission_columns = ['admission_id', 'patient_id', 'facility_id', 'admit_date', 'discharge_date',
@@ -97,6 +98,21 @@ def build_bronze(files, held):
     held_stays = [{'patient_id': r.patient_id, 'from': r.start.strftime('%Y-%m-%d'), 'to': r.end.strftime('%Y-%m-%d')}
                   for r in held_stays.itertuples()]
     return patients[patient_columns], adm[admission_columns], daily, held_stays
+
+# Gaps between daily files: a dayN number that is skipped (day21 then day23) or a date that is skipped
+# between two files in a row. incremental_load.py compares the files on either side as if they were
+# consecutive days, and a patient seen on both sides gets their stay split in two, so gaps are reported.
+def missing_days(files):
+    gaps = []
+    for a, b in zip(files, files[1:]):
+        na, nb = (int(f.name[3:].split('_')[0]) for f in (a, b))
+        da, db = (as_date(batch_date(read_batch(f)[0])) for f in (a, b))
+        missing_files = [f'day{n}_patients.csv' for n in range(na + 1, nb)]
+        missing_dates = [d.strftime('%Y-%m-%d') for d in pd.date_range(da, db)[1:-1]] if pd.notna(da) and pd.notna(db) else []
+        if missing_files or missing_dates:
+            gaps.append({'between': f'{a.name} ({da.date() if pd.notna(da) else MISSING}) and {b.name} ({db.date() if pd.notna(db) else MISSING})',
+                         'missing_files': missing_files, 'missing_dates': missing_dates})
+    return gaps
 
 # ---------------------------------------------------------------- checks
 # Checks run on every build but print nothing unless one fails.
@@ -175,11 +191,16 @@ admissions.to_csv(BRONZE / 'admissions.csv', index=False)
 flagged = {day: out for day, out in days.items() if out['release_status'] != 'GREEN'}
 print('incremental_load.py — days not GREEN:')
 print(json.dumps(flagged, indent=2) if flagged else '  none, every day is GREEN')
-worst = 'RED' if any(o['release_status'] == 'RED' for o in days.values()) else ('YELLOW' if flagged else 'GREEN')
+# A missing day needs a person to check it, so it makes the release at least YELLOW.
+gaps = missing_days(files)
+if gaps:
+    print('MISSING DAYS: ' + '; '.join(', '.join(g['missing_files'] or g['missing_dates']) + f' (between {g["between"]})' for g in gaps))
+worst = 'RED' if any(o['release_status'] == 'RED' for o in days.values()) else ('YELLOW' if flagged or gaps else 'GREEN')
 summary = {
     'release_status': worst,
     'days_checked': len(days) + 1,
     'up_to': daily['extract_date'].max(),
+    'missing_days': gaps,
     'held_rows': [{'file': Path(r.source_file).name, 'patient_id': r.patient_id, 'reason': r.reason, 'detail': r.detail}
                   for r in quarantine.itertuples()],
     'held_stays': held_stays,
@@ -190,6 +211,9 @@ summary = {
 }
 print('patient tracking summary:')
 print(json.dumps(summary, indent=2))
+# The same JSON as printed above, saved for later: the days not GREEN and the summary.
+(OUT / 'patient_tracking_summary.json').write_text(
+    json.dumps({'incremental_days_not_green': flagged, 'summary': summary}, indent=2))
 
 test_bronze(patients, admissions, daily, files)
 test_up_to_day(files, admissions, held)

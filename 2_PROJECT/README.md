@@ -22,10 +22,12 @@ Run the other pipelines below yourself afterwards.
 | `engineering/cdc/cdc_pipeline.py` | slice 3 | `data/fixtures/day1_patients.csv`, `day2_patients.csv` | `data/silver/cdc_changes.csv`, `outputs/cdc_summary.json` |
 | `engineering/incremental/incremental_load.py` | slice 2 | `data/fixtures/dayN_patients.csv` | `outputs/` (change history, quarantine, human review, result) |
 | `engineering/scd/scd_demo.py` | slice 2 | `data/fixtures/dayN_patients.csv` | `data/gold/scd1_*`, `scd2_*`, **`data/gold/audit_trail.csv`** |
+| `engineering/scd/admission_coverage.py` | new | `data/bronze/admissions.csv`, `data/gold/scd2_coverage_history.csv` (run `run_patient_tracking.py` and `scd_demo.py` first) | `data/gold/admission_coverage.csv` — coverage at admit / discharge, changed during stay, current coverage, whether the patient ever changed coverage, full history |
+| `engineering/scd/coverage_summary.py` | new | `data/gold/scd2_coverage_history.csv` (run `scd_demo.py` first) | `outputs/coverage_summary.json` — patients per current coverage type, number who changed coverage and from/to |
 | `engineering/join/relational_engineering.py` | slice 2 | `data/bronze/*.csv` | `outputs/relational_engineering.json` |
 | `engineering/sql/sql.py [file.sql]` | slice 3 | `data/bronze/*.csv` | prints query results |
 | `load_csv_to_mysql.py` | slice 1 | `data/bronze/*.csv` | MySQL `de_practice` database |
-| `run_patient_tracking.py` | new | `data/fixtures/dayN_patients.csv` | `data/bronze/patients.csv`, `admissions.csv`, plus everything `incremental_load.py` writes to `outputs/` |
+| `run_patient_tracking.py` | new | `data/fixtures/dayN_patients.csv` | `data/bronze/patients.csv`, `admissions.csv`, `outputs/patient_tracking_summary.json`, plus everything `incremental_load.py` writes to `outputs/` |
 
 `scd_demo.py` and `medallion_pipeline.py` both write `data/gold/audit_trail.csv`; whichever runs last wins.
 Run the medallion pipeline after `scd_demo.py` if you need its audit trail.
@@ -45,8 +47,10 @@ Run the medallion pipeline after `scd_demo.py` if you need its audit trail.
      are never used; a stay with no released row is held whole. A patient still in the latest file has no
      `discharge_date` / `length_of_stay` yet. IDs follow admit order, so adding a day never renumbers earlier admissions.
    `data/bronze/facilities.csv` is not touched.
-3. Prints incremental's JSON for every day that isn't GREEN, then a summary: overall release status, held rows
+3. Prints incremental's JSON for every day that isn't GREEN, a `MISSING DAYS` line if a dayN file or a date is
+   skipped (this makes the release at least YELLOW), then a summary: overall release status, missing days, held rows
    (file, patient, reason), held stays, human review items, decision-ready row count and bronze counts.
+   The same JSON is saved to `outputs/patient_tracking_summary.json`.
 4. Checks the bronze files against the day files: day files in date order, no held row used, every released
    day in exactly one admission, length_of_stay, and that rebuilding from only the first 2 / 14 / N-1 days
    gives the same finished admissions. Checks print nothing unless one fails; then the script exits with 1.

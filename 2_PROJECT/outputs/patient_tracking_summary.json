@@ -1,0 +1,63 @@
+{
+  "incremental_days_not_green": {
+    "day2_patients.csv": {
+      "release_status": "RED",
+      "high_issues": 1,
+      "medium_issues": 0,
+      "issue_count": 1,
+      "human_review_required": true,
+      "gold_rows": 0
+    },
+    "day3_patients.csv": {
+      "release_status": "YELLOW",
+      "high_issues": 0,
+      "medium_issues": 1,
+      "issue_count": 1,
+      "human_review_required": true,
+      "gold_rows": 2
+    }
+  },
+  "summary": {
+    "release_status": "RED",
+    "days_checked": 30,
+    "up_to": "2026-01-31",
+    "missing_days": [
+      {
+        "between": "day21_patients.csv (2026-01-21) and day23_patients.csv (2026-01-23)",
+        "missing_files": [
+          "day22_patients.csv"
+        ],
+        "missing_dates": [
+          "2026-01-22"
+        ]
+      }
+    ],
+    "held_rows": [
+      {
+        "file": "day2_patients.csv",
+        "patient_id": "P006",
+        "reason": "sex_changed",
+        "detail": "sex M -> F for P006; possible correction or identity conflict"
+      }
+    ],
+    "held_stays": [],
+    "human_review": [
+      {
+        "patient_id": "P006",
+        "event": "sex_changed",
+        "extract_date": "2026-01-02"
+      },
+      {
+        "patient_id": "P006",
+        "event": "previous_row_quarantined",
+        "extract_date": "2026-01-03"
+      }
+    ],
+    "decision_ready_rows": 54,
+    "bronze": {
+      "patients": 6,
+      "admissions": 11,
+      "still_in_hospital": 2
+    }
+  }
+}
