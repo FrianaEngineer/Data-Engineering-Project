@@ -14,6 +14,9 @@
 # 3. Prints what was held, what needs human review and what was released (also saved to
 #    outputs/patient_tracking_summary.json), then checks the bronze
 #    files against the daily files. A check prints only if it fails, and then the script exits with 1.
+# 0. Gate: tests/check_date.py must find no extract_date missing or duplicated in data/fixtures, otherwise nothing is built.
+#    A missing day hides patients admitted and discharged inside it and shifts admit dates, so the
+#    missing file has to be added first.
 # Usage:  python run_patient_tracking.py   (from inside 2_PROJECT)
 from pathlib import Path
 import pandas as pd, json, re, subprocess, sys
@@ -23,10 +26,11 @@ FIXTURES = ROOT / 'data/fixtures'
 BRONZE = ROOT / 'data/bronze'
 OUT = ROOT / 'outputs'
 INCREMENTAL = ROOT / 'engineering/incremental/incremental_load.py'
+CHECK_DATE = ROOT / 'tests/check_date.py'
 
 # shared patient checks, the same ones incremental_load.py and scd_demo.py use
 sys.path.insert(0, str(ROOT / 'engineering'))
-from patient_checks import MISSING, as_text, as_date, batch_date, read_batch, day_files
+from patient_checks import MISSING, as_text, batch_date, read_batch, day_files
 
 patient_columns = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'source_run_id']
 admission_columns = ['admission_id', 'patient_id', 'facility_id', 'admit_date', 'discharge_date',
@@ -34,6 +38,12 @@ admission_columns = ['admission_id', 'patient_id', 'facility_id', 'admit_date', 
 
 def read_csv(path):
     return pd.read_csv(path, dtype=str, keep_default_na=False)
+
+# Stop before building anything if check_date.py finds an extract_date missing or duplicated in the fixtures.
+def require_valid_dates():
+    result = subprocess.run([sys.executable, str(CHECK_DATE)], cwd=ROOT, capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit(f'check_date.py failed, nothing built:\n{result.stdout}{result.stderr}')
 
 # Run incremental_load.py over every daily file and return its release summary for each day.
 def run_incremental():
@@ -99,21 +109,6 @@ def build_bronze(files, held):
                   for r in held_stays.itertuples()]
     return patients[patient_columns], adm[admission_columns], daily, held_stays
 
-# Gaps between daily files: a dayN number that is skipped (day21 then day23) or a date that is skipped
-# between two files in a row. incremental_load.py compares the files on either side as if they were
-# consecutive days, and a patient seen on both sides gets their stay split in two, so gaps are reported.
-def missing_days(files):
-    gaps = []
-    for a, b in zip(files, files[1:]):
-        na, nb = (int(f.name[3:].split('_')[0]) for f in (a, b))
-        da, db = (as_date(batch_date(read_batch(f)[0])) for f in (a, b))
-        missing_files = [f'day{n}_patients.csv' for n in range(na + 1, nb)]
-        missing_dates = [d.strftime('%Y-%m-%d') for d in pd.date_range(da, db)[1:-1]] if pd.notna(da) and pd.notna(db) else []
-        if missing_files or missing_dates:
-            gaps.append({'between': f'{a.name} ({da.date() if pd.notna(da) else MISSING}) and {b.name} ({db.date() if pd.notna(db) else MISSING})',
-                         'missing_files': missing_files, 'missing_dates': missing_dates})
-    return gaps
-
 # ---------------------------------------------------------------- checks
 # Checks run on every build but print nothing unless one fails.
 results = []
@@ -177,6 +172,7 @@ def test_up_to_day(files, admissions, held):
 files = day_files(FIXTURES)
 if len(files) < 2:
     sys.exit(f'need at least two dayN_patients.csv files in {FIXTURES}, found {len(files)}')
+require_valid_dates()
 
 days = run_incremental()
 quarantine = read_csv(OUT / 'quarantine.csv')
@@ -191,16 +187,11 @@ admissions.to_csv(BRONZE / 'admissions.csv', index=False)
 flagged = {day: out for day, out in days.items() if out['release_status'] != 'GREEN'}
 print('incremental_load.py — days not GREEN:')
 print(json.dumps(flagged, indent=2) if flagged else '  none, every day is GREEN')
-# A missing day needs a person to check it, so it makes the release at least YELLOW.
-gaps = missing_days(files)
-if gaps:
-    print('MISSING DAYS: ' + '; '.join(', '.join(g['missing_files'] or g['missing_dates']) + f' (between {g["between"]})' for g in gaps))
-worst = 'RED' if any(o['release_status'] == 'RED' for o in days.values()) else ('YELLOW' if flagged or gaps else 'GREEN')
+worst = 'RED' if any(o['release_status'] == 'RED' for o in days.values()) else ('YELLOW' if flagged else 'GREEN')
 summary = {
     'release_status': worst,
     'days_checked': len(days) + 1,
     'up_to': daily['extract_date'].max(),
-    'missing_days': gaps,
     'held_rows': [{'file': Path(r.source_file).name, 'patient_id': r.patient_id, 'reason': r.reason, 'detail': r.detail}
                   for r in quarantine.itertuples()],
     'held_stays': held_stays,
