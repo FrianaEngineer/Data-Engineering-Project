@@ -5,3 +5,7 @@ __pycache__/
 
 # Mac system files
 .DS_Store
+
+# Streamlit app warehouse (rebuilt from data/fixtures on first launch)
+2_PROJECT/data/warehouse.duckdb
+2_PROJECT/data/warehouse.duckdb.wal

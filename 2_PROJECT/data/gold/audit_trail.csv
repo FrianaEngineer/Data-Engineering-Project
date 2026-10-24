@@ -1,2 +1,2 @@
 timestamp,stage,dataset,record_key,rule,status,detail
-2026-10-18T15:09:07.887202+00:00,RELEASE,pack,BATCH,RELEASE_GATE,GREEN,"{""release_status"": ""GREEN"", ""high_issues"": 0, ""medium_issues"": 0, ""issue_count"": 0, ""human_review_required"": false, ""gold_rows"": 8}"
+2026-10-24T15:18:30.925960+00:00,RELEASE,pack,BATCH,RELEASE_GATE,GREEN,"{""release_status"": ""GREEN"", ""high_issues"": 0, ""medium_issues"": 0, ""issue_count"": 0, ""human_review_required"": false, ""gold_rows"": 8}"

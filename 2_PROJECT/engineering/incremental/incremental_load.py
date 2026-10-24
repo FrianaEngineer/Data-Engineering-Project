@@ -284,7 +284,8 @@ def load_day(previous, incoming):
     # Rows aren't deduplicated: two identical source rows are two held rows, and rebuilding
     # rather than appending is what keeps a rerun from adding copies.
     new_quarantine = quarantine_rows(new)
-    if not (past_quarantine['source_file'] == previous).any():
+    # A day checked on its own (previous is the same file) already has its rows in new_quarantine.
+    if previous != incoming and not (past_quarantine['source_file'] == previous).any():
         new_quarantine += quarantine_rows(prev)
     save_rows(quarantine_path, past_quarantine[past_quarantine['source_file'] != incoming],
               quarantine_columns, new_quarantine, 'batch_date', dedupe=False)
@@ -334,9 +335,11 @@ if args.previous and args.incoming:
     pairs = [(args.previous, args.incoming)]
 else:
     days = [str(f.relative_to(ROOT)) for f in day_files(ROOT / args.folder)]
-    pairs = list(zip(days, days[1:]))
-    if not pairs:
-        sys.exit(f'need at least two dayN_patients.csv files in {args.folder}, found {len(days)}')
+    if not days:
+        sys.exit(f'no dayN_patients.csv files in {args.folder}')
+    # With only one day there is nothing to compare it with, so it is checked on its own
+    # (compared with itself: its row checks run, and no change, discharge or return is found).
+    pairs = list(zip(days, days[1:])) or [(days[0], days[0])]
 
     # Every day is reloaded, so these files are rebuilt from scratch. Rows from a day
     # file that has since been fixed or removed would otherwise stay in them.

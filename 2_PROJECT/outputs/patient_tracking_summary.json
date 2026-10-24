@@ -19,19 +19,8 @@
   },
   "summary": {
     "release_status": "RED",
-    "days_checked": 30,
+    "days_checked": 31,
     "up_to": "2026-01-31",
-    "missing_days": [
-      {
-        "between": "day21_patients.csv (2026-01-21) and day23_patients.csv (2026-01-23)",
-        "missing_files": [
-          "day22_patients.csv"
-        ],
-        "missing_dates": [
-          "2026-01-22"
-        ]
-      }
-    ],
     "held_rows": [
       {
         "file": "day2_patients.csv",
@@ -53,10 +42,10 @@
         "extract_date": "2026-01-03"
       }
     ],
-    "decision_ready_rows": 54,
+    "decision_ready_rows": 57,
     "bronze": {
       "patients": 6,
-      "admissions": 11,
+      "admissions": 8,
       "still_in_hospital": 2
     }
   }

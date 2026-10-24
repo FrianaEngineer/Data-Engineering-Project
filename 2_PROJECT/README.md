@@ -9,9 +9,28 @@ Each lists the patients in hospital that day. Add the next day's file, then run
     python run_patient_tracking.py
 
 It rebuilds `data/bronze/patients.csv` and `data/bronze/admissions.csv` from every day file present
-(day 1 and 2 → data up to day 2; days 1–14 → up to day 14). It first runs `incremental_load.py`, and any row
+(day 1 only → day 1, checked on its own; day 1 and 2 → data up to day 2; days 1–14 → up to day 14). It first runs `incremental_load.py`, and any row
 that script holds (sex / birth_date changed, duplicates, bad values, coverage flips …) is kept out of bronze.
 Run the other pipelines below yourself afterwards.
+
+## Streamlit app
+
+    uv run streamlit run 2_PROJECT/app/streamlit_app.py     (from the repo root)
+
+| Page | What it does |
+|---|---|
+| Summary | Hero cards from the latest run's gold files (or the last released gold in DuckDB): avg length of stay, coverage, Elective : Emergency : Urgent, Male : Female, facility, region |
+| Daily patients | Day files stored in `data/warehouse.duckdb` (and as `data/fixtures/dayN_patients.csv`, which the scripts read). Add a day by upload or by typing rows, ingest many past days at once (one file per day, or one file split by `extract_date`), edit or archive a day, query DuckDB |
+| Gates & run | Gates that must pass before the full pipeline can run: ≥1 day file, `tests/check_date.py`, required columns, `tests/check_columns.py`. Only structure is gated; blank or invalid values are left to the pipeline, which quarantines them. A failed gate says why and how to fix it, with the fix form on the page (enter the missing day, keep one of two duplicate files, add a missing column) |
+| Results & review | RED / YELLOW / GREEN with what it means, held rows and human-review rows with what to do (and an editor to fix the source row), review queue, both audit trails, and what changed in bronze / silver / gold since the previous run |
+
+The full pipeline runs `run_patient_tracking.py`, `tests/check_columns.py`, `scd_demo.py`, `admission_coverage.py`,
+`coverage_summary.py`, `medallion_pipeline.py`, `leakage_safe_features.py`, `relational_engineering.py` and
+`cdc_pipeline.py` in that order. A failed step skips only the steps that need its output; the rest still run.
+Gold is released only when bronze, the contract gate and medallion all succeed (CDC is skipped until there is a day 2). The status is medallion's release gate
+(`release_summary.json`). On RED, `medallion_pipeline.py` writes no gold rows (`decision_ready_admissions.csv` keeps the last
+GREEN/YELLOW release, `gold_rows` is 0) and nothing is copied into DuckDB; a GREEN or YELLOW run is copied in as `gold_*` tables.
+Rows held at intake (`patient_tracking_summary.json`) are already left out of bronze, so they are shown for review but don't hold gold. Archived day files go to `data/app_archive/`.
 
 ## Pipelines
 

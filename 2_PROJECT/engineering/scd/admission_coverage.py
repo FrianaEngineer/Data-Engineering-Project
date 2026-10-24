@@ -28,7 +28,8 @@ hist = hist.sort_values(['patient_id', 'effective_from'])
 
 # The coverage valid on a date: the latest version that started on or before it.
 def coverage_on(dates):
-    lookup = pd.DataFrame({'patient_id': adm['patient_id'], 'date': pd.to_datetime(dates), 'row': adm.index})
+    # Same datetime unit as effective_from: all-blank dates (nobody discharged yet) parse to a different one.
+    lookup = pd.DataFrame({'patient_id': adm['patient_id'], 'date': pd.to_datetime(dates).astype(hist['effective_from'].dtype), 'row': adm.index})
     found = pd.merge_asof(lookup.dropna(subset=['date']).sort_values('date'), hist.sort_values('effective_from')[['patient_id', 'effective_from', 'coverage_type']],
                           left_on='date', right_on='effective_from', by='patient_id', direction='backward')
     return found.set_index('row')['coverage_type'].reindex(adm.index).fillna('MISSING')

@@ -170,8 +170,8 @@ def test_up_to_day(files, admissions, held):
 
 # ---------------------------------------------------------------- run
 files = day_files(FIXTURES)
-if len(files) < 2:
-    sys.exit(f'need at least two dayN_patients.csv files in {FIXTURES}, found {len(files)}')
+if not files:
+    sys.exit(f'no dayN_patients.csv files in {FIXTURES}')
 require_valid_dates()
 
 days = run_incremental()
@@ -190,7 +190,7 @@ print(json.dumps(flagged, indent=2) if flagged else '  none, every day is GREEN'
 worst = 'RED' if any(o['release_status'] == 'RED' for o in days.values()) else ('YELLOW' if flagged else 'GREEN')
 summary = {
     'release_status': worst,
-    'days_checked': len(days) + 1,
+    'days_checked': len(files),
     'up_to': daily['extract_date'].max(),
     'held_rows': [{'file': Path(r.source_file).name, 'patient_id': r.patient_id, 'reason': r.reason, 'detail': r.detail}
                   for r in quarantine.itertuples()],
