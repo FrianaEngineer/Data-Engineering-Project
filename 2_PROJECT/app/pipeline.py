@@ -6,6 +6,8 @@ import json, subprocess, sys, time
 import pandas as pd
 
 from store import ROOT, publish, save_run
+import store
+import events
 
 # name, script, what it does, steps it needs, core. A step whose needed step failed or was skipped
 # is skipped; every other step still runs, so a failure shows as much output as possible.
@@ -27,9 +29,9 @@ STEPS = [
 # A reason to skip a step before it runs, or None.
 def precondition(script):
     if script.endswith('cdc_pipeline.py'):
-        missing = [f for f in ('day1_patients.csv', 'day2_patients.csv') if not (ROOT / 'data/fixtures' / f).exists()]
+        missing = [f for f in ('day1_patients.csv', 'day2_patients.csv') if not store.has_day(f)]
         if missing:
-            return f'cdc_pipeline.py compares day1 with day2; {", ".join(missing)} not in data/fixtures yet'
+            return f'cdc_pipeline.py compares day1 with day2; {", ".join(missing)} not in the daily inputs yet'
     return None
 
 
@@ -130,6 +132,9 @@ def run(on_step=None):
     record = {'run_id': run_id, 'started_at': datetime.now().isoformat(timespec='seconds'), 'steps': [],
               'stopped_at': None, 'audit': {}}
     before = snapshot()
+    # The days this run checks, by date and content hash, so the app can tell later whether a
+    # day was added or edited after the run.
+    record['day_files'] = dict(store.query("SELECT batch_date, sha256 FROM day_files").values.tolist())
     ok = set()
     for i, (name, script, what, needs, core) in enumerate(STEPS):
         step = {'name': name, 'script': script, 'what': what, 'core': core, 'returncode': None,
@@ -163,6 +168,8 @@ def run(on_step=None):
     record['gold'] = read_json('data/gold/release_summary.json') if 'Medallion' in ok else {}
     if 'Medallion' in ok:
         record['audit']['medallion'] = records(read_csv('data/gold/audit_trail.csv'))
+    # Admitted / discharged / readmitted / coverage and region changes, as of this run's bronze.
+    record['patient_events'] = events.build() if 'Build bronze' in ok else []
     record['review'] = {
         'held_rows': this_run_csv('outputs/quarantine.csv'),
         'human_review': this_run_csv('outputs/human_review.csv'),
@@ -206,8 +213,9 @@ RULES = {
                     'If the earlier value was wrong, correct it in the earlier day files; if this row is wrong, correct it here.'),
     'birth_date_changed': ('birth_date differs from the day before.',
                            'Check the source record and make every day agree on the right birth_date.'),
-    'possible_patient_id_mixup': ('birth_date and sex both changed, so the patient_id may belong to a different person.',
-                                  'Confirm who the patient is; fix the patient_id or the values in the day file.'),
+    'possible_patient_id_mixup': ("Sex and birth date both differ from the patient's last trusted record, so the patient_id "
+                                  'may belong to a different person. The detail gives both changes and the date of that record.',
+                                  'Check whether this is the correct patient ID or a data-entry error; fix the patient_id or the values in the day file.'),
     'coverage_reverted': ('coverage_type changed one day and changed back the next.',
                           'Confirm which coverage is right and correct the odd day.'),
     'duplicate_patient_id': ('The same patient_id appears more than once in one day file; every copy is held.',

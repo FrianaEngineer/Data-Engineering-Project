@@ -1,5 +1,5 @@
-# Builds data/bronze/patients.csv and data/bronze/admissions.csv from every dayN_patients.csv
-# in data/fixtures. Each daily file lists the patients in hospital that day, so whoever adds
+# Builds data/bronze/patients.csv and data/bronze/admissions.csv from every day in the daily inputs
+# (DuckDB, see engineering/daily_inputs.py). Each daily file lists the patients in hospital that day, so whoever adds
 # day 15 and reruns gets bronze files that include everything up to day 15.
 # 1. Runs engineering/incremental/incremental_load.py on the daily files. It checks each day against
 #    the day before (sex / birth_date / region changes, duplicates, bad values, coverage flips ...)
@@ -14,7 +14,7 @@
 # 3. Prints what was held, what needs human review and what was released (also saved to
 #    outputs/patient_tracking_summary.json), then checks the bronze
 #    files against the daily files. A check prints only if it fails, and then the script exits with 1.
-# 0. Gate: tests/check_date.py must find no extract_date missing or duplicated in data/fixtures, otherwise nothing is built.
+# 0. Gate: tests/check_date.py must find no extract_date missing or duplicated in the daily inputs, otherwise nothing is built.
 #    A missing day hides patients admitted and discharged inside it and shifts admit dates, so the
 #    missing file has to be added first.
 # Usage:  python run_patient_tracking.py   (from inside 2_PROJECT)
@@ -22,7 +22,6 @@ from pathlib import Path
 import pandas as pd, json, re, subprocess, sys
 
 ROOT = Path(__file__).resolve().parent
-FIXTURES = ROOT / 'data/fixtures'
 BRONZE = ROOT / 'data/bronze'
 OUT = ROOT / 'outputs'
 INCREMENTAL = ROOT / 'engineering/incremental/incremental_load.py'
@@ -30,7 +29,8 @@ CHECK_DATE = ROOT / 'tests/check_date.py'
 
 # shared patient checks, the same ones incremental_load.py and scd_demo.py use
 sys.path.insert(0, str(ROOT / 'engineering'))
-from patient_checks import MISSING, as_text, batch_date, read_batch, day_files
+from patient_checks import MISSING, as_text, batch_date
+import daily_inputs
 
 patient_columns = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'source_run_id']
 admission_columns = ['admission_id', 'patient_id', 'facility_id', 'admit_date', 'discharge_date',
@@ -59,8 +59,8 @@ def run_incremental():
 def read_days(files, held):
     rows = []
     for f in files:
-        raw, _ = read_batch(f)
-        rows.append(raw.assign(source_file=str(f.relative_to(ROOT)), day=int(f.name[3:].split('_')[0])))
+        raw, _ = daily_inputs.read(f)
+        rows.append(raw.assign(source_file=f.source, day=f.number))
     daily = pd.concat(rows, ignore_index=True)
     daily['date'] = pd.to_datetime(daily['extract_date'], format='%Y-%m-%d', errors='coerce')
     daily['held'] = [(f, k) in held for f, k in zip(daily['source_file'], daily['patient_id'])]
@@ -120,7 +120,7 @@ def check(name, ok, detail=''):
 
 def test_bronze(patients, admissions, daily, files):
     # dayN+1 must be a later date than dayN, otherwise days overlap and stays are split wrongly.
-    dates = [batch_date(read_batch(f)[0]) for f in files]
+    dates = [batch_date(daily_inputs.read(f)[0]) for f in files]
     out_of_order = [f'{b.name} ({db}) not after {a.name} ({da})' for a, b, da, db in zip(files, files[1:], dates, dates[1:]) if not db > da]
     check("each daily file's extract_date is later than the previous file's", not out_of_order, out_of_order)
     contract = json.loads((ROOT / 'engineering/contracts/data_contract.json').read_text())
@@ -169,9 +169,10 @@ def test_up_to_day(files, admissions, held):
         check(f'up to day {n}: finished admissions match the full build', same)
 
 # ---------------------------------------------------------------- run
-files = day_files(FIXTURES)
+daily_inputs.require_migrated()
+files = daily_inputs.days()
 if not files:
-    sys.exit(f'no dayN_patients.csv files in {FIXTURES}')
+    sys.exit('no days in the daily inputs')
 require_valid_dates()
 
 days = run_incremental()

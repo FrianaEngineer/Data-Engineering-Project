@@ -1,8 +1,12 @@
 from pathlib import Path
-import pandas as pd,json
+import pandas as pd,json,io,sys
 ROOT=Path(__file__).resolve().parents[2]
-d1=pd.read_csv(ROOT/'data/fixtures/day1_patients.csv').set_index('patient_id')
-d2=pd.read_csv(ROOT/'data/fixtures/day2_patients.csv').set_index('patient_id')
+# day 1 and day 2 from the daily inputs (DuckDB, see engineering/daily_inputs.py), read as their CSV text
+sys.path.insert(0,str(ROOT/'engineering'))
+import daily_inputs
+daily_inputs.require_migrated()
+d1=pd.read_csv(io.StringIO(daily_inputs.text('day1_patients.csv'))).set_index('patient_id')
+d2=pd.read_csv(io.StringIO(daily_inputs.text('day2_patients.csv'))).set_index('patient_id')
 changes=[]
 for k in sorted(set(d1.index)|set(d2.index)):
     if k not in d1.index: typ='INSERT'

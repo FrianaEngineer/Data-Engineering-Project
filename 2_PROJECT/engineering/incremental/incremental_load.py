@@ -16,11 +16,14 @@ ROOT = Path(__file__).resolve().parents[2]
 # Load the shared patient checks from the engineering folder.
 sys.path.insert(0, str(ROOT / 'engineering'))
 from patient_checks import MISSING, as_text, as_date, batch_date, duplicate_status, check_rows, read_batch, day_files
+import daily_inputs
 
-# By default every dayN_patients.csv in --folder is loaded in day order.
-# --previous and --incoming load just one pair of files instead.
+# By default every day in the daily inputs (DuckDB, see daily_inputs.py) is loaded in day order.
+# --folder loads the dayN_patients.csv files of a folder instead (for example a test_files folder).
+# --previous and --incoming load just one pair: a day's label (data/fixtures/dayN_patients.csv) is read
+# from the daily inputs, any other path as that file.
 parser = argparse.ArgumentParser()
-parser.add_argument('--folder', default='data/fixtures')
+parser.add_argument('--folder')
 parser.add_argument('--previous')
 parser.add_argument('--incoming')
 args = parser.parse_args()
@@ -62,7 +65,7 @@ def save_rows(path, saved, columns, rows, date_column='extract_date', dedupe=Tru
 # reasons holds every (rule, detail) a row is quarantined for, keyed by the row's position.
 # review holds the problems a person has to resolve: [patient_id, event, detail, batch date].
 def validate(path):
-    raw, malformed = read_batch(ROOT / path)
+    raw, malformed = read_batch(ROOT / path) if args.folder else daily_inputs.read_source(path)
     date = batch_date(raw)
     ids = raw['patient_id'].map(as_text) if 'patient_id' in raw.columns else pd.Series(MISSING, index=raw.index)
     reasons = {i: [] for i in raw.index}
@@ -146,6 +149,30 @@ def quarantine_rows(batch):
 # Create the outputs folder if it does not already exist.
 (ROOT / 'outputs').mkdir(parents=True, exist_ok=True)
 
+# Each patient's sex and birth_date from their most recent released row, over every day loaded so far
+# in this run, and the day it came from. Only released rows go in, so a quarantined value never becomes
+# the baseline. A row is checked against this when there is no released row the day before: the previous
+# day's row was held, or the patient is back after an absence.
+trusted_identity = {}
+
+# A change to who the patient is gets quarantined for review. Several identity fields changing
+# together may mean the ID belongs to a different person. identity is {column: (old, new)}, since is
+# the date of the trusted row old came from, and against says what that row was when it isn't the
+# previous day's.
+def identity_holds(k, identity, since, against=''):
+    described = '; '.join(f'{c} {o} -> {v}' for c, (o, v) in identity.items()) + against
+    if len(identity) > 1:
+        (old_sex, new_sex), (old_birth, new_birth) = identity['sex'], identity['birth_date']
+        return [('possible_patient_id_mixup',
+                 f'Patient {k}’s sex and birth date both differ from their last trusted record dated {since}. '
+                 f'Sex: {old_sex} → {new_sex}. Birth date: {old_birth} → {new_birth}. '
+                 'Check whether this is the correct patient ID or a data-entry error.')]
+    if 'birth_date' in identity:
+        return [('birth_date_changed', f'{described} for {k}; possible correction, entry error, or wrong patient_id')]
+    if 'sex' in identity:
+        return [('sex_changed', f'{described} for {k}; possible correction or identity conflict')]
+    return []
+
 # Load one day: check the incoming file against the day before it, update the saved
 # quarantine / change history / human review files, and return that day's release summary.
 def load_day(previous, incoming):
@@ -181,6 +208,8 @@ def load_day(previous, incoming):
     d1 = prev['raw'].loc[[
         i for i, rs in prev['reasons'].items() if not rs and prev['ids'][i] not in held_before
     ]].set_index('patient_id')
+    for k, r in d1.iterrows():
+        trusted_identity[k] = {**{c: as_text(r[c]) for c in identity_columns}, 'date': prev_date}
 
     inserts, updates, unchanged, not_compared, discharged, returned = [], [], [], [], [], []
     changes = []
@@ -210,6 +239,15 @@ def load_day(previous, incoming):
             # day (discharged one day, back the next) needs a person to tell missing data from a
             # readmission; a longer gap is an ordinary readmission and isn't flagged.
             if k not in present(prev):
+                # A patient_id seen before is checked against its last trusted sex / birth_date, however
+                # long the absence. A new patient_id has nothing to compare with. Region, coverage,
+                # facility and admission type may legitimately differ on a return and aren't compared.
+                base = trusted_identity.get(k)
+                identity = {c: (base[c], as_text(row[c])) for c in identity_columns if base and base[c] != as_text(row[c])}
+                for rule, detail in identity_holds(k, identity, base and base['date'],
+                                                   f' (vs the last trusted row on {base["date"]}; back after an absence)' if base else ''):
+                    rs.append((rule, detail))
+                    review.append([k, rule, detail, new_date, dup_flag(k)])
                 inserts.append(k)
                 if k in discharge_dates:
                     returned.append(k)
@@ -220,11 +258,23 @@ def load_day(previous, incoming):
                     changes.append([k, 'patient_status', 'absent', 'inserted', new_date, dup_flag(k)])
                 continue
 
-            # The previous row was quarantined (for example a duplicate), so there is nothing
-            # trustworthy to compare with. This row passed on its own, so it is released, but no change is inferred.
+            # The previous row was quarantined (for example a duplicate or an identity change), so it
+            # can't be compared with. sex and birth_date are checked against the patient's most recent
+            # released row instead, so a conflicting value is held for as long as it persists, and a
+            # return to the trusted value is released. No region / coverage change is inferred.
             if k not in d1.index:
+                base = trusted_identity.get(k)
+                identity = {c: (base[c], as_text(row[c])) for c in identity_columns if base and base[c] != as_text(row[c])}
+                held = identity_holds(k, identity, base and base['date'],
+                                      f' (vs the last trusted row on {base["date"]}; the {previous} row was quarantined)' if base else '')
+                for rule, detail in held:
+                    rs.append((rule, detail))
+                    review.append([k, rule, detail, new_date, dup_flag(k)])
+                if held:
+                    continue
                 not_compared.append(k)
-                review.append([k, 'previous_row_quarantined', f'{k} was quarantined in {previous}; the {incoming} row was validated on its own and no change was inferred', new_date, dup_flag(k)])
+                matched = f'; sex and birth_date match the last trusted row on {base["date"]}' if base else ''
+                review.append([k, 'previous_row_quarantined', f'{k} was quarantined in {previous}; the {incoming} row was validated on its own and no change was inferred{matched}', new_date, dup_flag(k)])
                 continue
 
             # Record every field that changed: the old value, the new value, and the day it was seen.
@@ -236,16 +286,7 @@ def load_day(previous, incoming):
                     changes.append([k, col, old, val, new_date, dup_flag(k)])
 
             # A change to who the patient is gets quarantined for review.
-            # Several identity fields changing together may mean the ID belongs to a different person.
-            held = []
-            identity = {c: changed[c] for c in identity_columns if c in changed}
-            described = '; '.join(f'{c} {o} -> {v}' for c, (o, v) in identity.items())
-            if len(identity) > 1:
-                held.append(('possible_patient_id_mixup', f'{described} for {k}; these rows may not describe the same person'))
-            elif 'birth_date' in identity:
-                held.append(('birth_date_changed', f'{described} for {k}; possible correction, entry error, or wrong patient_id'))
-            elif 'sex' in identity:
-                held.append(('sex_changed', f'{described} for {k}; possible correction or identity conflict'))
+            held = identity_holds(k, {c: changed[c] for c in identity_columns if c in changed}, prev_date)
 
             # Coverage that changed on the previous day and changes back today is kept in the
             # history, but the row is held until a person confirms which coverage is right.
@@ -332,11 +373,17 @@ def load_day(previous, incoming):
 # With --previous and --incoming, load just that day. Otherwise load every day in order,
 # each one compared with the day before it, so a newly added day file is picked up automatically.
 if args.previous and args.incoming:
+    if not args.folder:
+        daily_inputs.require_migrated()
     pairs = [(args.previous, args.incoming)]
 else:
-    days = [str(f.relative_to(ROOT)) for f in day_files(ROOT / args.folder)]
+    if args.folder:
+        days = [str(f.relative_to(ROOT)) for f in day_files(ROOT / args.folder)]
+    else:
+        daily_inputs.require_migrated()
+        days = [d.source for d in daily_inputs.days()]
     if not days:
-        sys.exit(f'no dayN_patients.csv files in {args.folder}')
+        sys.exit(f'no dayN_patients.csv files in {args.folder}' if args.folder else 'no days in the daily inputs')
     # With only one day there is nothing to compare it with, so it is checked on its own
     # (compared with itself: its row checks run, and no change, discharge or return is found).
     pairs = list(zip(days, days[1:])) or [(days[0], days[0])]

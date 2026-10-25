@@ -14,7 +14,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import store, gates, pipeline
+import store, gates, pipeline, issues, events, snapshot
 from store import ROOT, DAY_COLUMNS, MISSING, as_text
 
 st.set_page_config(page_title='Patient Pipeline', page_icon='🏥', layout='wide')
@@ -64,7 +64,7 @@ def clean(df, drop=()):
 
 
 # Editable table of one day file. mark(row) -> text puts a read-only flag column in front, so the
-# rows that need fixing stand out. Saving rewrites data/fixtures/<name> and DuckDB.
+# rows that need fixing stand out. Saving replaces the day in the database; the old version goes to its history.
 def day_editor(name, key, add_columns=(), mark=None, source='edited in app'):
     df, malformed = store.read_day(name)
     for c in add_columns:
@@ -82,12 +82,12 @@ def day_editor(name, key, add_columns=(), mark=None, source='edited in app'):
     edited = st.data_editor(df, key=key, num_rows='dynamic', width='stretch', hide_index=True, column_config=cfg)
     if st.button(f'Save {name}', key=f'{key}_save', type='primary'):
         store.write_day(name, clean(edited, [flag]), source)
-        flash(f'Saved {name} to data/fixtures and DuckDB.')
+        flash(f'Saved {name}. The previous version is kept in its history.')
         st.rerun()
 
 
 def plan_note(plan, key):
-    st.caption(f'Will be saved as **data/fixtures/{plan["file_name"]}** and in DuckDB.')
+    st.caption(f'Will be saved in the database as **{plan["file_name"]}**.')
     if plan['error']:
         st.error(plan['error'])
         return None
@@ -254,26 +254,57 @@ def page_summary():
         hero('Region', f'{reg.idxmax()}', 'most patients · patients per region')
         bar_chart(reg.index.tolist(), reg.tolist(), 'patients')
 
-    with st.expander('Data behind these cards'):
-        st.dataframe(adm, hide_index=True, width='stretch')
-        st.dataframe(pat, hide_index=True, width='stretch')
+
+
+# Who is in hospital on one date, using only the days up to it. No file names or paths here.
+def daily_snapshot():
+    dates = snapshot.available_dates()
+    if not dates:
+        st.info('No days yet. Add one on **Add a day** or **Historical ingest**.')
+        return
+    date = st.selectbox('Date', list(reversed(dates)), index=0, key='snapshot_date')
+    run = store.latest_run()
+    fac = pipeline.read_csv('data/bronze/facilities.csv')
+    names = dict(zip(fac.get('facility_id', []), fac.get('facility_name', [])))
+    df, m = snapshot.build(date, run, names)
+    c = st.columns(4)
+    c[0].metric('Patients present', m['present'])
+    c[1].metric('First-time admissions', m['first'])
+    c[2].metric('Readmissions', m['readmissions'])
+    c[3].metric('Held or not checked', m['held'] + m['unchecked'])
+    if m['transfers']:
+        st.caption(f'{m["transfers"]} patient(s) started a new stay today without leaving hospital (new facility or admission type).')
+    if m['no_id']:
+        st.warning(f'{m["no_id"]} row(s) on this date have no patient ID, so they can\'t be shown or counted.')
+    if df.empty:
+        st.caption('No patients on this date.')
+    else:
+        st.dataframe(df, hide_index=True, width='stretch',
+                     column_config={'Age': st.column_config.NumberColumn('Age', help='Age on the selected date'),
+                                    'Previous admissions': st.column_config.NumberColumn(
+                                        'Previous admissions', help='Earlier stays up to the selected date')})
+        # Built in memory from the table above; nothing is written on the server. utf-8-sig so Excel
+        # shows the status symbols correctly.
+        st.download_button('Download daily snapshot (CSV)', df.to_csv(index=False).encode('utf-8-sig'),
+                           file_name=f'patient_snapshot_{date}.csv', mime='text/csv', key='snapshot_download')
+    st.caption('Counts and history use only days up to the selected date. ✅ Checked: the latest pipeline run released '
+               'this row. ⛔ Held: the row failed a check, so the last checked values are shown instead (see **Results & '
+               'review → Rows to review**). ⏳ Not checked yet: added or changed after the latest pipeline run.')
 
 
 def page_daily():
-    store.sync()
     days = store.list_days()
     c = st.columns(4)
     c[0].metric('Days stored', len(days))
     c[1].metric('First date', days['batch_date'].min() if len(days) else '—')
     c[2].metric('Last date', days['batch_date'].max() if len(days) else '—')
     c[3].metric('Patient rows', int(days['row_count'].sum()) if len(days) else 0)
-    st.caption(f'Stored in DuckDB at `{store.DB_PATH.relative_to(ROOT)}` and as CSVs in `data/fixtures/` '
-               '(the files the pipeline reads). Files added or removed in the folder by hand are picked up automatically.')
-
-    tabs = st.tabs(['Days', 'Add a day', 'Historical ingest', 'View / edit a day', 'Ingest log', 'Query DuckDB'])
+    tabs = st.tabs(['Days', 'Add a day', 'Historical ingest', 'View / edit a day'])
     with tabs[0]:
-        st.dataframe(days, hide_index=True, width='stretch')
+        daily_snapshot()
     with tabs[1]:
+        st.caption(f'Days are stored in the database (`{store.DB_PATH.relative_to(ROOT)}`), which every pipeline step '
+                   'reads. No CSV copy is kept; a replaced day\'s earlier version stays in its history (Admin).')
         how = st.radio('How', ['Upload a CSV', 'Enter rows on the page'], horizontal=True, key='add_how')
         if how.startswith('Upload'):
             up = st.file_uploader('Day file (CSV with ' + ', '.join(DAY_COLUMNS) + ')', type='csv', key='add_upload')
@@ -301,23 +332,13 @@ def page_daily():
             name = st.selectbox('Day file', days['file_name'], format_func=lambda n: f'{n} · {days.set_index("file_name").loc[n, "batch_date"]}')
             day_editor(name, f'view_{name}')
             with st.popover('Archive this day'):
-                st.write(f'Moves {name} to `data/app_archive/` and removes it from DuckDB. Nothing is deleted.')
+                st.write(f'Takes {name} out of the pipeline. It is kept in the archived days and can be restored; '
+                         'nothing is deleted.')
                 if st.button('Archive', key=f'arch_{name}'):
-                    dest = store.archive_day(name, 'archived from Daily patients')
-                    flash(f'Moved {name} to {dest.relative_to(ROOT)}.')
+                    store.archive_day(name, 'archived from Daily patients')
+                    flash(f'Archived {name}. Restore it below under Archived days.')
                     st.rerun()
-    with tabs[4]:
-        st.dataframe(store.ingest_log(), hide_index=True, width='stretch')
-    with tabs[5]:
-        sql = st.text_area('SQL (read-only)', 'SELECT batch_date, count(*) AS patients, count(DISTINCT facility_id) AS facilities\n'
-                           'FROM daily_patients GROUP BY 1 ORDER BY 1', height=110)
-        st.caption('Tables: day_files, daily_patients, ingest_log, pipeline_runs, and gold_* once a run is released.')
-        if st.button('Run query'):
-            try:
-                with duckdb.connect(str(store.DB_PATH), read_only=True) as con:
-                    st.dataframe(con.execute(sql).df(), hide_index=True, width='stretch')
-            except duckdb.Error as e:
-                st.error(str(e))
+        archived_days()
 
 
 # Several past days at once: many day files, or one file holding many extract_dates.
@@ -383,7 +404,7 @@ def fix_dates(g):
         st.markdown(f'**Missing {d}** — enter it here, or upload it on Daily patients → Add a day.')
         entry_form(d, f'fix_missing_{d}')
     for date, names in g.data['duplicates'].items():
-        st.markdown(f'**{date} is in {len(names)} files.** Keep one; the others are moved to `data/app_archive/`.')
+        st.markdown(f'**{date} is in {len(names)} days.** Keep one; the others are archived (they can be restored).')
         cols = st.columns(len(names))
         for col, n in zip(cols, names):
             col.caption(n)
@@ -408,8 +429,56 @@ def fix_dates(g):
         day_editor(n, f'nodate_ed_{n}', add_columns=['extract_date'])
 
 
+# Import daily CSVs left from before the inputs moved into the database. A conflict needs a choice.
+def fix_migration(g):
+    files = g.data['files']
+    conflicts = [f for f in files if f['status'] == 'conflict']
+    keep = {}
+    for f in conflicts:
+        st.markdown(f'**{f["name"]}**: the CSV and the database version differ.')
+        cols = st.columns(2)
+        cols[0].caption('CSV file')
+        cols[0].dataframe(store.parse_csv(f['path'].read_text())[0], hide_index=True, width='stretch')
+        cols[1].caption('Database')
+        cols[1].dataframe(store.read_day(f['name'])[0], hide_index=True, width='stretch')
+        pick = st.radio(f'Keep for {f["name"]}', ['Choose…', 'CSV file', 'Database'], horizontal=True, key=f'mig_{f["name"]}')
+        if pick != 'Choose…':
+            keep[f['name']] = 'file' if pick == 'CSV file' else 'database'
+    undecided = len(conflicts) - len(keep)
+    st.caption('Each imported day is read back and compared byte for byte; the CSVs are then moved to '
+               '`data/migration_backup_<time>/` (nothing is deleted).')
+    if st.button('Import daily CSVs', type='primary', key='mig_go', disabled=bool(undecided)):
+        report = store.migrate(keep)
+        flash(f'Imported {sum(1 for r in report if "moved to" in r)} file(s) into the database.')
+        st.rerun()
+    if undecided:
+        st.caption(f'Choose a version for {undecided} conflicting day(s) to enable the import.')
+
+
+# Days taken out of the pipeline, with a restore button.
+def archived_days():
+    arch = store.archived()
+    with st.expander(f'Archived days ({len(arch)})'):
+        if arch.empty:
+            st.caption('none')
+            return
+        st.dataframe(arch.drop(columns=['archive_id']), hide_index=True, width='stretch')
+        pick = st.selectbox('Restore', arch['archive_id'], key='restore_pick',
+                            format_func=lambda a: f'{arch.set_index("archive_id").loc[a, "file_name"]} · '
+                                                  f'{arch.set_index("archive_id").loc[a, "batch_date"]}')
+        row = arch.set_index('archive_id').loc[pick]
+        opts = plan_note(store.plan_day(row['batch_date']), f'restore_{pick}') \
+            if row['batch_date'] != MISSING else None
+        if st.button('Restore this day', key='restore_go', disabled=opts is None):
+            try:
+                name = store.restore_day(pick, **opts)
+                flash(f'Restored {row["batch_date"]} as {name}.')
+                st.rerun()
+            except ValueError as e:
+                st.error(str(e))
+
+
 def page_gates():
-    store.sync()
     results = gates.run_gates()
     blocking = [g for g in results if g.blocking and not g.passed]
     st.subheader('Gates')
@@ -428,7 +497,9 @@ def page_gates():
             st.write(f'**To make it pass:** {g.fix}')
             if g.output:
                 st.code(g.output, language=None)
-            if g.key == 'dates':
+            if g.key == 'migrated':
+                fix_migration(g)
+            elif g.key == 'dates':
                 fix_dates(g)
             elif g.key == 'columns':
                 for n, gone in g.data['missing'].items():
@@ -469,6 +540,145 @@ def table(rows, note=None):
     return df
 
 
+# One card per patient issue (held rows and human-review flags merged), each with an inline editor
+# for the source day file. The underlying records are shown unchanged at the bottom.
+def rows_to_review(run):
+    rv = run['review']
+    found = issues.build(rv, store.files_by_date())
+    held_n = sum(i['held'] for i in found)
+    st.markdown(
+        'Each issue below is **one daily row** for one patient. A held row is kept out of bronze and gold, '
+        'but the patient\'s other valid daily rows and admissions are still included, and the held day still '
+        'counts toward their stay. A row marked *released* only needs a look; nothing was held.')
+    if not found:
+        st.success('No patient issues in this run.')
+    else:
+        c = st.columns(3)
+        c[0].metric('Issues', len(found))
+        c[1].metric('Rows held', held_n)
+        c[2].metric('Patients', len({i['patient_id'] for i in found}))
+        patients = sorted({i['patient_id'] for i in found})
+        pick = st.selectbox('Patient', ['All patients'] + patients, key='issue_patient') if len(patients) > 1 else 'All patients'
+        for n, i in enumerate(found):
+            if pick != 'All patients' and i['patient_id'] != pick:
+                continue
+            with st.container(border=True):
+                badge = (f'⛔ Row held' + (f' ({i["held_copies"]} copies)' if i['held_copies'] > 1 else '')
+                         if i['held'] else '⚠️ Released — check only')
+                st.markdown(f'**{i["patient_id"]} · {i["date"]}** · {badge} · `{i["rule"]}`'
+                            + (f' · {i["file"]}' if i['file'] else ''))
+                st.markdown(i['explanation'])
+                st.markdown(f'**To correct:** {i["correction"]}')
+                if i['values']:
+                    st.caption('Values in the held row: ' + ' · '.join(
+                        f'{k} {v or "(blank)"}' for k, v in i['values'][0].items()))
+                if i['file'] and store.has_day(i['file']) and \
+                        st.toggle(f'Edit {i["file"]}', key=f'issue_edit_{n}'):
+                    pid, rule = i['patient_id'], i['rule']
+                    day_editor(i['file'], f'issuefix_{n}_{i["file"]}', source=f'issue fixed in app ({rule})',
+                               mark=lambda row: f'{rule}' if row.get('patient_id') == pid else '')
+                    st.caption('Save, then run the pipeline again from **Gates & run** to re-check.')
+    if run['days_not_green'] or rv['held_stays'] or rv['review_queue']:
+        st.divider()
+    if rv['held_stays']:
+        st.markdown('**Stays held whole** — every day of these stays was held, so the stay is not in bronze or gold yet')
+        table(rv['held_stays'])
+    if rv['review_queue']:
+        st.markdown('**Medallion review queue** (`data/gold/review_queue.csv`)')
+        table(rv['review_queue'], 'rule')
+    with st.expander('Underlying records (unchanged)'):
+        if run['days_not_green']:
+            st.markdown('**Days that were not GREEN at intake**')
+            st.dataframe(pd.DataFrame(run['days_not_green']).T, width='stretch')
+        st.markdown('**Held rows** (`outputs/quarantine.csv`)')
+        table(rv['held_rows'], 'reason')
+        st.markdown('**Needs a person** (`outputs/human_review.csv`)')
+        table(rv['human_review'], 'event')
+        st.markdown('**Medallion quarantine** (`data/silver/quarantine.csv`)')
+        table(rv['silver_quarantine'])
+        st.markdown('**SCD quarantine** (`data/gold/scd2_coverage_history_quarantine.csv`)')
+        table(rv['scd_quarantine'])
+
+
+def run_events(run):
+    if 'patient_events' in run:
+        return run['patient_events']
+    st.caption('This run is older than the patient-event view, so events are built from the current files.')
+    return events.build()
+
+
+# Genuine validation issues first, then normal patient movements in plain words. The raw audit
+# records stay available, unchanged, at the bottom.
+def audit_tab(run):
+    evs = run_events(run)
+    medallion, scd = run['audit'].get('medallion', []), run['audit'].get('scd', [])
+    gate = next((a for a in medallion if a.get('rule') == 'RELEASE_GATE'), None)
+    if gate:
+        st.markdown(f'**Medallion release gate:** {STATUS_ICON.get(gate["status"], "")} {gate["status"]}')
+    movements, scd_issues = events.split_audit(scd, evs)
+    found = [{'source': 'Medallion', 'patient_id': '', 'date': '', 'rule': a['rule'], 'detail': a['detail']}
+             for a in medallion if a.get('stage') == 'VALIDATION']
+    found += [{'source': 'SCD', 'patient_id': a['record_key'], 'date': events.file_date(a['dataset']),
+               'rule': a['rule'], 'detail': issues.short_paths(a['detail'])} for a in scd_issues]
+    st.markdown('**Validation issues**')
+    if found:
+        df = pd.DataFrame(found)
+        df.insert(4, 'what it means', df['rule'].map(lambda r: pipeline.explain(r)[0]))
+        st.dataframe(df, hide_index=True, width='stretch')
+        st.caption('Intake\'s held rows are explained one by one on *Rows to review*.')
+    else:
+        st.success('No validation issues in the audit trail.')
+    st.markdown('**Patient movements** — normal discharges and readmissions, not data-quality problems')
+    if movements:
+        st.dataframe(pd.DataFrame(movements), hide_index=True, width='stretch')
+    else:
+        st.caption('none')
+    with st.expander('Underlying audit records (unchanged)'):
+        st.markdown('**Medallion audit trail** (`data/gold/audit_trail.csv`, validation + release gate)')
+        table(medallion, 'rule')
+        st.markdown('**SCD audit trail** (written by `scd_demo.py` before medallion overwrites the file)')
+        table(scd, 'rule')
+
+
+def changes_tab(run):
+    evs = run_events(run)
+    prev = store.previous_run(run['run_id'])
+    before = {tuple(sorted(e.items())) for e in (prev or {}).get('patient_events', [])}
+    st.markdown('**Patient events**')
+    if evs:
+        df = pd.DataFrame(evs)
+        df.insert(3, 'what happened', [events.sentence(e) for e in evs])
+        if prev and 'patient_events' in prev:
+            df.insert(0, 'since last run', ['🆕 new' if tuple(sorted(e.items())) not in before else '' for e in evs])
+            new_n = int((df['since last run'] != '').sum())
+            only_new = st.toggle(f'Only what\'s new since the previous run ({new_n})', value=new_n > 0, key='events_new')
+            if only_new:
+                df = df[df['since last run'] != '']
+        kinds = st.multiselect('Event', list(events.ORDER), default=list(events.ORDER), key='events_kind')
+        df = df[df['event'].isin(kinds)]
+        st.dataframe(df[[c for c in ['since last run', 'date', 'patient_id', 'event', 'what happened', 'previous', 'new',
+                                     'detail', 'note'] if c in df.columns]], hide_index=True, width='stretch')
+        if not len(df):
+            st.caption('No events match.')
+    else:
+        st.caption('No patient events (bronze was not rebuilt in this run).')
+
+    ch = run['changes']
+    st.markdown('**Table-level changes** since the files before this run')
+    if not ch['tables'] and not ch['values']:
+        st.success('Nothing changed compared with the files before this run.')
+    for rel, d in ch['tables'].items():
+        with st.expander(f'{rel} — +{len(d["added"])} added · −{len(d["removed"])} removed · ~{len(d["changed"])} changed values'):
+            for part in ('added', 'removed', 'changed'):
+                if d[part]:
+                    st.caption(part)
+                    st.dataframe(pd.DataFrame(d[part]), hide_index=True, width='stretch')
+    if ch['values']:
+        st.markdown('**Summary values that changed**')
+        st.dataframe(pd.DataFrame([dict(file=f, **v) for f, vs in ch['values'].items() for v in vs]),
+                     hide_index=True, width='stretch')
+
+
 def page_results():
     run = store.latest_run()
     if not run:
@@ -482,7 +692,7 @@ def page_results():
     elif status == 'YELLOW':
         st.warning(head + '\n\nOnly MEDIUM issues (things a person should look at, nothing held). Gold rows were built and '
                    '**released**. Review the audit trail and the rows below.'
-                   + (f'\n\nThese extra steps failed (gold itself is fine): **{", ".join(run["failed"])}** — see *Steps & logs*.'
+                   + (f'\n\nThese extra steps failed (gold itself is fine): **{", ".join(run["failed"])}** — see their logs on **Admin**.'
                       if run.get('failed') else ''))
     elif status == 'RED':
         st.error(head + '\n\nThe medallion release gate found at least one HIGH issue, so **no gold rows were written**: '
@@ -490,7 +700,7 @@ def page_results():
                  'to DuckDB. The review queue, audit trail and rows to review below are from this run. Fix the source and run again.')
     else:
         st.error(head + f'\n\n**{run["stopped_at"]}** did not succeed, so gold was not rebuilt and nothing was released. '
-                 'Every step that didn\'t depend on it still ran — its output is below.'
+                 'Every step that didn\'t depend on it still ran: its results are below and each step\'s log is on **Admin**.'
                  + (f'\n\nFailed: {", ".join(run.get("failed", []))}.' if run.get('failed') else '')
                  + (f' Skipped: {", ".join(run.get("skipped", []))}.' if run.get('skipped') else ''))
     with st.expander('What RED / YELLOW / GREEN mean'):
@@ -515,75 +725,75 @@ def page_results():
     c[2].metric('Gold rows', gold.get('gold_rows', '—'))
     c[3].metric('Held rows', len(run['review']['held_rows']))
 
-    tabs = st.tabs(['Rows to review', 'Audit trail', 'What changed', 'Steps & logs', 'Run history'])
+    tabs = st.tabs(['Rows to review', 'Audit trail', 'What changed'])
     with tabs[0]:
-        rv = run['review']
-        if run['days_not_green']:
-            st.markdown('**Days that were not GREEN at intake**')
-            st.dataframe(pd.DataFrame(run['days_not_green']).T, width='stretch')
-        st.markdown('**Held rows** — kept out of bronze and gold (`outputs/quarantine.csv`)')
-        held = table(rv['held_rows'], 'reason')
-        st.markdown('**Needs a person** (`outputs/human_review.csv`)')
-        table(rv['human_review'], 'event')
-        st.markdown('**Stays held whole** (no released row in the stay)')
-        table(rv['held_stays'])
-        st.markdown('**Medallion review queue** (`data/gold/review_queue.csv`)')
-        table(rv['review_queue'], 'rule')
-        st.markdown('**Medallion quarantine** (`data/silver/quarantine.csv`) and **SCD quarantine** '
-                    '(`data/gold/scd2_coverage_history_quarantine.csv`)')
-        table(rv['silver_quarantine'])
-        table(rv['scd_quarantine'])
-        if not held.empty:
-            st.divider()
-            st.markdown('**Fix a held row in its source file**, then run the pipeline again.')
-            opts = [f'{Path(r.source_file).name} · {r.patient_id} · {r.reason}' for r in held.itertuples()]
-            pick = st.selectbox('Held row', range(len(opts)), format_func=lambda i: opts[i])
-            r = held.iloc[pick]
-            name = Path(r['source_file']).name
-            meaning, todo = pipeline.explain(r['reason'])
-            st.info(f'**{r["reason"]}** — {r["detail"]}\n\n{meaning} {todo}')
-            if (store.FIXTURES / name).exists():
-                day_editor(name, f'heldfix_{name}', source=f'held row fixed in app ({r["reason"]})',
-                           mark=lambda row: f'held: {r["reason"]}' if row.get('patient_id') == r['patient_id'] else '')
+        rows_to_review(run)
     with tabs[1]:
-        st.markdown('**Medallion audit trail** (`data/gold/audit_trail.csv`, validation + release gate)')
-        table(run['audit'].get('medallion', []), 'rule')
-        st.markdown('**SCD audit trail** (written by `scd_demo.py` before medallion overwrites the file)')
-        table(run['audit'].get('scd', []), 'rule')
+        audit_tab(run)
     with tabs[2]:
-        ch = run['changes']
-        if not ch['tables'] and not ch['values']:
-            st.success('Nothing changed compared with the files before this run.')
-        for rel, d in ch['tables'].items():
-            with st.expander(f'{rel} — +{len(d["added"])} added · −{len(d["removed"])} removed · ~{len(d["changed"])} changed values'):
-                for part in ('added', 'removed', 'changed'):
-                    if d[part]:
-                        st.caption(part)
-                        st.dataframe(pd.DataFrame(d[part]), hide_index=True, width='stretch')
-        if ch['values']:
-            st.markdown('**Summary values that changed**')
-            st.dataframe(pd.DataFrame([dict(file=f, **v) for f, vs in ch['values'].items() for v in vs]),
-                         hide_index=True, width='stretch')
-    with tabs[3]:
-        st.dataframe(pd.DataFrame([{**{k: s.get(k) for k in ('name', 'script', 'returncode', 'seconds')},
-                                    'skipped': s.get('skipped') or ''} for s in run['steps']]),
-                     hide_index=True, width='stretch')
-        for s in run['steps']:
-            icon = '⏭️' if s.get('skipped') else ('✅' if s['returncode'] == 0 else '⛔')
-            with st.expander(f'{icon} {s["name"]} — {s["script"]}', expanded=s['returncode'] not in (0, None)):
-                if s.get('skipped'):
-                    st.info(f'Skipped: {s["skipped"]}')
-                    continue
-                failed = [l for l in (s['stdout'] + s['stderr']).splitlines() if 'CHECK FAILED' in l or 'MISSING' in l]
-                for l in failed:
-                    st.error(l)
-                st.code((s['stdout'] + ('\n' + s['stderr'] if s['stderr'] else '')).strip() or '(no output)', language=None)
-    with tabs[4]:
+        changes_tab(run)
+
+
+def step_result(step):
+    if step.get('skipped'):
+        return '⏭️ Skipped'
+    return '✅ Passed' if step['returncode'] == 0 else '⛔ Failed'
+
+
+# Pipeline steps, run history, ingest log and DuckDB queries, for troubleshooting.
+def page_admin():
+    tabs = st.tabs(['Pipeline steps', 'Run history', 'Ingest log', 'Day history', 'Query DuckDB'])
+    with tabs[0]:
+        run = store.latest_run()
+        if not run:
+            st.info('No pipeline run yet. Run it from **Gates & run**.')
+        else:
+            st.caption(f'Latest run {run["run_id"]} · {STATUS_ICON.get(run["status"], "")} {run["status"]} · '
+                       f'finished {run["finished_at"].replace("T", " ")}')
+            st.dataframe(pd.DataFrame([{'step': s['name'], 'result': step_result(s),
+                                        'duration': '—' if s.get('skipped') else f'{s["seconds"]:.2f} s'}
+                                       for s in run['steps']]), hide_index=True, width='content')
+            with st.expander('Detailed logs (for troubleshooting)'):
+                for s in run['steps']:
+                    st.markdown(f'**{step_result(s)} · {s["name"]}** — `{s["script"]}`')
+                    if s.get('skipped'):
+                        st.caption(f'Skipped: {s["skipped"]}')
+                        continue
+                    # In a failed step, pull out the lines that say why (bronze self-checks, missing columns).
+                    if s['returncode'] != 0:
+                        for line in (s['stdout'] + s['stderr']).splitlines():
+                            if 'CHECK FAILED' in line or 'MISSING' in line:
+                                st.error(line)
+                    st.code((s['stdout'] + ('\n' + s['stderr'] if s['stderr'] else '')).strip() or '(no output)', language=None)
+    with tabs[1]:
         st.dataframe(store.runs(), hide_index=True, width='stretch')
+    with tabs[2]:
+        st.dataframe(store.ingest_log(), hide_index=True, width='stretch')
+    with tabs[3]:
+        st.caption('Earlier versions of each day, kept whenever a day is replaced, edited or a migration conflict is resolved.')
+        st.dataframe(store.versions(), hide_index=True, width='stretch')
+    with tabs[4]:
+        sql = st.text_area('SQL (read-only)', 'SELECT batch_date, count(*) AS patients, count(DISTINCT facility_id) AS facilities\n'
+                           'FROM daily_patients GROUP BY 1 ORDER BY 1', height=110)
+        st.caption('Tables: day_files, daily_patients, day_file_versions, archived_days, ingest_log, pipeline_runs, '
+                   'and gold_* once a run is released.')
+        if st.button('Run query'):
+            try:
+                # Run inside a transaction that is always rolled back, so a query can't change anything
+                # (a separate read-only connection would clash with the app's read-write ones).
+                with store.connect() as con:
+                    con.execute('BEGIN TRANSACTION')
+                    try:
+                        st.dataframe(con.execute(sql).df(), hide_index=True, width='stretch')
+                    finally:
+                        con.execute('ROLLBACK')
+            except duckdb.Error as e:
+                st.error(str(e))
 
 
 # ---------------------------------------------------------------- layout
-PAGES = {'Summary': page_summary, 'Daily patients': page_daily, 'Gates & run': page_gates, 'Results & review': page_results}
+PAGES = {'Summary': page_summary, 'Daily patients': page_daily, 'Gates & run': page_gates, 'Results & review': page_results,
+         'Admin': page_admin}
 if 'goto' in st.session_state:
     st.session_state['page'] = st.session_state.pop('goto')
 with st.sidebar:

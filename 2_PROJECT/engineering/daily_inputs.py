@@ -1,0 +1,371 @@
+# Daily patient inputs, stored in DuckDB (data/warehouse.duckdb). This is the one authoritative copy:
+# the pipeline scripts, the gates and the app all read days from here, and no daily CSV is kept on disk.
+#   day_files          one row per current day: name (dayN_patients.csv), day number, batch date, row count,
+#                      sha256 and raw_csv, the exact text that was ingested
+#   daily_patients     every row of every current day, parsed, for queries and the daily snapshot
+#   day_file_versions  every earlier version of a day, kept whenever it is replaced, edited or archived
+#   archived_days      days taken out of the pipeline; nothing is deleted and a day can be restored
+#   ingest_log         every import, add, replace, edit, rename, archive, restore and migration
+# The exact text is stored, and parsed with patient_checks.parse_text, so every script sees a day exactly
+# as it saw the CSV file: malformed rows, blank values, extra columns and column order included.
+# Each day keeps the label it had as a file, data/fixtures/dayN_patients.csv, as its source in
+# outputs/quarantine.csv and the other outputs, so those files keep the same format and values.
+# Daily CSVs found in data/fixtures (or archived ones in data/app_archive) are imported with migrate().
+# A CSV that isn't in the database, or that differs from it, is never read or picked silently: every
+# script calls require_migrated() and stops until it is imported or a person chooses which version to keep.
+from collections import namedtuple
+from datetime import datetime, timedelta
+from pathlib import Path
+import hashlib, re, shutil, sys, time
+import duckdb
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+DB_PATH = ROOT / 'data/warehouse.duckdb'
+LEGACY_FIXTURES = ROOT / 'data/fixtures'      # where daily CSVs used to live (baseline_admissions.csv stays)
+LEGACY_ARCHIVE = ROOT / 'data/app_archive'    # where the app used to move archived day files
+SOURCE_PREFIX = 'data/fixtures/'
+
+sys.path.insert(0, str(ROOT / 'engineering'))
+from patient_checks import parse_text, batch_date, day_files
+
+# Columns a day needs: incremental_load.py's required columns plus the two run_patient_tracking.py
+# uses to build admissions.
+DAY_COLUMNS = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'facility_id', 'admission_type', 'extract_date']
+
+SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS day_files(
+    file_name VARCHAR PRIMARY KEY, day_number INTEGER, batch_date VARCHAR, row_count INTEGER,
+    sha256 VARCHAR, raw_csv VARCHAR, source VARCHAR, ingested_at TIMESTAMP);
+CREATE TABLE IF NOT EXISTS daily_patients(
+    file_name VARCHAR, day_number INTEGER, batch_date VARCHAR, row_num INTEGER,
+    {', '.join(f'{c} VARCHAR' for c in DAY_COLUMNS)});
+CREATE TABLE IF NOT EXISTS day_file_versions(
+    file_name VARCHAR, day_number INTEGER, batch_date VARCHAR, sha256 VARCHAR, raw_csv VARCHAR,
+    source VARCHAR, ingested_at TIMESTAMP, superseded_at TIMESTAMP, superseded_by VARCHAR);
+CREATE TABLE IF NOT EXISTS archived_days(
+    archive_id VARCHAR PRIMARY KEY, file_name VARCHAR, day_number INTEGER, batch_date VARCHAR, row_count INTEGER,
+    sha256 VARCHAR, raw_csv VARCHAR, source VARCHAR, ingested_at TIMESTAMP, archived_at TIMESTAMP, reason VARCHAR);
+CREATE TABLE IF NOT EXISTS ingest_log(logged_at TIMESTAMP, action VARCHAR, file_name VARCHAR, detail VARCHAR);
+"""
+
+Day = namedtuple('Day', 'name number source batch_date sha256')
+
+# The pipeline scripts only read. The app sets this to False, so every connection it opens has the same
+# configuration (DuckDB refuses a read-only and a read-write connection to one file in the same process).
+READ_ONLY = True
+
+
+# Read-write for the app (creates the tables); read-only for the pipeline scripts. Another process
+# writing at the same moment holds the file briefly, so a read-only open retries for a few seconds.
+def connect(read_only=False):
+    if read_only and not READ_ONLY:
+        read_only = False
+    if read_only:
+        if not DB_PATH.exists():
+            raise SystemExit(f'{DB_PATH.relative_to(ROOT)} not found: no daily inputs yet. '
+                             'Add days in the app, or import CSVs with python engineering/migrate_daily_inputs.py')
+        for attempt in range(20):
+            try:
+                return duckdb.connect(str(DB_PATH), read_only=True)
+            except duckdb.IOException:
+                if attempt == 19:
+                    raise
+                time.sleep(0.25)
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    con = duckdb.connect(str(DB_PATH))
+    con.execute(SCHEMA)
+    return con
+
+
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def day_number(name):
+    return int(name[3:].split('_')[0])
+
+
+def source_label(name):
+    return SOURCE_PREFIX + name
+
+
+def _has_table(con, name):
+    return bool(con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?", [name]).fetchone()[0])
+
+
+def _log(con, action, name, detail=''):
+    con.execute('INSERT INTO ingest_log VALUES (?, ?, ?, ?)', [datetime.now(), action, name, detail])
+
+
+# ---------------------------------------------------------------- reading (scripts and app)
+def days(con=None):
+    own = con is None
+    con = con or connect(read_only=True)
+    try:
+        if not _has_table(con, 'day_files'):
+            return []
+        rows = con.execute('SELECT file_name, day_number, batch_date, sha256 FROM day_files ORDER BY day_number').fetchall()
+    finally:
+        if own:
+            con.close()
+    return [Day(n, d, source_label(n), b, h) for n, d, b, h in rows]
+
+
+def text(name, con=None):
+    own = con is None
+    con = con or connect(read_only=True)
+    try:
+        row = con.execute('SELECT raw_csv FROM day_files WHERE file_name = ?', [name]).fetchone()
+    finally:
+        if own:
+            con.close()
+    if row is None:
+        raise KeyError(f'{name} is not in the daily inputs')
+    return row[0]
+
+
+def read(day):
+    return parse_text(text(day.name if isinstance(day, Day) else day))
+
+
+# A day by its source label (data/fixtures/dayN_patients.csv) from the database. Any other path, such
+# as a test file passed to incremental_load.py --previous / --incoming, is read as that file.
+def read_source(source):
+    source = str(source)
+    if source.startswith(SOURCE_PREFIX) and re.fullmatch(r'day\d+_patients\.csv', source[len(SOURCE_PREFIX):]):
+        return parse_text(text(source[len(SOURCE_PREFIX):]))
+    path = Path(source) if Path(source).is_absolute() else ROOT / source
+    with open(path, newline='') as f:
+        return parse_text(f.read())
+
+
+def has_day(name):
+    return any(d.name == name for d in days())
+
+
+def files_by_date(con=None):
+    out = {}
+    for d in days(con):
+        out.setdefault(d.batch_date, []).append(d.name)
+    return out
+
+
+# ---------------------------------------------------------------- legacy CSVs and migration
+def _file_text(path):
+    with open(path, newline='') as f:
+        return f.read()
+
+
+# Every daily CSV still on disk and how it compares with the database:
+# fixture files: 'new' (not in the database), 'same' (identical), 'conflict' (different content);
+# old archive files: 'archive-new' or 'archive-same'.
+def legacy_files():
+    out = []
+    con = connect(read_only=True) if DB_PATH.exists() or not READ_ONLY else None
+    try:
+        current = dict(con.execute('SELECT file_name, sha256 FROM day_files').fetchall()) \
+            if con and _has_table(con, 'day_files') else {}
+        archived = {r[0] for r in con.execute('SELECT archive_id FROM archived_days').fetchall()} \
+            if con and _has_table(con, 'archived_days') else set()
+    finally:
+        if con:
+            con.close()
+    for f in day_files(LEGACY_FIXTURES):
+        h = sha(_file_text(f))
+        status = 'new' if f.name not in current else ('same' if current[f.name] == h else 'conflict')
+        out.append({'path': f, 'name': f.name, 'status': status})
+    for f in sorted(LEGACY_ARCHIVE.glob('*_day*_patients.csv')) if LEGACY_ARCHIVE.exists() else []:
+        out.append({'path': f, 'name': f.name, 'status': 'archive-same' if f.stem in archived else 'archive-new'})
+    return out
+
+
+def pending():
+    return [f for f in legacy_files() if f['status'] in ('new', 'conflict')]
+
+
+# Called by every script before it reads days: never read a day while a CSV for it disagrees.
+def require_migrated():
+    waiting = pending()
+    if waiting:
+        lines = '\n'.join(f'  {f["status"].upper():9} {f["path"].relative_to(ROOT)}' for f in waiting)
+        raise SystemExit('Daily input CSVs are waiting to be imported into the database, so nothing was read:\n'
+                         f'{lines}\nImport them on the app\'s Admin page, or run python engineering/migrate_daily_inputs.py '
+                         '(a CONFLICT needs --keep file|database for that day).')
+
+
+def _put(con, name, raw, source, action):
+    old = con.execute('SELECT * FROM day_files WHERE file_name = ?', [name]).fetchone()
+    if old:
+        con.execute('INSERT INTO day_file_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [old[0], old[1], old[2], old[4], old[5], old[6], old[7], datetime.now(), action])
+    df, _ = parse_text(raw)
+    date = batch_date(df)
+    con.execute('DELETE FROM day_files WHERE file_name = ?', [name])
+    con.execute('DELETE FROM daily_patients WHERE file_name = ?', [name])
+    con.execute('INSERT INTO day_files VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [name, day_number(name), date, len(df), sha(raw), raw, source, datetime.now()])
+    rows = df.reindex(columns=DAY_COLUMNS).fillna('')
+    rows.insert(0, 'row_num', range(1, len(rows) + 1))
+    rows.insert(0, 'batch_date', date)
+    rows.insert(0, 'day_number', day_number(name))
+    rows.insert(0, 'file_name', name)
+    con.register('incoming_rows', rows)
+    con.execute('INSERT INTO daily_patients SELECT * FROM incoming_rows')
+    con.unregister('incoming_rows')
+
+
+# Import legacy CSVs. keep maps a conflicting day's name to 'file' or 'database'; a conflict without a
+# choice is left where it is and reported. Every imported day is read back and compared byte for byte.
+# Files that are in the database afterwards are moved to backup_dir (nothing is deleted).
+def migrate(keep=None, backup_dir=None):
+    keep = keep or {}
+    backup_dir = backup_dir or ROOT / f'data/migration_backup_{datetime.now():%Y%m%d_%H%M%S}'
+    report = []
+    found = legacy_files()
+    with connect() as con:
+        for f in found:
+            raw = _file_text(f['path'])
+            status, done = f['status'], None
+            if status == 'new' or (status == 'conflict' and keep.get(f['name']) == 'file'):
+                _put(con, f['name'], raw, 'imported from data/fixtures', 'replaced by CSV during migration')
+                done = 'imported' if status == 'new' else 'conflict: kept the CSV (database version saved in history)'
+                _log(con, 'migrated', f['name'], done)
+                stored = con.execute('SELECT raw_csv FROM day_files WHERE file_name = ?', [f['name']]).fetchone()[0]
+                if stored != raw or parse_text(stored)[0].to_dict() != parse_text(raw)[0].to_dict():
+                    raise RuntimeError(f'{f["name"]} did not read back identically; nothing more was imported')
+            elif status == 'conflict' and keep.get(f['name']) == 'database':
+                con.execute('INSERT INTO day_file_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                            [f['name'], day_number(f['name']), batch_date(parse_text(raw)[0]), sha(raw), raw,
+                             'CSV not imported (database kept)', None, datetime.now(), 'conflict resolved: database kept'])
+                done = 'conflict: kept the database (CSV saved in history)'
+                _log(con, 'migrated', f['name'], done)
+            elif status == 'conflict':
+                report.append({'file': str(f['path'].relative_to(ROOT)), 'result': 'CONFLICT, left in place: choose file or database'})
+                continue
+            elif status == 'archive-new':
+                m = re.fullmatch(r'(\d{8}_\d{6})_(day\d+_patients\.csv)', f['name'])
+                name, when = (m.group(2), datetime.strptime(m.group(1), '%Y%m%d_%H%M%S')) if m else (f['name'], datetime.now())
+                df, _ = parse_text(raw)
+                con.execute('INSERT INTO archived_days VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                            [f['path'].stem, name, day_number(name), batch_date(df), len(df), sha(raw), raw,
+                             'imported from data/app_archive', None, when, 'archived before migration'])
+                done = 'imported into archived days'
+                _log(con, 'migrated', name, f'{done} ({f["name"]})')
+            else:
+                done = 'already in the database (identical)'
+            dest = backup_dir / f['path'].parent.relative_to(ROOT / 'data') / f['path'].name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(f['path'], dest)
+            report.append({'file': str(f['path'].relative_to(ROOT)), 'result': done,
+                           'moved to': str(dest.relative_to(ROOT))})
+    return report
+
+
+# ---------------------------------------------------------------- writing (app)
+# Day 1's date. Every day is named after its distance from it (dayN = day 1 + N-1 days).
+def anchor_date(con=None):
+    for d in days(con):
+        t = pd.to_datetime(d.batch_date, format='%Y-%m-%d', errors='coerce')
+        if not pd.isna(t):
+            return (t - timedelta(days=d.number - 1)).date()
+    return None
+
+
+# Where a day with this date would be saved, and what is in the way: {'file_name', 'existing' (a day
+# already holding this date), 'shift' (days to renumber every day by, when the date is before day 1), 'error'}.
+def plan_day(date):
+    date = pd.Timestamp(date).date()
+    existing = files_by_date().get(date.isoformat(), [])
+    if existing:
+        return {'file_name': existing[0], 'existing': existing[0], 'shift': 0, 'error': None}
+    anchor = anchor_date()
+    if anchor is None:
+        return {'file_name': 'day1_patients.csv', 'existing': None, 'shift': 0, 'error': None}
+    n = (date - anchor).days + 1
+    shift = max(0, 1 - n)
+    name = f'day{n + shift}_patients.csv'
+    error = None
+    if not shift and has_day(name):
+        error = f'{name} already exists but does not hold {date}; fix its extract_date first (see the Gates tab)'
+    return {'file_name': name, 'existing': None, 'shift': shift, 'error': error}
+
+
+# Rename every dayN to day(N+shift), highest first so no name collides.
+def _renumber(con, shift):
+    for d in reversed(days(con)):
+        new = f'day{d.number + shift}_patients.csv'
+        for table in ('day_files', 'daily_patients'):
+            con.execute(f'UPDATE {table} SET file_name = ?, day_number = ? WHERE file_name = ?', [new, d.number + shift, d.name])
+        _log(con, 'renumbered', new, f'was {d.name}')
+
+
+# Save one day's CSV text for this date. Raises ValueError instead of overwriting or renumbering unless
+# the caller passed replace / renumber after the user confirmed.
+def save_day(raw, date, source, replace=False, renumber=False):
+    found = batch_date(parse_text(raw)[0])
+    if found != pd.Timestamp(date).date().isoformat():
+        raise ValueError(f'the rows are dated {found}, not {pd.Timestamp(date).date()}; nothing was saved')
+    plan = plan_day(date)
+    if plan['error']:
+        raise ValueError(plan['error'])
+    if plan['existing'] and not replace:
+        raise ValueError(f'{date} is already saved as {plan["existing"]}; tick "replace" to overwrite it')
+    if plan['shift'] and not renumber:
+        raise ValueError(f'{date} is before day 1; every day would be renumbered by +{plan["shift"]}')
+    with connect() as con:
+        if plan['shift']:
+            _renumber(con, plan['shift'])
+        _put(con, plan['file_name'], raw, source, 'replaced')
+        _log(con, 'replaced' if plan['existing'] else 'added', plan['file_name'], f'{date} from {source}')
+    return plan['file_name']
+
+
+# Overwrite an existing day in place (fixing a row, adding a column). The old version goes to history.
+def write_day(name, raw, source):
+    with connect() as con:
+        if not con.execute('SELECT count(*) FROM day_files WHERE file_name = ?', [name]).fetchone()[0]:
+            raise ValueError(f'{name} is not in the daily inputs')
+        _put(con, name, raw, source, 'edited')
+        _log(con, 'edited', name, source)
+
+
+# Take a day out of the pipeline. It is kept in archived_days and can be restored.
+def archive_day(name, reason):
+    archive_id = f'{datetime.now():%Y%m%d_%H%M%S_%f}_{name.removesuffix(".csv")}'
+    with connect() as con:
+        n = con.execute('''INSERT INTO archived_days SELECT ?, file_name, day_number, batch_date, row_count, sha256,
+                               raw_csv, source, ingested_at, ?, ? FROM day_files WHERE file_name = ?''',
+                        [archive_id, datetime.now(), reason, name]).fetchone()[0]
+        if not n:
+            raise ValueError(f'{name} is not in the daily inputs')
+        con.execute('DELETE FROM day_files WHERE file_name = ?', [name])
+        con.execute('DELETE FROM daily_patients WHERE file_name = ?', [name])
+        _log(con, 'archived', name, f'{reason}; kept as archived day {archive_id}')
+    return archive_id
+
+
+# Put an archived day back, under the name its date gets now (renumbering when needed).
+def restore_day(archive_id, replace=False, renumber=False):
+    with connect() as con:
+        row = con.execute('SELECT raw_csv, batch_date FROM archived_days WHERE archive_id = ?', [archive_id]).fetchone()
+    if row is None:
+        raise ValueError(f'no archived day {archive_id}')
+    name = save_day(row[0], row[1], f'restored from archive {archive_id}', replace=replace, renumber=renumber)
+    with connect() as con:
+        con.execute('DELETE FROM archived_days WHERE archive_id = ?', [archive_id])
+        _log(con, 'restored', name, f'from archived day {archive_id}')
+    return name
+
+
+def archived():
+    with connect() as con:
+        return con.execute('''SELECT archive_id, file_name, batch_date, row_count, reason, archived_at
+                              FROM archived_days ORDER BY archived_at DESC''').df()
+
+
+def versions(name=None):
+    with connect() as con:
+        return con.execute(f'''SELECT file_name, batch_date, sha256, source, ingested_at, superseded_at, superseded_by
+                               FROM day_file_versions {"WHERE file_name = ?" if name else ""}
+                               ORDER BY superseded_at DESC''', [name] if name else []).df()

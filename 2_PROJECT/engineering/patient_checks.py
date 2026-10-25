@@ -1,6 +1,7 @@
 # Checks shared by the incremental load and the SCD build, so both flag patients the same way.
 from pathlib import Path
 import csv
+import io
 import re
 import pandas as pd
 
@@ -78,7 +79,11 @@ def day_files(folder):
 # lined up with the columns (its values would land under the wrong ones), so it is set aside.
 def read_batch(path):
     with open(path, newline='') as f:
-        lines = [r for r in csv.reader(f) if any(v.strip() for v in r)]
+        return parse_text(f.read())
+
+# The same for a day's CSV text (daily inputs are stored as text in DuckDB; see daily_inputs.py).
+def parse_text(text):
+    lines = [r for r in csv.reader(io.StringIO(text, newline='')) if any(v.strip() for v in r)]
     header, rows = (lines[0], lines[1:]) if lines else ([], [])
     good = [r for r in rows if len(r) == len(header)]
     malformed = [r for r in rows if len(r) != len(header)]
