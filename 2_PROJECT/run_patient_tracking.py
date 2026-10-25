@@ -169,7 +169,7 @@ def test_up_to_day(files, admissions, held):
         check(f'up to day {n}: finished admissions match the full build', same)
 
 # ---------------------------------------------------------------- run
-daily_inputs.require_migrated()
+daily_inputs.require_database()
 files = daily_inputs.days()
 if not files:
     sys.exit('no days in the daily inputs')

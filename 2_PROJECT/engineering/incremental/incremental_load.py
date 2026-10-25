@@ -28,6 +28,10 @@ parser.add_argument('--previous')
 parser.add_argument('--incoming')
 args = parser.parse_args()
 
+# Patients back the day after a discharge whom a person confirmed as a real readmission (in the app),
+# as {(patient_id, date)}. None for test folders, which aren't in the daily inputs.
+confirmed = set() if args.folder or not daily_inputs.DB_PATH.exists() else daily_inputs.confirmed_readmissions()
+
 # Every daily file needs these columns. A file missing any of them is held whole.
 required_columns = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'extract_date']
 
@@ -252,7 +256,8 @@ def load_day(previous, incoming):
                 if k in discharge_dates:
                     returned.append(k)
                     changes.append([k, 'patient_status', 'discharged', 'returned', new_date, dup_flag(k)])
-                    if (as_date(new_date) - as_date(max(discharge_dates[k]))).days == 1:
+                    # A person already confirmed this one is a real readmission (in the app), so it isn't flagged again.
+                    if (as_date(new_date) - as_date(max(discharge_dates[k]))).days == 1 and (k, new_date) not in confirmed:
                         review.append([k, 're-added', f'discharged on {max(discharge_dates[k])}; back the next day in {incoming}; check whether data was missing or the patient was readmitted', new_date, dup_flag(k)])
                 else:
                     changes.append([k, 'patient_status', 'absent', 'inserted', new_date, dup_flag(k)])
@@ -374,13 +379,13 @@ def load_day(previous, incoming):
 # each one compared with the day before it, so a newly added day file is picked up automatically.
 if args.previous and args.incoming:
     if not args.folder:
-        daily_inputs.require_migrated()
+        daily_inputs.require_database()
     pairs = [(args.previous, args.incoming)]
 else:
     if args.folder:
         days = [str(f.relative_to(ROOT)) for f in day_files(ROOT / args.folder)]
     else:
-        daily_inputs.require_migrated()
+        daily_inputs.require_database()
         days = [d.source for d in daily_inputs.days()]
     if not days:
         sys.exit(f'no dayN_patients.csv files in {args.folder}' if args.folder else 'no days in the daily inputs')

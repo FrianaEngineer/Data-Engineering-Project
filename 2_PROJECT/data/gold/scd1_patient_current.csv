@@ -1,7 +1,6 @@
 patient_id,region,coverage_type
 P006,Midwest,Medicare
 P001,South,Commercial
-P002,Northeast,Commercial
+P002,Northeast,Medicaid
 P003,West,Commercial
 P004,Midwest,Medicare
-P005,South,Medicaid

@@ -1,10 +1,8 @@
 patient_id,coverage_type,effective_from,effective_to,current_flag
-P006,Medicare,2026-01-01,9999-12-31,1
-P001,Medicare,2026-01-03,2026-01-06,0
-P001,Commercial,2026-01-20,9999-12-31,1
-P002,Medicaid,2026-01-08,2026-01-10,0
-P002,Commercial,2026-01-29,9999-12-31,1
-P003,Commercial,2026-01-14,9999-12-31,1
-P004,Commercial,2026-01-21,2026-01-23,0
-P004,Medicare,2026-01-24,9999-12-31,1
-P005,Medicaid,2026-01-27,9999-12-31,1
+P006,Medicare,2026-10-01,9999-12-31,1
+P001,Medicare,2026-10-03,2026-10-06,0
+P001,Commercial,2026-10-20,9999-12-31,1
+P002,Medicaid,2026-10-08,9999-12-31,1
+P003,Commercial,2026-10-14,9999-12-31,1
+P004,Commercial,2026-10-21,2026-10-23,0
+P004,Medicare,2026-10-24,9999-12-31,1

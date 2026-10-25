@@ -5,15 +5,18 @@
 #   gold_*          the last released gold tables (written only when a run is not RED)
 from pathlib import Path
 from datetime import datetime
-import json, sys
+import importlib, json, sys
 import duckdb
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'engineering'))
 import daily_inputs
+# Streamlit only reloads edited modules inside app/, so pick up edits to engineering/daily_inputs.py here.
+importlib.reload(daily_inputs)
 from daily_inputs import (DAY_COLUMNS, DB_PATH, day_number, files_by_date, plan_day, archive_day, restore_day,
-                          archived, versions, has_day, legacy_files, pending, migrate)
+                          archived, versions, has_day,
+                          confirm_readmission, confirmed_readmissions)
 from patient_checks import MISSING, as_text, batch_date, parse_text as parse_csv
 
 # The app writes, so every connection it opens is read-write (see daily_inputs.READ_ONLY).

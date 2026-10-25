@@ -1,2 +1,1 @@
 batch_date,source_file,reason,detail,patient_id,birth_date,sex,region,coverage_type,extract_date
-2026-01-02,data/fixtures/day2_patients.csv,sex_changed,sex M -> F for P006; possible correction or identity conflict,P006,1940-11-05,F,Midwest,Medicare,2026-01-02

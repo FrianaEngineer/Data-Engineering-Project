@@ -64,7 +64,8 @@ def clean(df, drop=()):
 
 
 # Editable table of one day file. mark(row) -> text puts a read-only flag column in front, so the
-# rows that need fixing stand out. Saving replaces the day in the database; the old version goes to its history.
+# rows that need fixing stand out. run_date is read-only: saving keeps it for rows already there
+# and gives a new row today's date, so a row added late to an earlier day shows when it was entered. Saving replaces the day in the database; the old version goes to its history.
 def day_editor(name, key, add_columns=(), mark=None, source='edited in app'):
     df, malformed = store.read_day(name)
     for c in add_columns:
@@ -77,6 +78,9 @@ def day_editor(name, key, add_columns=(), mark=None, source='edited in app'):
         st.warning(f'{len(malformed)} malformed row(s) in {name} can\'t be shown as columns and will be dropped on save: '
                    + ' | '.join(','.join(f) for f in malformed))
     cfg = column_config(df)
+    if 'run_date' in df.columns:
+        cfg['run_date'] = st.column_config.TextColumn('run_date', disabled=True,
+                                                     help='When the row was entered. A new row gets today\'s date on save.')
     if mark:
         cfg[flag] = st.column_config.TextColumn(flag, disabled=True)
     edited = st.data_editor(df, key=key, num_rows='dynamic', width='stretch', hide_index=True, column_config=cfg)
@@ -110,13 +114,14 @@ def save_text(text, date, source, opts):
         st.error(str(e))
 
 
-# New day entered row by row. extract_date is set to the chosen date for every row on save.
-def entry_form(date, key, default_prefill=True):
-    prev = store.files_by_date().get((pd.Timestamp(date) - timedelta(days=1)).date().isoformat())
-    choices = (['Copy patients from the day before (' + prev[0] + ')'] if prev else []) + ['Start empty']
+# One day's rows entered on the page, prefilled from the day before when there is one: a stored day,
+# or (when several days are entered together) the table entered just above. extract_date is set to the
+# date for every row. Returns the rows as they will be saved.
+def day_table(date, key, prev=None, prev_label='', default_prefill=True):
+    choices = ([f'Copy patients from the day before ({prev_label})'] if prev is not None else []) + ['Start empty']
     pick = st.radio('Start from', choices, key=f'{key}_start', horizontal=True, index=0 if default_prefill else len(choices) - 1)
-    if prev and pick.startswith('Copy'):
-        base = store.read_day(prev[0])[0].reindex(columns=DAY_COLUMNS).fillna('')
+    if prev is not None and pick.startswith('Copy'):
+        base = prev.reindex(columns=DAY_COLUMNS).fillna('')
         st.caption('Prefilled from the day before — edit it to match the real census for this day '
                    '(remove discharged patients, add admissions).')
     else:
@@ -124,11 +129,58 @@ def entry_form(date, key, default_prefill=True):
     base['extract_date'] = pd.Timestamp(date).date().isoformat()
     edited = st.data_editor(base, key=f'{key}_{date}_{pick[:4]}', num_rows='dynamic', width='stretch',
                             hide_index=True, column_config=column_config(base))
+    df = clean(edited)
+    df['extract_date'] = pd.Timestamp(date).date().isoformat()
+    return df
+
+
+def stored_day_before(date):
+    prev = store.files_by_date().get((pd.Timestamp(date) - timedelta(days=1)).date().isoformat())
+    return (store.read_day(prev[0])[0], prev[0]) if prev else (None, '')
+
+
+# New day entered row by row (also used to fill a missing day on Gates & run).
+def entry_form(date, key, default_prefill=True):
+    prev, label = stored_day_before(date)
+    df = day_table(date, key, prev, label, default_prefill)
     opts = plan_note(store.plan_day(date), key)
     if st.button(f'Save {pd.Timestamp(date).date()}', key=f'{key}_save', type='primary', disabled=opts is None):
-        df = clean(edited)
-        df['extract_date'] = pd.Timestamp(date).date().isoformat()
         save_text(df.to_csv(index=False), date, 'entered in app', opts)
+
+
+# Save several days in date order. opts per date come from plan_note; a day that can't be saved is
+# reported and the others are still saved.
+def save_days(texts, source, opts):
+    done, skipped = [], []
+    for date, text in sorted(texts.items()):
+        try:
+            done.append(f'{date} as {store.save_day(text, date, source[date], **opts[date])}')
+        except ValueError as e:
+            skipped.append(f'{date}: {e}')
+    flash(f'Saved {len(done)} day(s): ' + ', '.join(done) + '.' + (f' Not saved: ' + '; '.join(skipped) if skipped else ''),
+          'success' if not skipped else 'warning')
+    st.rerun()
+
+
+MAX_DAYS = 7
+
+
+# Several consecutive days entered on the page at once: one table per day, saved together.
+def multi_entry_form(dates, key):
+    tables, opts = {}, {}
+    prev, label = stored_day_before(dates[0])
+    for d in dates:
+        day = d.isoformat()
+        with st.container(border=True):
+            st.markdown(f'**{day}**')
+            tables[day] = day_table(d, f'{key}_{day}', prev, label)
+            opts[day] = plan_note(store.plan_day(d), f'{key}_{day}')
+        prev, label = tables[day], f'{day}, entered above'
+    blocked = [d for d, o in opts.items() if o is None]
+    if blocked:
+        st.caption('Confirm or fix ' + ', '.join(blocked) + ' above to save.')
+    if st.button(f'Save {len(dates)} days', key=f'{key}_save', type='primary', disabled=bool(blocked)):
+        save_days({d: t.to_csv(index=False) for d, t in tables.items()}, dict.fromkeys(tables, 'entered in app'), opts)
 
 
 # ---------------------------------------------------------------- charts
@@ -175,7 +227,53 @@ def hero(title, value, sub='', color=None):
                 + (f'<p style="{center}font-size:.78rem;opacity:.7">{sub}</p>' if sub else ''), unsafe_allow_html=True)
 
 
+# ---------------------------------------------------------------- date picked in the sidebar
+# One date for the whole app (Summary, Daily patients, What changed), from the first stored day to the last.
+def date_picker():
+    days = snapshot.available_dates()
+    if not days:
+        return
+    first, last = pd.Timestamp(days[0]).date(), pd.Timestamp(days[-1]).date()
+    # The date follows the latest day (so a newly added day shows up) until someone picks a date
+    # themselves; "Go to the latest day" goes back to following it. A picked date outside the range (a
+    # day was archived) would make the widget fail, so it falls back to the latest day too.
+    picked = st.session_state.get('app_date_picked')
+    if not picked or not first <= picked <= last:
+        st.session_state.pop('app_date_picked', None)
+        st.session_state['app_date'] = last
+
+    def pick():
+        st.session_state['app_date_picked'] = st.session_state['app_date']
+    st.date_input('Date', min_value=first, max_value=last, key='app_date', on_change=pick,
+                  help=f'Any date from {first} to {last}. Every page shows the data and changes as of this date.')
+    if st.session_state.get('app_date_picked') and st.session_state['app_date'] != last:
+        st.button(f'Go to the latest day ({last})', key='app_date_latest',
+                  on_click=lambda: st.session_state.pop('app_date_picked', None))
+
+
+def app_date():
+    picked = st.session_state.get('app_date')
+    if picked:
+        return picked.isoformat()
+    days = snapshot.available_dates()
+    return days[-1] if days else pd.Timestamp.today().date().isoformat()
+
+
 # ---------------------------------------------------------------- pages
+# Each patient's coverage and region on their latest released daily row up to the date (rows the latest
+# run held are skipped). Patients without one keep their silver values.
+def as_of(pat, date, run):
+    rows = store.query("SELECT patient_id, batch_date, coverage_type, region FROM daily_patients "
+                       "WHERE batch_date <> 'MISSING' AND batch_date <= ? ORDER BY batch_date, row_num", [date])
+    held = {(r['batch_date'], r['patient_id']) for r in (run or {}).get('review', {}).get('held_rows', [])}
+    rows = rows[[(d, p) not in held for d, p in zip(rows['batch_date'], rows['patient_id'])]]
+    latest = rows.drop_duplicates('patient_id', keep='last').set_index('patient_id')
+    pat = pat.copy()
+    for col in ('coverage_type', 'region'):
+        pat[col] = [latest[col].get(p) or v if p in latest.index else v for p, v in zip(pat['patient_id'], pat[col])]
+    return pat
+
+
 def page_summary():
     run = store.latest_run()
     source = st.radio('Show', ['Latest pipeline run', 'Last released gold (DuckDB)'], horizontal=True, key='summary_src')
@@ -208,26 +306,37 @@ def page_summary():
         st.warning('data/gold/decision_ready_admissions.csv is empty.')
         return
 
-    pat = pat[pat['patient_id'].isin(adm['patient_id'])]
+    # As of the date picked in the sidebar: admissions up to that date, a stay counts as discharged only
+    # if it ended before it (discharge_date is the last day in hospital), and coverage / region are each
+    # patient's values on their latest released day up to it.
+    date = app_date()
+    adm = adm[adm['admit_date'] <= date].copy()
+    if adm.empty:
+        st.info(f'No gold admissions on or before {date}. Pick a later date in the sidebar.')
+        return
+    ended = (adm['discharge_date'].fillna('') != '') & (adm['discharge_date'].fillna('') < date)
+    adm.loc[~ended, 'length_of_stay'] = ''
+    pat = as_of(pat[pat['patient_id'].isin(adm['patient_id'])], date, run)
     names = dict(zip(fac.get('facility_id', []), fac.get('facility_name', [])))
     los = pd.to_numeric(adm['length_of_stay'], errors='coerce')
     open_stays = int(los.isna().sum())
+    st.caption(f'As of **{date}** (change it in the sidebar). Release status is from the latest run.')
 
     c = st.columns(4)
     with c[0].container(border=True):
         hero('Release status', f'{STATUS_ICON.get(status, "")} {status or "—"}', f'run finished {str(when).replace("T", " ")[:16]}' if when else 'no app run yet',
              STATUS_COLOR.get(status))
     with c[1].container(border=True):
-        hero('Gold admissions', len(adm), 'decision-ready rows')
+        hero('Gold admissions', len(adm), f'admitted by {date}')
     with c[2].container(border=True):
         hero('Patients', pat['patient_id'].nunique(), 'with a gold admission')
     with c[3].container(border=True):
-        hero('Still in hospital', open_stays, 'no discharge_date yet')
+        hero('In hospital', open_stays, f'on {date}')
 
     row1, row2 = st.columns(3), st.columns(3)
     with row1[0].container(border=True, height=250):
         hero('Avg length of stay', f'{los.mean():.1f} days' if los.notna().any() else '—',
-             f'{int(los.notna().sum())} discharged · min {los.min():.0f} · max {los.max():.0f} · by type below'
+             f'{int(los.notna().sum())} discharged before {date} · min {los.min():.0f} · max {los.max():.0f} · by type below'
              if los.notna().any() else 'no discharged stays yet')
         by_type = adm.assign(los=los).dropna(subset=['los']).groupby('admission_type')['los'].mean().round(1)
         if len(by_type):
@@ -254,6 +363,10 @@ def page_summary():
         hero('Region', f'{reg.idxmax()}', 'most patients · patients per region')
         bar_chart(reg.index.tolist(), reg.tolist(), 'patients')
 
+    if run:
+        st.divider()
+        day_changes(run, date)
+
 
 
 # Who is in hospital on one date, using only the days up to it. No file names or paths here.
@@ -262,7 +375,8 @@ def daily_snapshot():
     if not dates:
         st.info('No days yet. Add one on **Add a day** or **Historical ingest**.')
         return
-    date = st.selectbox('Date', list(reversed(dates)), index=0, key='snapshot_date')
+    date = app_date()
+    st.markdown(f'**Who is in hospital on {date}** (change the date in the sidebar)')
     run = store.latest_run()
     fac = pipeline.read_csv('data/bronze/facilities.csv')
     names = dict(zip(fac.get('facility_id', []), fac.get('facility_name', [])))
@@ -305,26 +419,51 @@ def page_daily():
     with tabs[1]:
         st.caption(f'Days are stored in the database (`{store.DB_PATH.relative_to(ROOT)}`), which every pipeline step '
                    'reads. No CSV copy is kept; a replaced day\'s earlier version stays in its history (Admin).')
-        how = st.radio('How', ['Upload a CSV', 'Enter rows on the page'], horizontal=True, key='add_how')
+        how = st.radio('How', ['Upload CSVs', 'Enter rows on the page'], horizontal=True, key='add_how')
         if how.startswith('Upload'):
-            up = st.file_uploader('Day file (CSV with ' + ', '.join(DAY_COLUMNS) + ')', type='csv', key='add_upload')
-            if up:
+            ups = st.file_uploader('Day files, one per day (CSV with ' + ', '.join(DAY_COLUMNS) + '; run_date optional, '
+                                   'today if left out). Pick several files to add several days at once.',
+                                   type='csv', accept_multiple_files=True, key='add_upload')
+            texts, source, opts, dates = {}, {}, {}, {}
+            for n, up in enumerate(ups or []):
                 text = up.getvalue().decode('utf-8-sig')
                 df, malformed = store.parse_csv(text)
                 date = store.batch_date(df)
-                st.dataframe(df, hide_index=True, width='stretch')
-                if date == MISSING:
-                    st.error('No valid extract_date in this file, so it can\'t be placed on a day. Add extract_date and upload again.')
-                else:
+                with st.container(border=True):
+                    st.markdown(f'**{up.name}**')
+                    st.dataframe(df, hide_index=True, width='stretch')
+                    if date == MISSING:
+                        st.error('No valid extract_date in this file, so it can\'t be placed on a day. Add extract_date '
+                                 'and upload again. The other files can still be saved.')
+                        continue
                     st.write(f'Batch date (most common extract_date): **{date}** · {len(df)} rows'
                              + (f' · {len(malformed)} malformed' if malformed else ''))
-                    opts = plan_note(store.plan_day(date), 'add_up')
-                    if st.button('Save day', type='primary', disabled=opts is None, key='add_up_btn'):
-                        save_text(text, date, f'upload {up.name}', opts)
+                    if date in texts:
+                        st.error(f'{date} is also in {dates[date]}; only that file is used. Remove one of them.')
+                        continue
+                    texts[date], source[date], dates[date] = text, f'upload {up.name}', up.name
+                    opts[date] = plan_note(store.plan_day(date), f'add_up_{n}')
+            if texts:
+                blocked = [d for d, o in opts.items() if o is None]
+                if blocked:
+                    st.caption('Confirm or fix ' + ', '.join(blocked) + ' above to save.')
+                if st.button(f'Save {len(texts)} day(s)', type='primary', disabled=bool(blocked), key='add_up_btn'):
+                    save_days(texts, source, opts)
         else:
             last = pd.to_datetime(days['batch_date'], errors='coerce').max() if len(days) else pd.Timestamp.today()
-            date = st.date_input('Date', value=(last + timedelta(days=1)).date(), key='add_date')
-            entry_form(date, 'add_manual')
+            nxt = (last + timedelta(days=1)).date()
+            picked = st.date_input('Dates', value=(nxt, nxt), key='add_dates',
+                                   help='Pick one date, or click a start and an end date to enter several days at once.')
+            picked = [d for d in (picked if isinstance(picked, (tuple, list)) else [picked]) if d]
+            if picked:
+                start, end = picked[0], picked[-1]
+                dates = [(pd.Timestamp(start) + timedelta(days=i)).date() for i in range((end - start).days + 1)]
+                if len(dates) == 1:
+                    entry_form(start, 'add_manual')
+                elif len(dates) > MAX_DAYS:
+                    st.warning(f'Pick at most {MAX_DAYS} days at a time here; use **Historical ingest** for more.')
+                else:
+                    multi_entry_form(dates, 'add_multi')
     with tabs[2]:
         page_historical()
     with tabs[3]:
@@ -429,32 +568,6 @@ def fix_dates(g):
         day_editor(n, f'nodate_ed_{n}', add_columns=['extract_date'])
 
 
-# Import daily CSVs left from before the inputs moved into the database. A conflict needs a choice.
-def fix_migration(g):
-    files = g.data['files']
-    conflicts = [f for f in files if f['status'] == 'conflict']
-    keep = {}
-    for f in conflicts:
-        st.markdown(f'**{f["name"]}**: the CSV and the database version differ.')
-        cols = st.columns(2)
-        cols[0].caption('CSV file')
-        cols[0].dataframe(store.parse_csv(f['path'].read_text())[0], hide_index=True, width='stretch')
-        cols[1].caption('Database')
-        cols[1].dataframe(store.read_day(f['name'])[0], hide_index=True, width='stretch')
-        pick = st.radio(f'Keep for {f["name"]}', ['Choose…', 'CSV file', 'Database'], horizontal=True, key=f'mig_{f["name"]}')
-        if pick != 'Choose…':
-            keep[f['name']] = 'file' if pick == 'CSV file' else 'database'
-    undecided = len(conflicts) - len(keep)
-    st.caption('Each imported day is read back and compared byte for byte; the CSVs are then moved to '
-               '`data/migration_backup_<time>/` (nothing is deleted).')
-    if st.button('Import daily CSVs', type='primary', key='mig_go', disabled=bool(undecided)):
-        report = store.migrate(keep)
-        flash(f'Imported {sum(1 for r in report if "moved to" in r)} file(s) into the database.')
-        st.rerun()
-    if undecided:
-        st.caption(f'Choose a version for {undecided} conflicting day(s) to enable the import.')
-
-
 # Days taken out of the pipeline, with a restore button.
 def archived_days():
     arch = store.archived()
@@ -497,9 +610,7 @@ def page_gates():
             st.write(f'**To make it pass:** {g.fix}')
             if g.output:
                 st.code(g.output, language=None)
-            if g.key == 'migrated':
-                fix_migration(g)
-            elif g.key == 'dates':
+            if g.key == 'dates':
                 fix_dates(g)
             elif g.key == 'columns':
                 for n, gone in g.data['missing'].items():
@@ -515,16 +626,47 @@ def page_gates():
     if blocking:
         st.error('Blocked by: ' + '; '.join(g.title for g in blocking) + '. Fix them above to enable the run.')
     if st.button('▶ Run full pipeline', type='primary', disabled=bool(blocking)):
-        with st.status('Running pipeline…', expanded=True) as box:
-            def on_step(i, name, step):
-                if step['skipped']:
-                    box.write(f'⏭️ {i + 1}/{len(pipeline.STEPS)} {name} — skipped: {step["skipped"]}')
-                else:
-                    box.write(f'{"✅" if step["returncode"] == 0 else "⛔"} {i + 1}/{len(pipeline.STEPS)} {name} ({step["seconds"]}s)')
-            record = pipeline.run(on_step)
-            box.update(label=f'Finished: {record["status"]}', state='complete' if record['status'] != 'FAILED' else 'error')
+        run_pipeline()
         st.session_state['goto'] = 'Results & review'
         st.rerun()
+
+
+def run_pipeline(label='Running pipeline…'):
+    with st.status(label, expanded=True) as box:
+        def on_step(i, name, step):
+            if step['skipped']:
+                box.write(f'⏭️ {i + 1}/{len(pipeline.STEPS)} {name} — skipped: {step["skipped"]}')
+            else:
+                box.write(f'{"✅" if step["returncode"] == 0 else "⛔"} {i + 1}/{len(pipeline.STEPS)} {name} ({step["seconds"]}s)')
+        record = pipeline.run(on_step)
+        box.update(label=f'Finished: {record["status"]}', state='complete' if record['status'] != 'FAILED' else 'error')
+    return record
+
+
+# A patient back the day after a discharge: ticking the box records it as a real readmission and runs
+# the full pipeline again, which then doesn't flag it. The tick is one-shot (cleared by the callback),
+# so a later rerun of the page doesn't run the pipeline again. Blocked like the Gates & run button.
+def readmission_check(i, n):
+    pid, date, key = i['patient_id'], i['date'], f'readmit_{n}_{i["patient_id"]}_{i["date"]}'
+
+    def confirm():
+        st.session_state[key] = False
+        st.session_state['readmit_pending'] = (pid, date)
+    st.checkbox(f'✅ This is a real readmission ({pid} on {date}): confirm and run the full pipeline again',
+                key=key, on_change=confirm)
+
+
+def run_confirmed_readmission():
+    pid, date = st.session_state.pop('readmit_pending')
+    blocking = [g.title for g in gates.run_gates() if g.blocking and not g.passed]
+    if blocking:
+        st.error(f'{pid} on {date} was not confirmed: the pipeline can\'t run yet. Blocked by: '
+                 + '; '.join(blocking) + '. Fix them on **Gates & run**.')
+        return
+    store.confirm_readmission(pid, date)
+    record = run_pipeline(f'{pid} confirmed as readmitted on {date}. Running the full pipeline…')
+    flash(f'{pid} on {date} confirmed as a real readmission. Pipeline run finished: {record["status"]}.')
+    st.rerun()
 
 
 def table(rows, note=None):
@@ -543,6 +685,8 @@ def table(rows, note=None):
 # One card per patient issue (held rows and human-review flags merged), each with an inline editor
 # for the source day file. The underlying records are shown unchanged at the bottom.
 def rows_to_review(run):
+    if 'readmit_pending' in st.session_state:
+        run_confirmed_readmission()
     rv = run['review']
     found = issues.build(rv, store.files_by_date())
     held_n = sum(i['held'] for i in found)
@@ -572,6 +716,8 @@ def rows_to_review(run):
                 if i['values']:
                     st.caption('Values in the held row: ' + ' · '.join(
                         f'{k} {v or "(blank)"}' for k, v in i['values'][0].items()))
+                if i['rule'] == 're-added' and i['patient_id'] != 'whole day':
+                    readmission_check(i, n)
                 if i['file'] and store.has_day(i['file']) and \
                         st.toggle(f'Edit {i["file"]}', key=f'issue_edit_{n}'):
                     pid, rule = i['patient_id'], i['rule']
@@ -607,7 +753,7 @@ def run_events(run):
     return events.build()
 
 
-# Genuine validation issues first, then normal patient movements in plain words. The raw audit
+# Genuine validation issues only; normal patient movements are shown per date under What changed. The raw audit
 # records stay available, unchanged, at the bottom.
 def audit_tab(run):
     evs = run_events(run)
@@ -628,11 +774,9 @@ def audit_tab(run):
         st.caption('Intake\'s held rows are explained one by one on *Rows to review*.')
     else:
         st.success('No validation issues in the audit trail.')
-    st.markdown('**Patient movements** — normal discharges and readmissions, not data-quality problems')
     if movements:
-        st.dataframe(pd.DataFrame(movements), hide_index=True, width='stretch')
-    else:
-        st.caption('none')
+        st.caption(f'{len(movements)} patient(s) were not in every day file. That is normal between stays, not a data '
+                   'problem; pick a date under *What changed* to see who moved that day.')
     with st.expander('Underlying audit records (unchanged)'):
         st.markdown('**Medallion audit trail** (`data/gold/audit_trail.csv`, validation + release gate)')
         table(medallion, 'rule')
@@ -640,43 +784,86 @@ def audit_tab(run):
         table(scd, 'rule')
 
 
-def changes_tab(run):
-    evs = run_events(run)
-    prev = store.previous_run(run['run_id'])
-    before = {tuple(sorted(e.items())) for e in (prev or {}).get('patient_events', [])}
-    st.markdown('**Patient events**')
-    if evs:
-        df = pd.DataFrame(evs)
-        df.insert(3, 'what happened', [events.sentence(e) for e in evs])
-        if prev and 'patient_events' in prev:
-            df.insert(0, 'since last run', ['🆕 new' if tuple(sorted(e.items())) not in before else '' for e in evs])
-            new_n = int((df['since last run'] != '').sum())
-            only_new = st.toggle(f'Only what\'s new since the previous run ({new_n})', value=new_n > 0, key='events_new')
-            if only_new:
-                df = df[df['since last run'] != '']
-        kinds = st.multiselect('Event', list(events.ORDER), default=list(events.ORDER), key='events_kind')
-        df = df[df['event'].isin(kinds)]
-        st.dataframe(df[[c for c in ['since last run', 'date', 'patient_id', 'event', 'what happened', 'previous', 'new',
-                                     'detail', 'note'] if c in df.columns]], hide_index=True, width='stretch')
-        if not len(df):
-            st.caption('No events match.')
-    else:
-        st.caption('No patient events (bronze was not rebuilt in this run).')
+# Short text for one event in the change column of the day's data.
+def change_text(e):
+    if e['event'] in ('Coverage changed', 'Region changed'):
+        return f'{e["event"]}: {e["previous"]} → {e["new"]}'
+    if e['event'] == 'Transferred':
+        return f'Transferred: {e["previous"]} → {e["new"]}'
+    if e['event'] == 'Discharged':
+        return f'Discharged (last day in hospital {e["date"]})'
+    return e['event']
 
-    ch = run['changes']
-    st.markdown('**Table-level changes** since the files before this run')
-    if not ch['tables'] and not ch['values']:
-        st.success('Nothing changed compared with the files before this run.')
-    for rel, d in ch['tables'].items():
-        with st.expander(f'{rel} — +{len(d["added"])} added · −{len(d["removed"])} removed · ~{len(d["changed"])} changed values'):
-            for part in ('added', 'removed', 'changed'):
-                if d[part]:
-                    st.caption(part)
-                    st.dataframe(pd.DataFrame(d[part]), hide_index=True, width='stretch')
-    if ch['values']:
-        st.markdown('**Summary values that changed**')
-        st.dataframe(pd.DataFrame([dict(file=f, **v) for f, vs in ch['values'].items() for v in vs]),
-                     hide_index=True, width='stretch')
+
+# The date picked in the sidebar: first the patients with a change that day (admitted, readmitted,
+# transferred, coverage / region changed, discharged, or a held row), then all of that day's rows. A
+# discharge is dated the last day in hospital, so it shows on the next day, the first one the patient
+# is missing from, as a row with their last values. Rows sit on their extract_date (the day they
+# describe); run_date shows when each was entered, and rows entered late on this date for earlier days
+# are listed.
+def day_changes(run, date):
+    evs = run_events(run)
+    days = snapshot.available_dates()
+    shown = {}
+    for e in evs:
+        d = e['date']
+        if e['event'] == 'Discharged':
+            d = next((x for x in days if x > d), None)
+        if d:
+            shown.setdefault(d, []).append(e)
+    if not days:
+        st.caption('No days yet.')
+        return
+    day_evs = shown.get(date, [])
+    change = {}
+    for e in day_evs:
+        change.setdefault(e['patient_id'], []).append(change_text(e))
+    held = {(r['batch_date'], r['patient_id']): r['reason'] for r in run['review'].get('held_rows', [])}
+
+    def with_change(rows):
+        data = rows[[c for c in DAY_COLUMNS + ['run_date'] if c in rows.columns]].copy()
+        data.insert(0, 'change', ['; '.join(change.get(p, []) + ([f'⛔ Held: {snapshot.label(held[(d, p)])}']
+                                                             if (d, p) in held else []))
+                                  for d, p in zip(rows['batch_date'], rows['patient_id'].fillna(''))])
+        return data
+
+    rows = store.query('SELECT * FROM daily_patients WHERE batch_date = ? ORDER BY row_num', [date])
+    gone = [e for e in day_evs if e['event'] == 'Discharged']
+    left = pd.DataFrame()
+    if gone:
+        left = store.query('SELECT * FROM daily_patients WHERE ' + ' OR '.join(
+            ['(patient_id = ? AND batch_date = ?)'] * len(gone)) + ' ORDER BY row_num',
+            [x for e in gone for x in (e['patient_id'], e['date'])]).drop_duplicates('patient_id', keep='last')
+        # The discharge is only known from this day's file (the patient is missing from it), so the row is
+        # dated this day and entered when this day's data was. The other values are the patient's last ones.
+        entered = rows['run_date'].replace('', pd.NA).dropna() if 'run_date' in rows else pd.Series(dtype=str)
+        left['extract_date'] = date
+        left['run_date'] = entered.max() if len(entered) else date
+    today = with_change(rows) if len(rows) else pd.DataFrame()
+    changed = pd.concat([x[x['change'] != ''] for x in (today, with_change(left) if len(left) else pd.DataFrame())
+                         if len(x)], ignore_index=True) if len(today) or len(left) else pd.DataFrame()
+
+    st.markdown(f'**Changes on {date}** — {len(changed)} patient(s)')
+    if date not in days:
+        st.caption(f'There is no day file for {date}.')
+    elif len(changed):
+        st.dataframe(changed, hide_index=True, width='stretch')
+    elif evs:
+        st.caption('No admissions, discharges, transfers, coverage or region changes, or held rows on this date.')
+    else:
+        st.caption('No patient events in this run (bronze was not rebuilt).')
+
+    if date in days:
+        st.markdown(f'**All data on {date}** — {len(today)} patient(s) in hospital')
+        st.dataframe(today, hide_index=True, width='stretch')
+        if gone:
+            st.caption(f'{", ".join(e["patient_id"] for e in gone)} left hospital the day before, so not in this day\'s data '
+                       '(their last row is under Changes).')
+    late = store.query("SELECT patient_id, batch_date FROM daily_patients WHERE run_date = ? AND batch_date <> ? "
+                       "AND batch_date <> 'MISSING' ORDER BY batch_date, row_num", [date, date])
+    if len(late):
+        st.info(f'Entered on {date} for earlier dates (late entries, shown on their own date): '
+                + ', '.join(f'{p} for {d}' for p, d in zip(late['patient_id'], late['batch_date'])) + '.')
 
 
 def page_results():
@@ -731,7 +918,7 @@ def page_results():
     with tabs[1]:
         audit_tab(run)
     with tabs[2]:
-        changes_tab(run)
+        day_changes(run, app_date())
 
 
 def step_result(step):
@@ -741,8 +928,26 @@ def step_result(step):
 
 
 # Pipeline steps, run history, ingest log and DuckDB queries, for troubleshooting.
+# Row and summary-value differences in the output files, for troubleshooting (Admin only).
+def file_changes(run):
+    ch = run['changes']
+    st.markdown(f'**Table-level changes** since the files before {run["run_id"]}')
+    if not ch['tables'] and not ch['values']:
+        st.success('Nothing changed compared with the files before this run.')
+    for rel, d in ch['tables'].items():
+        with st.expander(f'{rel} — +{len(d["added"])} added · −{len(d["removed"])} removed · ~{len(d["changed"])} changed values'):
+            for part in ('added', 'removed', 'changed'):
+                if d[part]:
+                    st.caption(part)
+                    st.dataframe(pd.DataFrame(d[part]), hide_index=True, width='stretch')
+    if ch['values']:
+        st.markdown('**Summary values that changed**')
+        st.dataframe(pd.DataFrame([dict(file=f, **v) for f, vs in ch['values'].items() for v in vs]),
+                     hide_index=True, width='stretch')
+
+
 def page_admin():
-    tabs = st.tabs(['Pipeline steps', 'Run history', 'Ingest log', 'Day history', 'Query DuckDB'])
+    tabs = st.tabs(['Pipeline steps', 'File changes', 'Run history', 'Ingest log', 'Day history', 'Query DuckDB'])
     with tabs[0]:
         run = store.latest_run()
         if not run:
@@ -766,13 +971,19 @@ def page_admin():
                                 st.error(line)
                     st.code((s['stdout'] + ('\n' + s['stderr'] if s['stderr'] else '')).strip() or '(no output)', language=None)
     with tabs[1]:
-        st.dataframe(store.runs(), hide_index=True, width='stretch')
+        run = store.latest_run()
+        if run:
+            file_changes(run)
+        else:
+            st.info('No pipeline run yet.')
     with tabs[2]:
-        st.dataframe(store.ingest_log(), hide_index=True, width='stretch')
+        st.dataframe(store.runs(), hide_index=True, width='stretch')
     with tabs[3]:
+        st.dataframe(store.ingest_log(), hide_index=True, width='stretch')
+    with tabs[4]:
         st.caption('Earlier versions of each day, kept whenever a day is replaced, edited or a migration conflict is resolved.')
         st.dataframe(store.versions(), hide_index=True, width='stretch')
-    with tabs[4]:
+    with tabs[5]:
         sql = st.text_area('SQL (read-only)', 'SELECT batch_date, count(*) AS patients, count(DISTINCT facility_id) AS facilities\n'
                            'FROM daily_patients GROUP BY 1 ORDER BY 1', height=110)
         st.caption('Tables: day_files, daily_patients, day_file_versions, archived_days, ingest_log, pipeline_runs, '
@@ -799,6 +1010,7 @@ if 'goto' in st.session_state:
 with st.sidebar:
     st.title('🏥 Patient Pipeline')
     page = st.radio('Go to', list(PAGES), key='page', label_visibility='collapsed')
+    date_picker()
     run = store.latest_run()
     if run:
         st.caption(f'Latest run: {STATUS_ICON[run["status"]]} {run["status"]} · {run["finished_at"].replace("T", " ")[:16]}')

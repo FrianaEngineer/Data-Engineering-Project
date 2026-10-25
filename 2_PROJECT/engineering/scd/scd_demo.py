@@ -13,7 +13,7 @@ sys.path.insert(0,str(ROOT/'engineering'))
 from patient_checks import MISSING, COVERAGE_TYPES, as_text, batch_date, duplicate_status, check_rows
 import daily_inputs
 # every day in the daily inputs (DuckDB, see daily_inputs.py), in day order, so a newly added day is picked up
-daily_inputs.require_migrated()
+daily_inputs.require_database()
 days=[d.source for d in daily_inputs.days()]
 required=['patient_id','birth_date','sex','region','coverage_type','extract_date']
 def audit_event(stage, dataset, record_key, rule, status, detail):

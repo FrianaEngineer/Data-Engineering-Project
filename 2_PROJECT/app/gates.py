@@ -39,22 +39,6 @@ def _check_date_module():
     return mod
 
 
-# Daily CSVs left in data/fixtures (or data/app_archive) from before the inputs moved into DuckDB.
-# A new one hasn't been imported; a conflicting one differs from the day in the database. The
-# pipeline scripts refuse to read days until these are imported or a person picks a version.
-def gate_migrated():
-    waiting = store.pending()
-    return Gate('migrated', 'Daily inputs are all in the database', not waiting,
-                'No daily CSV is waiting to be imported into the database, and none disagrees with it.',
-                why='Daily inputs are stored in the database only. A CSV that is not imported yet, or that differs from '
-                    'the day in the database, would mean two versions of one day, and the app never picks one silently. '
-                    'Every pipeline script stops until this is resolved.',
-                fix='Import the new files below. For each conflict, choose which version to keep; the other is saved '
-                    'in the day\'s history.',
-                problems=[f'{f["status"].upper()}: {f["path"].relative_to(ROOT)}' for f in waiting],
-                data={'files': waiting})
-
-
 def gate_day_files():
     files = store.list_days()
     return Gate('day_files', 'At least one day', bool(len(files)),
@@ -131,10 +115,7 @@ def gate_contract():
 
 
 def run_gates():
-    # Only structure is gated (files, dates, columns). Blank or invalid values are the pipeline's
-    # job: incremental_load.py and medallion_pipeline.py quarantine them and report RED / YELLOW.
-    # Until every daily CSV is imported or resolved the days can't be trusted, so nothing else is checked.
-    migrated = gate_migrated()
-    if not migrated.passed:
-        return [migrated]
-    return [migrated, gate_day_files(), gate_dates(), gate_columns(), gate_contract()]
+    # Only structure is gated (files, dates, columns), and only for days already added to the database:
+    # no folder is scanned for CSVs. Blank or invalid values are the pipeline's job: incremental_load.py
+    # and medallion_pipeline.py quarantine them and report RED / YELLOW.
+    return [gate_day_files(), gate_dates(), gate_columns(), gate_contract()]

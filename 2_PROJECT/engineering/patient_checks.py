@@ -29,14 +29,14 @@ def batch_date(df):
     return as_text(dates.mode().iloc[0]) if len(dates) else MISSING
 
 # For each patient_id that appears more than once in a file, describe how the copies differ,
-# e.g. "yes - coverage_type differs (Commercial, Medicare)".
+# e.g. "yes - coverage_type differs (Commercial, Medicare)". run_date (when a row was entered) isn't compared.
 def duplicate_status(raw):
     status = {}
     for k, rows in raw[raw['patient_id'].duplicated(keep=False)].groupby('patient_id'):
         differs = [
             f'{c} differs ({", ".join(rows[c].map(as_text).unique())})'
             for c in rows.columns
-            if c != 'patient_id' and rows[c].map(as_text).nunique() > 1
+            if c not in ('patient_id', 'run_date') and rows[c].map(as_text).nunique() > 1
         ]
         status[k] = 'yes - ' + ('; '.join(differs) if differs else 'identical rows')
     return status

@@ -60,7 +60,7 @@ def problems(dates):
 
 
 if __name__ == '__main__':
-    daily_inputs.require_migrated()
+    daily_inputs.require_database()
     dates = file_dates()
     if not dates:
         sys.exit('No days in the daily inputs')

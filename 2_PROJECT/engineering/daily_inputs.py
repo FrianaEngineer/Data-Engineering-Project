@@ -10,9 +10,9 @@
 # as it saw the CSV file: malformed rows, blank values, extra columns and column order included.
 # Each day keeps the label it had as a file, data/fixtures/dayN_patients.csv, as its source in
 # outputs/quarantine.csv and the other outputs, so those files keep the same format and values.
-# Daily CSVs found in data/fixtures (or archived ones in data/app_archive) are imported with migrate().
-# A CSV that isn't in the database, or that differs from it, is never read or picked silently: every
-# script calls require_migrated() and stops until it is imported or a person chooses which version to keep.
+# Days get in only by being added (the app, or migrate() / engineering/migrate_daily_inputs.py when run on
+# purpose for old CSVs in data/fixtures). Nothing scans a folder: a CSV on disk is never read by the
+# pipeline and never blocks it. Every script calls require_database() before reading days.
 from collections import namedtuple
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -32,6 +32,10 @@ from patient_checks import parse_text, batch_date, day_files
 # Columns a day needs: incremental_load.py's required columns plus the two run_patient_tracking.py
 # uses to build admissions.
 DAY_COLUMNS = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'facility_id', 'admission_type', 'extract_date']
+# When a row was actually entered. extract_date is the day the row describes (the day a patient was in
+# hospital), so a late entry has a run_date after its extract_date. Optional in a file (the pipeline
+# doesn't read it); saving a day fills it in, see _run_dates.
+RUN_DATE = 'run_date'
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS day_files(
@@ -39,7 +43,7 @@ CREATE TABLE IF NOT EXISTS day_files(
     sha256 VARCHAR, raw_csv VARCHAR, source VARCHAR, ingested_at TIMESTAMP);
 CREATE TABLE IF NOT EXISTS daily_patients(
     file_name VARCHAR, day_number INTEGER, batch_date VARCHAR, row_num INTEGER,
-    {', '.join(f'{c} VARCHAR' for c in DAY_COLUMNS)});
+    {', '.join(f'{c} VARCHAR' for c in DAY_COLUMNS)}, {RUN_DATE} VARCHAR);
 CREATE TABLE IF NOT EXISTS day_file_versions(
     file_name VARCHAR, day_number INTEGER, batch_date VARCHAR, sha256 VARCHAR, raw_csv VARCHAR,
     source VARCHAR, ingested_at TIMESTAMP, superseded_at TIMESTAMP, superseded_by VARCHAR);
@@ -47,6 +51,8 @@ CREATE TABLE IF NOT EXISTS archived_days(
     archive_id VARCHAR PRIMARY KEY, file_name VARCHAR, day_number INTEGER, batch_date VARCHAR, row_count INTEGER,
     sha256 VARCHAR, raw_csv VARCHAR, source VARCHAR, ingested_at TIMESTAMP, archived_at TIMESTAMP, reason VARCHAR);
 CREATE TABLE IF NOT EXISTS ingest_log(logged_at TIMESTAMP, action VARCHAR, file_name VARCHAR, detail VARCHAR);
+CREATE TABLE IF NOT EXISTS confirmed_readmissions(
+    patient_id VARCHAR, batch_date VARCHAR, confirmed_at TIMESTAMP, PRIMARY KEY (patient_id, batch_date));
 """
 
 Day = namedtuple('Day', 'name number source batch_date sha256')
@@ -75,6 +81,11 @@ def connect(read_only=False):
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(str(DB_PATH))
     con.execute(SCHEMA)
+    # Databases from before run_date: rows already stored count as entered on their own date.
+    if not con.execute("SELECT count(*) FROM information_schema.columns WHERE table_name = 'daily_patients' "
+                       "AND column_name = ?", [RUN_DATE]).fetchone()[0]:
+        con.execute(f'ALTER TABLE daily_patients ADD COLUMN {RUN_DATE} VARCHAR')
+        con.execute(f'UPDATE daily_patients SET {RUN_DATE} = extract_date')
     return con
 
 
@@ -151,6 +162,28 @@ def files_by_date(con=None):
     return out
 
 
+# A patient back the day after a discharge that a person confirmed is a real readmission, as
+# {(patient_id, batch_date)}. incremental_load.py doesn't flag these as re-added.
+def confirmed_readmissions(con=None):
+    own = con is None
+    con = con or connect(read_only=True)
+    try:
+        if not _has_table(con, 'confirmed_readmissions'):
+            return set()
+        return {tuple(r) for r in con.execute('SELECT patient_id, batch_date FROM confirmed_readmissions').fetchall()}
+    finally:
+        if own:
+            con.close()
+
+
+def confirm_readmission(patient_id, date, confirmed=True):
+    with connect() as con:
+        con.execute('DELETE FROM confirmed_readmissions WHERE patient_id = ? AND batch_date = ?', [patient_id, date])
+        if confirmed:
+            con.execute('INSERT INTO confirmed_readmissions VALUES (?, ?, ?)', [patient_id, date, datetime.now()])
+        _log(con, 'readmission confirmed' if confirmed else 'readmission unconfirmed', '', f'{patient_id} on {date}')
+
+
 # ---------------------------------------------------------------- legacy CSVs and migration
 def _file_text(path):
     with open(path, newline='') as f:
@@ -184,28 +217,62 @@ def pending():
     return [f for f in legacy_files() if f['status'] in ('new', 'conflict')]
 
 
-# Called by every script before it reads days: never read a day while a CSV for it disagrees.
-def require_migrated():
-    waiting = pending()
-    if waiting:
-        lines = '\n'.join(f'  {f["status"].upper():9} {f["path"].relative_to(ROOT)}' for f in waiting)
-        raise SystemExit('Daily input CSVs are waiting to be imported into the database, so nothing was read:\n'
-                         f'{lines}\nImport them on the app\'s Admin page, or run python engineering/migrate_daily_inputs.py '
-                         '(a CONFLICT needs --keep file|database for that day).')
+# Called by every script before it reads days. Only the database is checked; CSVs on disk are ignored.
+def require_database():
+    if not DB_PATH.exists():
+        raise SystemExit(f'{DB_PATH.relative_to(ROOT)} not found: no daily inputs yet. Add days in the app.')
 
 
-def _put(con, name, raw, source, action):
+# run_date for each row of a day being saved. A run_date already in the file is kept. A row that was
+# already in the saved version of this day (same patient_id and extract_date) keeps its run_date, or its
+# extract_date if it was saved before run_date existed. Any other row is new, so it was entered today
+# (never before the day it describes, for days dated ahead of the clock).
+def _run_dates(df, old_raw, keep_dates):
+    today = datetime.now().date().isoformat()
+    before = {}
+    if old_raw is not None:
+        prev, _ = parse_text(old_raw)
+        for _, r in prev.iterrows():
+            ext = str(r.get('extract_date', ''))
+            before.setdefault((str(r.get('patient_id', '')), ext), []).append(str(r.get(RUN_DATE) or '') or ext)
+    out = []
+    for _, r in df.iterrows():
+        ext = str(r.get('extract_date', '') or '')
+        given = str(r.get(RUN_DATE, '') or '').strip()
+        earlier = before.get((str(r.get('patient_id', '')), ext))
+        if given:
+            out.append(given)
+        elif earlier:
+            out.append(earlier.pop(0))
+        elif keep_dates:
+            out.append(ext)
+        else:
+            out.append(max(today, ext) if len(ext) == 10 else today)
+    return out
+
+
+# keep_dates: rows that have no run_date count as entered on their own date (importing old CSVs,
+# restoring an archived day).
+def _put(con, name, raw, source, action, keep_dates=False):
     old = con.execute('SELECT * FROM day_files WHERE file_name = ?', [name]).fetchone()
     if old:
         con.execute('INSERT INTO day_file_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     [old[0], old[1], old[2], old[4], old[5], old[6], old[7], datetime.now(), action])
-    df, _ = parse_text(raw)
+    df, malformed = parse_text(raw)
+    if len(df.columns):
+        dates = _run_dates(df, old[5] if old else None, keep_dates)
+        # A new or edited day's stored text carries run_date too (malformed rows are kept as they were). An
+        # imported or restored day's text is stored unchanged, since its rows' run_dates follow from it.
+        if not keep_dates and (RUN_DATE not in df.columns or list(df[RUN_DATE]) != dates):
+            df[RUN_DATE] = dates
+            raw = df.to_csv(index=False) + ''.join(','.join(f) + '\n' for f in malformed)
+        df[RUN_DATE] = dates
     date = batch_date(df)
     con.execute('DELETE FROM day_files WHERE file_name = ?', [name])
     con.execute('DELETE FROM daily_patients WHERE file_name = ?', [name])
     con.execute('INSERT INTO day_files VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                 [name, day_number(name), date, len(df), sha(raw), raw, source, datetime.now()])
-    rows = df.reindex(columns=DAY_COLUMNS).fillna('')
+    rows = df.reindex(columns=DAY_COLUMNS + [RUN_DATE]).fillna('')
     rows.insert(0, 'row_num', range(1, len(rows) + 1))
     rows.insert(0, 'batch_date', date)
     rows.insert(0, 'day_number', day_number(name))
@@ -228,7 +295,7 @@ def migrate(keep=None, backup_dir=None):
             raw = _file_text(f['path'])
             status, done = f['status'], None
             if status == 'new' or (status == 'conflict' and keep.get(f['name']) == 'file'):
-                _put(con, f['name'], raw, 'imported from data/fixtures', 'replaced by CSV during migration')
+                _put(con, f['name'], raw, 'imported from data/fixtures', 'replaced by CSV during migration', keep_dates=True)
                 done = 'imported' if status == 'new' else 'conflict: kept the CSV (database version saved in history)'
                 _log(con, 'migrated', f['name'], done)
                 stored = con.execute('SELECT raw_csv FROM day_files WHERE file_name = ?', [f['name']]).fetchone()[0]
@@ -302,7 +369,7 @@ def _renumber(con, shift):
 
 # Save one day's CSV text for this date. Raises ValueError instead of overwriting or renumbering unless
 # the caller passed replace / renumber after the user confirmed.
-def save_day(raw, date, source, replace=False, renumber=False):
+def save_day(raw, date, source, replace=False, renumber=False, keep_dates=False):
     found = batch_date(parse_text(raw)[0])
     if found != pd.Timestamp(date).date().isoformat():
         raise ValueError(f'the rows are dated {found}, not {pd.Timestamp(date).date()}; nothing was saved')
@@ -316,7 +383,7 @@ def save_day(raw, date, source, replace=False, renumber=False):
     with connect() as con:
         if plan['shift']:
             _renumber(con, plan['shift'])
-        _put(con, plan['file_name'], raw, source, 'replaced')
+        _put(con, plan['file_name'], raw, source, 'replaced', keep_dates)
         _log(con, 'replaced' if plan['existing'] else 'added', plan['file_name'], f'{date} from {source}')
     return plan['file_name']
 
@@ -351,7 +418,9 @@ def restore_day(archive_id, replace=False, renumber=False):
         row = con.execute('SELECT raw_csv, batch_date FROM archived_days WHERE archive_id = ?', [archive_id]).fetchone()
     if row is None:
         raise ValueError(f'no archived day {archive_id}')
-    name = save_day(row[0], row[1], f'restored from archive {archive_id}', replace=replace, renumber=renumber)
+    # A restored day keeps its run_dates; one archived before run_date existed counts as entered on time.
+    name = save_day(row[0], row[1], f'restored from archive {archive_id}', replace=replace, renumber=renumber,
+                    keep_dates=True)
     with connect() as con:
         con.execute('DELETE FROM archived_days WHERE archive_id = ?', [archive_id])
         _log(con, 'restored', name, f'from archived day {archive_id}')

@@ -3,7 +3,8 @@
 # rules: a stay is a run of consecutive days, split when a released row shows a new facility or
 # admission type; a held row still counts as a day in hospital, but its values are never used, and a
 # stay with no released row isn't an admission yet. Whether a row is held comes from the latest
-# pipeline run; a day added or edited after that run is shown as not checked yet. Read-only.
+# pipeline run; a day added or edited after that run is shown as not checked yet. Run date is when the
+# shown row was entered (after its date for a late entry). Read-only.
 import pandas as pd
 
 import store
@@ -117,6 +118,7 @@ def build(date, run, facility_names):
             'Facility': facility_names.get(values['facility_id'], values['facility_id'] or '—'),
             'Admission type': values['admission_type'] or '—',
             'Previous admissions': len(earlier),
+            'Run date': values.get('run_date', '') or values['batch_date'],
             'Status': status,
             'Note': note,
         })

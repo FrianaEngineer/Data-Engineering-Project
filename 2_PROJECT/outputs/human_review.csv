@@ -1,3 +1,1 @@
 patient_id,event,detail,extract_date,patient_id_duplicated
-P006,sex_changed,sex M -> F for P006; possible correction or identity conflict,2026-01-02,no
-P006,previous_row_quarantined,P006 was quarantined in data/fixtures/day2_patients.csv; the data/fixtures/day3_patients.csv row was validated on its own and no change was inferred,2026-01-03,no
