@@ -1,3 +1,19 @@
 # Data Engineering Project
 
-Everything lives in `2_PROJECT/` — see `2_PROJECT/README.md`.
+A patient-tracking data pipeline built on synthetic hospital data. Daily census files (one per day, listing the
+patients in hospital) are stored in DuckDB, checked day against day, and turned into patient, admission and
+coverage tables through a bronze → silver → gold pipeline. A Streamlit app is used to add days, run validation
+gates and the pipeline, review held rows and view the results.
+
+**Full guide: [2_PROJECT/README.md](2_PROJECT/README.md)**
+
+## Quick start
+
+Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). From the repository root:
+
+```bash
+uv sync
+uv run streamlit run 2_PROJECT/app/streamlit_app.py
+```
+
+All project code and data live in [`2_PROJECT/`](2_PROJECT/).

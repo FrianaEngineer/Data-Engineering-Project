@@ -1,6 +1,9 @@
 # Turns a run's held rows (outputs/quarantine.csv) and human-review flags (outputs/human_review.csv)
 # into one list of patient issues for the "Rows to review" tab: each (patient, date, rule) once, with a
 # plain-language explanation and what to correct. Only reads the run record; the files are not changed.
+# scd_demo.py's patient-level coverage issue (coverage_changed_multiple_times in its audit trail) is added too:
+# intake only catches a flip and flip back on consecutive days, so coverage that changed more than once over
+# a longer span is raised only there. Its date is ALL_DAYS, since it is about the patient's whole history.
 from pathlib import Path
 import re
 
@@ -9,6 +12,9 @@ SAME_RULE = {'duplicated': 'duplicate_patient_id'}
 LABEL = {'sex': 'sex', 'birth_date': 'birth date', 'region': 'region', 'coverage_type': 'coverage',
          'extract_date': 'extract date', 'patient_id': 'patient ID'}
 VALUE_COLUMNS = ['birth_date', 'sex', 'region', 'coverage_type', 'extract_date']
+ALL_DAYS = 'all days'
+# scd_demo.py rules that intake never raises; its per-day rules repeat intake's and are already tracked from there.
+SCD_RULES = {'coverage_changed_multiple_times'}
 
 
 def short_paths(text):
@@ -81,17 +87,24 @@ def describe(rule, detail, pid, date, file, values):
                 f'Re-enter the row in {f} with every column filled in.')
     if rule == 'batch_rejected':
         return (d, f'Fix the problem named above in {f}; the whole day is held until then.')
+    if rule == 'coverage_changed_multiple_times':
+        return (f'{pid}\'s {d}. Coverage history can\'t be trusted with more than one change without a person checking '
+                f'it, so all of {pid}\'s rows are kept out of the coverage history (SCD2) and their admission coverage '
+                'shows MISSING. Bronze and gold admissions are not affected.',
+                f'Check {pid}\'s coverage_type on each day listed and correct the days that are wrong '
+                '(Daily patients → View / edit a day), then run the pipeline again.')
     return (d, 'See the audit trail for details.')
 
 
-def build(review, files_by_date):
+def build(review, files_by_date, scd_audit=()):
     held_rows, flags = review.get('held_rows', []), review.get('human_review', [])
     issues = {}
 
     def add(pid, date, rule, detail, file, held, values=None, source=''):
         key = (pid, date, SAME_RULE.get(rule, rule))
         i = issues.setdefault(key, {'patient_id': pid, 'date': date, 'rule': key[2], 'details': [], 'file': file,
-                                    'held': False, 'held_copies': 0, 'values': [], 'sources': set()})
+                                    'held': False, 'held_copies': 0, 'values': [], 'sources': set(),
+                                    'check': 'scd' if key[2] in SCD_RULES else 'intake'})
         if detail and detail not in i['details']:
             i['details'].append(detail)
         i['file'] = i['file'] or file
@@ -119,6 +132,9 @@ def build(review, files_by_date):
             pid = r['patient_id']
         file = (files_by_date.get(r['extract_date']) or [''])[0]
         add(pid, r['extract_date'], r['event'], r['detail'], file, False, source='human_review.csv')
+    for a in scd_audit:
+        if a.get('rule') in SCD_RULES:
+            add(a['record_key'], ALL_DAYS, a['rule'], a['detail'], '', False, source='scd audit trail')
 
     out = []
     for i in issues.values():

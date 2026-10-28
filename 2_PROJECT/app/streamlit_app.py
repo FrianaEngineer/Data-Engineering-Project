@@ -14,7 +14,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import store, gates, pipeline, issues, events, snapshot
+import store, gates, pipeline, issues, events, snapshot, flags
 from store import ROOT, DAY_COLUMNS, MISSING, as_text
 
 st.set_page_config(page_title='Patient Pipeline', page_icon='🏥', layout='wide')
@@ -688,12 +688,14 @@ def rows_to_review(run):
     if 'readmit_pending' in st.session_state:
         run_confirmed_readmission()
     rv = run['review']
-    found = issues.build(rv, store.files_by_date())
+    found = issues.build(rv, store.files_by_date(), run.get('audit', {}).get('scd', []))
+    tracked = flags.by_key()
     held_n = sum(i['held'] for i in found)
     st.markdown(
         'Each issue below is **one daily row** for one patient. A held row is kept out of bronze and gold, '
         'but the patient\'s other valid daily rows and admissions are still included, and the held day still '
-        'counts toward their stay. A row marked *released* only needs a look; nothing was held.')
+        'counts toward their stay. A row marked *released* only needs a look; nothing was held. A coverage-history '
+        'issue is about the patient\'s whole history (*all days*).')
     if not found:
         st.success('No patient issues in this run.')
     else:
@@ -707,10 +709,16 @@ def rows_to_review(run):
             if pick != 'All patients' and i['patient_id'] != pick:
                 continue
             with st.container(border=True):
-                badge = (f'⛔ Row held' + (f' ({i["held_copies"]} copies)' if i['held_copies'] > 1 else '')
+                badge = ('⛔ Kept out of coverage history' if i['check'] == 'scd' else
+                         f'⛔ Row held' + (f' ({i["held_copies"]} copies)' if i['held_copies'] > 1 else '')
                          if i['held'] else '⚠️ Released — check only')
                 st.markdown(f'**{i["patient_id"]} · {i["date"]}** · {badge} · `{i["rule"]}`'
                             + (f' · {i["file"]}' if i['file'] else ''))
+                f = tracked.get(flags.key(i['patient_id'], i['date'], i['rule']))
+                if f:
+                    st.caption(f'🕒 First flagged {str(f["first_flagged_at"])[:16]} · '
+                               + (f'reopened {str(f["opened_at"])[:16]} · ' if f['opened_at'] != f['first_flagged_at'] else '')
+                               + flags.open_for_text(f['opened_at']))
                 st.markdown(i['explanation'])
                 st.markdown(f'**To correct:** {i["correction"]}')
                 if i['values']:
@@ -724,6 +732,25 @@ def rows_to_review(run):
                     day_editor(i['file'], f'issuefix_{n}_{i["file"]}', source=f'issue fixed in app ({rule})',
                                mark=lambda row: f'{rule}' if row.get('patient_id') == pid else '')
                     st.caption('Save, then run the pipeline again from **Gates & run** to re-check.')
+    # Unresolved flags this run didn't raise: waiting for a person (no evidence they were fixed), or not
+    # re-checked because the run didn't re-run their check over every day. Both stay visible here.
+    shown = {flags.key(i['patient_id'], i['date'], i['rule']) for i in found}
+    waiting = [f for k, f in tracked.items() if f['status'] == 'needs_review']
+    stale = [f for k, f in tracked.items() if f['status'] == 'open' and k not in shown]
+    if waiting:
+        st.warning(f'{len(waiting)} flag(s) are no longer raised, but nothing shows they were fixed, so they still '
+                   'need review. Resolve them on **Admin → Flags** once checked.')
+        st.dataframe(pd.DataFrame([{'patient': f['patient_id'], 'data date': f['batch_date'], 'issue': f['rule'],
+                                    'first flagged': str(f['first_flagged_at'])[:16],
+                                    'open for': flags.open_for_text(f['opened_at']), 'why': f['review_note']}
+                                   for f in waiting]), hide_index=True, width='stretch')
+    if stale:
+        st.warning(f'{len(stale)} open flag(s) from earlier runs were not re-checked by this run (it did not re-run '
+                   'their check over every day), so they stay open. See **Admin → Pipeline steps**.')
+        st.dataframe(pd.DataFrame([{'patient': f['patient_id'], 'data date': f['batch_date'], 'issue': f['rule'],
+                                    'first flagged': str(f['first_flagged_at'])[:16],
+                                    'open for': flags.open_for_text(f['opened_at'])} for f in stale]),
+                     hide_index=True, width='stretch')
     if run['days_not_green'] or rv['held_stays'] or rv['review_queue']:
         st.divider()
     if rv['held_stays']:
@@ -927,6 +954,83 @@ def step_result(step):
     return '✅ Passed' if step['returncode'] == 0 else '⛔ Failed'
 
 
+# Every issue the pipeline has flagged since flag tracking started: open ones with how long they have been
+# open, resolved ones with when they were flagged, fixed and resolved, and each flag's history.
+def flag_tracking():
+    df = flags.all_flags()
+    sync = flags.last_sync()
+    if sync is None:
+        st.info('No flags tracked yet. Flags are recorded from the next pipeline run on **Gates & run**.')
+        return
+    done = [c for c in str(sync.get('checked') or '').split(', ') if c]
+    st.caption(f'Last compared with run {sync["run_id"]} · '
+               + ('re-checked: ' + ' and '.join({'intake': 'intake', 'scd': 'coverage history (SCD)'}[c] for c in done)
+                  if done else '⚠️ nothing re-checked: that run changed no flag\'s state'))
+    if df.empty:
+        st.success('No issue has been flagged since flag tracking started.')
+        return
+    patients = sorted(df['patient_id'].unique())
+    pick = st.selectbox('Patient', ['All patients'] + patients, key='flag_patient')
+    if pick != 'All patients':
+        df = df[df['patient_id'] == pick]
+    open_, waiting, done_ = (df[df['status'] == s] for s in ('open', 'needs_review', 'resolved'))
+    c = st.columns(3)
+    c[0].metric('Open', len(open_))
+    c[1].metric('Needs review', len(waiting))
+    c[2].metric('Resolved', len(done_))
+    when = lambda v: '' if v is None or pd.isna(v) else str(v)[:16]
+    base = lambda r: {'patient': r.patient_id, 'data date': r.batch_date, 'issue': r.rule,
+                      'first flagged': when(r.first_flagged_at)}
+
+    st.markdown('**Open issues** — still raised by the latest run that re-checked them')
+    if open_.empty:
+        st.caption('none')
+    else:
+        st.dataframe(pd.DataFrame([dict(base(r), **{
+            'what it means': pipeline.explain(r.rule)[0], 'row held': 'yes' if r.held else 'no',
+            'open for': flags.open_for_text(r.opened_at), 'last seen': when(r.last_seen_at)})
+            for r in open_.itertuples()]), hide_index=True, width='stretch')
+
+    st.markdown('**Needs review** — no longer raised, but nothing shows they were fixed; still unresolved')
+    if waiting.empty:
+        st.caption('none')
+    else:
+        st.dataframe(pd.DataFrame([dict(base(r), **{'open for': flags.open_for_text(r.opened_at), 'why': r.review_note})
+                                   for r in waiting.itertuples()]), hide_index=True, width='stretch')
+        with st.form('flag_resolve'):
+            fid = st.selectbox('Flag', waiting['flag_id'].tolist(), key='flag_resolve_pick')
+            note = st.text_input('What did you check? (required)', key='flag_resolve_note')
+            if st.form_submit_button('Mark resolved'):
+                try:
+                    flags.resolve_manually(fid, note)
+                    flash(f'Resolved {fid}.')
+                    st.rerun()
+                except ValueError as e:
+                    st.error(str(e))
+
+    st.markdown('**Resolved issues**')
+    if done_.empty:
+        st.caption('none')
+    else:
+        method = {'correction': 'Correction verified', 'readmission_confirmed': 'Readmission confirmed',
+                  'manual': 'Resolved by review'}
+        st.dataframe(pd.DataFrame([dict(base(r), **{
+            'how': method.get(r.resolution_method, r.resolution_method or ''),
+            'correction saved at': when(r.correction_saved_at) or '—',
+            'resolution verified at': when(r.verified_at) or '—',
+            'resolved at': when(r.resolved_at),
+            'open for': flags.open_for_text(r.opened_at, r.resolved_at, True),
+            'details': r.resolution}) for r in done_.itertuples()]), hide_index=True, width='stretch')
+    st.caption('**Correction saved at**: when the saved version holding the correction (the first save after the flag was '
+               'last seen in which this patient\'s rows took their corrected values) or the readmission confirmation was '
+               'saved. It is not necessarily when someone started fixing it. **Resolution verified at**: when the pipeline run '
+               'that re-checked every day found the issue gone. **Resolved at** is that run, or the time a person marked a '
+               'reviewed flag resolved. "Open for" counts calendar days up to the resolution. No deadline is set.')
+    with st.expander('Flag history (every flagged, reopened, needs-review and resolved event)'):
+        h = flags.history()
+        st.dataframe(h[h['flag_id'].isin(df['flag_id'])], hide_index=True, width='stretch')
+
+
 # Pipeline steps, run history, ingest log and DuckDB queries, for troubleshooting.
 # Row and summary-value differences in the output files, for troubleshooting (Admin only).
 def file_changes(run):
@@ -947,7 +1051,10 @@ def file_changes(run):
 
 
 def page_admin():
-    tabs = st.tabs(['Pipeline steps', 'File changes', 'Run history', 'Ingest log', 'Day history', 'Query DuckDB'])
+    tabs = st.tabs(['Flags', 'Pipeline steps', 'File changes', 'Run history', 'Ingest log', 'Day history', 'Query DuckDB'])
+    with tabs[0]:
+        flag_tracking()
+    tabs = tabs[1:]
     with tabs[0]:
         run = store.latest_run()
         if not run:
@@ -987,7 +1094,7 @@ def page_admin():
         sql = st.text_area('SQL (read-only)', 'SELECT batch_date, count(*) AS patients, count(DISTINCT facility_id) AS facilities\n'
                            'FROM daily_patients GROUP BY 1 ORDER BY 1', height=110)
         st.caption('Tables: day_files, daily_patients, day_file_versions, archived_days, ingest_log, pipeline_runs, '
-                   'and gold_* once a run is released.')
+                   'flags, flag_events, flag_syncs, and gold_* once a run is released.')
         if st.button('Run query'):
             try:
                 # Run inside a transaction that is always rolled back, so a query can't change anything

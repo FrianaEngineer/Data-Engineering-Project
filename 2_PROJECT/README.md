@@ -1,103 +1,794 @@
-# 2_PROJECT — Slices 1, 2 and 3 merged
+# Patient Tracking Pipeline
 
-One project with everything from slice 1, slice 2 and slice 3.
-Run every script from inside `2_PROJECT/`.
+A small data-engineering project that tracks hospital patients from **daily census files** (one file per day
+listing every patient in hospital that day). It stores those days in DuckDB, checks each day against the day
+before, builds patient and admission tables through a bronze → silver → gold (medallion) pipeline, and shows the
+results in a Streamlit app.
 
-**Start here:** the daily inputs are stored in DuckDB (`data/warehouse.duckdb`), one day each (`day1_patients.csv`,
-`day2_patients.csv`, … are their names). Each lists the patients in hospital that day. Add the next day in the app
-(Daily patients), then run the pipeline there, or run
+What it does today:
 
-    python run_patient_tracking.py
+- Stores every daily input in one DuckDB file, with full version history and archiving (nothing is deleted).
+- Detects admissions, discharges, readmissions, transfers, and coverage / region changes from the daily files.
+- Holds suspicious rows (identity changes, duplicates, invalid values, coverage flip-flops) out of bronze and lists
+  them for a person to review and correct.
+- Builds SCD1 / SCD2 coverage history, coverage per admission, leakage-safe features and a release-gated gold table.
+- Gives a GREEN / YELLOW / RED release status and copies released gold into DuckDB.
 
-It rebuilds `data/bronze/patients.csv` and `data/bronze/admissions.csv` from every day in the database
-(day 1 only → day 1, checked on its own; day 1 and 2 → data up to day 2; days 1–14 → up to day 14). It first runs `incremental_load.py`, and any row
-that script holds (sex / birth_date changed, duplicates, bad values, coverage flips …) is kept out of bronze.
-Run the other pipelines below yourself afterwards.
+All data in this repository is synthetic.
 
-## Streamlit app
+---
 
-    uv run streamlit run 2_PROJECT/app/streamlit_app.py     (from the repo root)
+## Contents
 
-| Page | What it does |
-|---|---|
-| Summary | Hero cards from the latest run's gold files (or the last released gold in DuckDB): avg length of stay, coverage, Elective : Emergency : Urgent, Male : Female, facility, region |
-| Daily patients | Days stored in `data/warehouse.duckdb`, the only copy, which every script reads. Add a day by upload or by typing rows, ingest many past days at once (one file per day, or one file split by `extract_date`), edit or archive a day |
-| Gates & run | Gates that must pass before the full pipeline can run: every daily CSV imported, ≥1 day, `tests/check_date.py`, required columns, `tests/check_columns.py`. Only structure is gated; blank or invalid values are left to the pipeline, which quarantines them. A failed gate says why and how to fix it, with the fix form on the page (enter the missing day, keep one of two duplicate files, add a missing column) |
-| Results & review | RED / YELLOW / GREEN with what it means, held rows and human-review rows with what to do (and an editor to fix the source row), review queue, both audit trails, and what changed in bronze / silver / gold since the previous run |
-| Admin | Pipeline steps of the latest run (passed / failed / skipped, duration) with detailed logs in a collapsed section, run history, ingest log, and read-only DuckDB queries |
+1. [Main workflow vs. older demos](#main-workflow-vs-older-demos)
+2. [Prerequisites](#prerequisites)
+3. [Installation](#installation)
+4. [Launch the app](#launch-the-app)
+5. [Project layout](#project-layout)
+6. [User guide](#user-guide)
+7. [Input format](#input-format)
+8. [How data is stored](#how-data-is-stored)
+9. [How patient events are detected](#how-patient-events-are-detected)
+10. [What the dates mean](#what-the-dates-mean)
+11. [Review and audit features](#review-and-audit-features)
+12. [Checks and tests](#checks-and-tests)
+13. [Running the pipeline from the command line](#running-the-pipeline-from-the-command-line)
+14. [Troubleshooting](#troubleshooting)
 
-The full pipeline runs `run_patient_tracking.py`, `tests/check_columns.py`, `scd_demo.py`, `admission_coverage.py`,
-`coverage_summary.py`, `medallion_pipeline.py`, `leakage_safe_features.py`, `relational_engineering.py` and
-`cdc_pipeline.py` in that order. A failed step skips only the steps that need its output; the rest still run.
-Gold is released only when bronze, the contract gate and medallion all succeed (CDC is skipped until there is a day 2). The status is medallion's release gate
-(`release_summary.json`). On RED, `medallion_pipeline.py` writes no gold rows (`decision_ready_admissions.csv` keeps the last
-GREEN/YELLOW release, `gold_rows` is 0) and nothing is copied into DuckDB; a GREEN or YELLOW run is copied in as `gold_*` tables.
-Rows held at intake (`patient_tracking_summary.json`) are already left out of bronze, so they are shown for review but don't hold gold. Archived days stay in the database and can be restored.
+---
 
-## Pipelines
+## Main workflow vs. older demos
 
-| Script | From | Reads | Writes |
+| | What | Where |
+|---|---|---|
+| **Main workflow** | Streamlit app: add days, run gates and the full pipeline, review, correct | `app/` |
+| **Main pipeline** | The nine scripts the app runs in order (see [Run the pipeline](#4-run-the-full-pipeline)) | `run_patient_tracking.py`, `tests/`, `engineering/` |
+| Optional / older | Course "slice" demos and practice scripts that are **not** part of the app workflow | `run_business_de_demo.py`, `engineering/sql/`, `load_csv_to_mysql.py`, `test_files/`, `docs/` |
+
+---
+
+## Prerequisites
+
+- **Python 3.11 or newer** (`requires-python = ">=3.11"` in `pyproject.toml`).
+- **[uv](https://docs.astral.sh/uv/)** (recommended). The repository has a `uv.lock`.
+- Dependencies, from `pyproject.toml`:
+
+  | Package | Version |
+  |---|---|
+  | pandas | >= 2.2 |
+  | duckdb | >= 1.1 |
+  | pytest | >= 8 |
+  | streamlit | >= 1.66.1 |
+  | plotly | >= 7.1.0 |
+
+No database server is needed: DuckDB is an embedded file.
+
+Optional, **not** in `pyproject.toml`:
+
+- `load_csv_to_mysql.py` imports `mysql.connector` and needs a local MySQL server with a `de_practice` database.
+  Install `mysql-connector-python` yourself if you want to use it.
+- `engineering/join/relational_engineering.py` checks whether `pyspark` is installed and only reports the result;
+  it runs fine without it.
+
+---
+
+## Installation
+
+From the **repository root** (the folder that contains `pyproject.toml`):
+
+```bash
+uv sync
+```
+
+This creates `.venv/` and installs the locked dependencies. `pyproject.toml` sets `[tool.uv] package = false`, so
+the project itself is not installed as a package; only its dependencies are.
+
+Without uv (standard `venv` + `pip`):
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install "pandas>=2.2" "duckdb>=1.1" "pytest>=8" "streamlit>=1.66.1" "plotly>=7.1.0"
+```
+
+---
+
+## Launch the app
+
+From the **repository root**:
+
+```bash
+uv run streamlit run 2_PROJECT/app/streamlit_app.py
+```
+
+Streamlit prints the local URL (by default `http://localhost:8501`).
+
+The app finds its files from its own location, not from the current directory, so it always uses
+`2_PROJECT/data/warehouse.duckdb` and the other files under `2_PROJECT/`. If you activated `.venv` yourself,
+`streamlit run 2_PROJECT/app/streamlit_app.py` works too.
+
+> **First launch on a fresh clone:** `data/warehouse.duckdb` is git-ignored, so a fresh clone has no database. The
+> app creates an empty one on first use; you then add days yourself (see [Add daily data](#1-add-daily-data)).
+> It does **not** import anything from `data/fixtures/` automatically. (The comment in `.gitignore` saying the
+> warehouse is "rebuilt from data/fixtures on first launch" does not match the current code.)
+
+---
+
+## Project layout
+
+Paths are relative to `2_PROJECT/`.
+
+```
+app/
+  streamlit_app.py      Streamlit UI (pages: Summary, Daily patients, Gates & run, Results & review, Admin)
+  store.py              App access to DuckDB; pipeline_runs and gold_* tables
+  gates.py              Pre-run gates (structure only)
+  pipeline.py           Runs the nine pipeline steps, builds the run record, releases gold; rule explanations
+  issues.py             Turns held rows / human-review flags into one card per issue
+  events.py             Admitted / discharged / readmitted / transferred / coverage & region changed
+  snapshot.py           "Who is in hospital on date X"
+  flags.py              Persistent flag tracking (first flagged, open for, needs review, resolved)
+engineering/
+  daily_inputs.py       DuckDB storage of daily inputs (shared by the app and every script)
+  patient_checks.py     Shared row checks and CSV parsing
+  migrate_daily_inputs.py  One-off import of old daily CSVs into DuckDB
+  incremental/incremental_load.py   Compares each day with the day before; writes held rows and review flags
+  scd/scd_demo.py       SCD1 current state and SCD2 coverage history
+  scd/admission_coverage.py  Coverage at admit / discharge for each admission
+  scd/coverage_summary.py    Patients per coverage type and who changed
+  python/medallion_pipeline.py      Silver + gold, release gate, review queue, audit trail
+  python/leakage_safe_features.py   Features known at admit time
+  join/relational_engineering.py    Admissions × facilities join diagnostics
+  cdc/cdc_pipeline.py   Day 1 vs day 2 change data capture
+  contracts/data_contract.json      Required columns for bronze patients
+  sql/                  Practice SQL and a runner (optional)
+run_patient_tracking.py Builds bronze patients/admissions from every stored day (pipeline step 1)
+tests/
+  check_date.py         Every calendar day has exactly one day of data
+  check_columns.py      Bronze patients meets the data contract
+  test_flags.py         Pytest for flag tracking (temporary database)
+data/
+  warehouse.duckdb      The database (git-ignored; created on first use)
+  bronze/ silver/ gold/ Pipeline outputs (CSV/JSON). bronze/facilities.csv is a static input.
+  fixtures/             baseline_admissions.csv (used by medallion) and two sample day files
+  migration_backup_*/   CSVs moved here by a previous migration
+outputs/                Intake outputs (held rows, human review, change history, summaries)
+test_files/             Test inputs from the earlier course slices
+docs/                   Mentor / student cards from slices 2 and 3
+```
+
+The CSV/JSON files committed under `data/bronze`, `data/silver`, `data/gold` and `outputs/` are outputs of an
+earlier run. Every pipeline run overwrites them.
+
+---
+
+## User guide
+
+The sidebar has the page list, a **Date** picker (see [Selected date](#the-selected-date-in-the-sidebar)) and the
+status of the latest pipeline run.
+
+### 1. Add daily data
+
+Go to **Daily patients → Add a day**.
+
+**Upload CSVs**
+
+1. Choose **Upload CSVs** and pick one or more CSV files (one file per day).
+2. For each file the app shows a preview and its **batch date** (the most common `extract_date` in the file).
+   A file with no valid `extract_date` cannot be placed and is skipped; two files with the same date are rejected.
+3. The app shows the name it will save the day under (`dayN_patients.csv`). Confirm any prompts:
+   - *"… already holds this date. Replace it"* — the existing day is replaced; its old version is kept in history.
+   - *"This date is before day 1. Rename every day file by +N"* — all days are renumbered so the new date becomes day 1.
+4. Click **Save N day(s)**.
+
+**Enter rows on the page**
+
+1. Choose **Enter rows on the page** and pick a date, or a start and end date (up to 7 days).
+   The default is the day after the last stored day.
+2. Choose **Copy patients from the day before** (prefilled, then edit: remove discharged patients, add new
+   ones) or **Start empty**.
+3. Edit the table. `sex`, `region`, `coverage_type`, `admission_type` and `facility_id` have drop-downs.
+   `extract_date` is set to the chosen date for every row.
+4. Click **Save**.
+
+**Historical ingest** (many past days at once) is on **Daily patients → Historical ingest**:
+
+- *One day per file*, or *One file with many days* (split by `extract_date`; rows without a valid date are skipped).
+- A plan table shows each date, its row count and what will happen (new / replaces existing / renumber).
+- Tick **Replace days that already exist** and/or **Allow renaming every day file…** if needed, then **Ingest**.
+  Days that cannot be saved are reported; the rest are saved.
+
+### 2. Check what was saved
+
+**Daily patients → Days** shows who is in hospital on the selected date: patients present, first-time admissions,
+readmissions, held / not-checked rows, and a table per patient (admitted on, age on that date, coverage, region,
+facility, admission type, previous admissions, run date, status). **Download daily snapshot (CSV)** downloads
+that table.
+
+Row status:
+
+- ✅ **Checked** — the latest pipeline run released this row.
+- ⛔ **Held** — the row failed a check; the patient's last checked values are shown instead.
+- ⏳ **Not checked yet** — the day was added or edited after the latest pipeline run (detected by content hash).
+
+**Daily patients → View / edit a day** lets you open any stored day, edit it in a table and save it, or archive it.
+Archived days are listed under **Archived days** and can be restored.
+
+### 3. Run the gates
+
+Go to **Gates & run**. The gates check **structure only**, and only for days already in the database:
+
+| Gate | Blocking | Checks | Fix offered on the page |
 |---|---|---|---|
-| `engineering/python/medallion_pipeline.py` (or `run_business_de_demo.py`) | slice 3 / 1 | `data/bronze/*.csv`, `data/fixtures/baseline_admissions.csv` | `data/silver/*`, `data/gold/*`, `outputs/demo_result.json` |
-| `engineering/python/leakage_safe_features.py` | slice 3 | `data/silver/admissions.csv` (run medallion first) | `data/gold/leakage_safe_features.csv` |
-| `engineering/cdc/cdc_pipeline.py` | slice 3 | daily inputs day 1 and day 2 (DuckDB) | `data/silver/cdc_changes.csv`, `outputs/cdc_summary.json` |
-| `engineering/incremental/incremental_load.py` | slice 2 | daily inputs (DuckDB) | `outputs/` (change history, quarantine, human review, result) |
-| `engineering/scd/scd_demo.py` | slice 2 | daily inputs (DuckDB) | `data/gold/scd1_*`, `scd2_*`, **`data/gold/audit_trail.csv`** |
-| `engineering/scd/admission_coverage.py` | new | `data/bronze/admissions.csv`, `data/gold/scd2_coverage_history.csv` (run `run_patient_tracking.py` and `scd_demo.py` first) | `data/gold/admission_coverage.csv` — coverage at admit / discharge, changed during stay, current coverage, whether the patient ever changed coverage, full history |
-| `engineering/scd/coverage_summary.py` | new | `data/gold/scd2_coverage_history.csv` (run `scd_demo.py` first) | `outputs/coverage_summary.json` — patients per current coverage type, number who changed coverage and from/to |
-| `engineering/join/relational_engineering.py` | slice 2 | `data/bronze/*.csv` | `outputs/relational_engineering.json` |
-| `engineering/sql/sql.py [file.sql]` | slice 3 | `data/bronze/*.csv` | prints query results |
-| `load_csv_to_mysql.py` | slice 1 | `data/bronze/*.csv` | MySQL `de_practice` database |
-| `run_patient_tracking.py` | new | daily inputs (DuckDB) | `data/bronze/patients.csv`, `admissions.csv`, `outputs/patient_tracking_summary.json`, plus everything `incremental_load.py` writes to `outputs/` |
+| At least one day | yes | The database has ≥ 1 day | — (add a day) |
+| Every calendar day has exactly one day of data | yes | Runs `tests/check_date.py`: each day has a valid `extract_date`, no two days share a date, no date between the first and last is missing | Enter the missing day; pick which duplicate to keep (others are archived); set `extract_date` on every row |
+| Every day has the required columns | yes | Each day has all 8 [required columns](#input-format) | Editor with the missing columns added |
+| Bronze patients meets the data contract | no (warning) | Runs `tests/check_columns.py` on the current `data/bronze/patients.csv` | — (re-checked during the run) |
 
-`scd_demo.py` and `medallion_pipeline.py` both write `data/gold/audit_trail.csv`; whichever runs last wins.
-Run the medallion pipeline after `scd_demo.py` if you need its audit trail.
+Blank or invalid **values** are not gated; the pipeline quarantines them.
 
-## Building the bronze files
+### 4. Run the full pipeline
 
-`python run_patient_tracking.py`
+On **Gates & run**, click **▶ Run full pipeline** (disabled while a blocking gate fails). Steps, in order:
 
-1. Runs `engineering/incremental/incremental_load.py` on every day in the daily inputs.
-   It writes its usual files: `outputs/quarantine.csv` (held rows), `human_review.csv`, `patient_change_history.csv`,
-   `decision_ready_admissions.csv`, `incremental_result.json`.
-2. Writes the bronze files from the rows incremental did **not** hold:
-   - `patients.csv` — one row per patient, with the values from the latest day their row was released
-     (`source_run_id` = `RUN_D<that day>`).
-   - `admissions.csv` — one row per stay: consecutive days a patient appears at the same facility with the
-     same admission type. A held row still counts as a day in hospital (the stay isn't split) but its values
-     are never used; a stay with no released row is held whole. A patient still in the latest file has no
-     `discharge_date` / `length_of_stay` yet. IDs follow admit order, so adding a day never renumbers earlier admissions.
-   `data/bronze/facilities.csv` is not touched.
-3. Prints incremental's JSON for every day that isn't GREEN, a `MISSING DAYS` line if a dayN file or a date is
-   skipped (this makes the release at least YELLOW), then a summary: overall release status, missing days, held rows
-   (file, patient, reason), held stays, human review items, decision-ready row count and bronze counts.
-   The same JSON is saved to `outputs/patient_tracking_summary.json`.
-4. Checks the bronze files against the day files: day files in date order, no held row used, every released
-   day in exactly one admission, length_of_stay, and that rebuilding from only the first 2 / 14 / N-1 days
-   gives the same finished admissions. Checks print nothing unless one fails; then the script exits with 1.
+| # | Step | Script | Needs | Builds gold |
+|---|---|---|---|---|
+| 1 | Build bronze | `run_patient_tracking.py` | — | yes |
+| 2 | Contract gate | `tests/check_columns.py` | 1 | yes |
+| 3 | SCD1 / SCD2 | `engineering/scd/scd_demo.py` | — | no |
+| 4 | Admission coverage | `engineering/scd/admission_coverage.py` | 1, 3 | no |
+| 5 | Coverage summary | `engineering/scd/coverage_summary.py` | 3 | no |
+| 6 | Medallion | `engineering/python/medallion_pipeline.py` | 1, 2 | yes |
+| 7 | Leakage-safe features | `engineering/python/leakage_safe_features.py` | 6 | no |
+| 8 | Join diagnostics | `engineering/join/relational_engineering.py` | 1 | no |
+| 9 | CDC | `engineering/cdc/cdc_pipeline.py` | — | no |
 
-## Daily inputs
+- A step is skipped only if a step it needs failed or was skipped; everything else still runs.
+- CDC is skipped until both `day1_patients.csv` and `day2_patients.csv` exist.
+- When the run finishes, the app opens **Results & review**.
 
-`engineering/daily_inputs.py` stores every day's exact CSV text in DuckDB, so every script parses a day exactly as it
-parsed the file. Each day keeps its old label (`data/fixtures/dayN_patients.csv`) as `source_file` in
-`outputs/quarantine.csv` and the other outputs, so those files keep their format. A replaced or edited day's earlier
-version is kept in `day_file_versions`; archived days are kept in `archived_days`.
+**Run status** (shown on Results & review, Summary and the sidebar):
 
-Daily CSVs from before this (in `data/fixtures/` or `data/app_archive/`) are imported once, from the app's Gates page
-or with `python engineering/migrate_daily_inputs.py` (`--dry-run` to preview). Each day is read back and compared byte
-for byte, and the CSVs are moved to `data/migration_backup_<time>/`. A CSV that differs from the day already in the
-database is a conflict: nothing is chosen for you (`--keep dayN_patients.csv=file|database`). Until every CSV is
-imported or resolved, every script stops with a message instead of reading days.
+| Status | Meaning | Gold |
+|---|---|---|
+| ✅ GREEN | Medallion release gate found no issues | Written and released to DuckDB |
+| ⚠️ YELLOW | MEDIUM issues only, **or** gold was GREEN but a non-gold step failed | Written and released to DuckDB |
+| ⛔ RED | Medallion found at least one HIGH issue | No gold rows written; `data/gold/decision_ready_admissions.csv` keeps the last GREEN/YELLOW release; nothing released |
+| ⛔ FAILED | A gold-building step (1, 2 or 6) did not succeed | Not rebuilt, not released |
 
-## Test files
+The status is the **medallion release gate** (`data/gold/release_summary.json`). Intake (step 1) has its own status,
+shown separately: rows it holds are already left out of bronze, so they do not block gold.
 
-`test_files/slice1`, `slice2`, `slice3` keep each slice's test files under their original names.
-To try a day file, upload it on Daily patients (replacing that day; the old version stays in its history), or run
-`incremental_load.py --previous <file> --incoming <file>` / `--folder <folder>` on test files directly. Bronze/facility
-test files can still be copied over `data/bronze/` (`run_patient_tracking.py` rebuilds bronze patients/admissions every run).
-The date-order check in `run_patient_tracking.py` catches `slice3/day15_patients_WRONG_DATE.csv`.
-`slice3/january_daily_files` is a full copy of the original January day 1–31 files.
-`slice2/fixtures/` has slice 2's day 1–4 files; `slice3/cdc_day1_patients.csv` / `cdc_day2_patients.csv` are
-slice 3's original CDC fixtures.
+### 5. Review held rows
 
-Mentor / student cards from slices 2 and 3 are in `docs/`.
+Go to **Results & review → Rows to review**. Each card is one daily row for one patient and shows:
+
+- the rule (for example `sex_changed`, `duplicate_patient_id`, `invalid_region`, `re-added`),
+- whether the row was **held** or only **released — check only**,
+- a plain-language explanation and **To correct** instructions,
+- the values in the held row,
+- 🕒 when the issue was **first flagged** and how long it has been open (see [Flag tracking](#flag-tracking)).
+
+Rules raised at intake (`incremental_load.py`):
+
+| Rule | Severity | Effect |
+|---|---|---|
+| `missing_*` / `invalid_*` (birth_date, sex, region, coverage_type, extract_date, patient_id) | HIGH | Row held |
+| `batch_date_mismatch` (row's `extract_date` is a real date but not the file's batch date) | HIGH | Row held |
+| `duplicate_patient_id` | HIGH | Every copy held |
+| `sex_changed`, `birth_date_changed` | HIGH | Row held |
+| `possible_patient_id_mixup` (sex **and** birth date both differ) | HIGH | Row held |
+| `coverage_reverted` (coverage changed one day and changed back the next) | HIGH | Row held |
+| `malformed_row` (wrong number of fields) | HIGH | Row held |
+| `missing_required_column` / `batch_rejected` | HIGH | Whole day held |
+| `re-added` (back after missing exactly one day) | MEDIUM | Nothing held |
+| `previous_row_quarantined` | MEDIUM | Nothing held |
+
+A held row still counts as a day in hospital (it does not split a stay), but its values are never used. A stay in
+which every row is held is listed under **Stays held whole** and is not in bronze or gold.
+
+The tab also shows the medallion **review queue** (`data/gold/review_queue.csv`) and, under *Underlying records*,
+the raw contents of `outputs/quarantine.csv`, `outputs/human_review.csv`, `data/silver/quarantine.csv` and
+`data/gold/scd2_coverage_history_quarantine.csv`.
+
+### 6. Make corrections
+
+1. On an issue card, turn on **Edit dayN_patients.csv**. The day opens in an editor; the affected patient's rows
+   are marked in a read-only `⚠ needs fixing` column.
+2. Fix the values and click **Save**. The previous version is kept in the day's history.
+3. Go back to **Gates & run** and run the pipeline again.
+
+For a `re-added` card, tick **✅ This is a real readmission … confirm and run the full pipeline again**. This
+records the confirmation in DuckDB (`confirmed_readmissions`) and reruns the pipeline (if the gates pass). That
+patient/date is no longer flagged as `re-added`.
+
+When the next run that re-checks every day no longer raises the issue, its flag is marked **resolved**, with the time
+the correction (or confirmation) was saved and the time the run verified it. If an issue goes away without a
+correction to that patient's rows, its flag stays unresolved as **needs review** until a person resolves it on
+**Admin → Flags** (see [Flag tracking](#flag-tracking)).
+
+You can also correct a day from **Daily patients → View / edit a day**, or replace it by uploading a new file for
+the same date.
+
+### 7. View results
+
+- **Summary** — cards for the selected date: release status, gold admissions, patients, in hospital, average
+  length of stay (and by admission type), coverage, Elective : Emergency : Urgent, Male : Female, admissions per
+  facility, patients per region. Then the day's changes (see below).
+  Choose **Latest pipeline run** (files on disk) or **Last released gold (DuckDB)** (`gold_*` tables).
+- **Results & review → What changed** — for the selected date: patients with a change that day (admitted,
+  readmitted, transferred, coverage / region changed, discharged, held row), then all of that day's rows, and a
+  note listing any late entries made on that date.
+- **Results & review → Audit trail** — validation issues from the medallion and SCD audit trails, with the raw
+  records underneath.
+
+### 8. Admin
+
+**Admin** has: **Flags** (open, needs-review and resolved issues, see [Flag tracking](#flag-tracking)), Pipeline steps (result and duration of each step, with full logs), File changes (rows added /
+removed / changed in tracked bronze, silver and gold files, plus changed summary values), Run history, Ingest log,
+Day history (earlier versions of each day) and **Query DuckDB** (see [limitations](#limitations)).
+
+---
+
+## Input format
+
+Each daily file is a CSV with a header row and one row per patient in hospital that day.
+
+**Required columns** (`DAY_COLUMNS` in `engineering/daily_inputs.py`):
+
+| Column | Format / allowed values | Checked by the pipeline |
+|---|---|---|
+| `patient_id` | Text, e.g. `P001`. One row per patient per day | Blank → held; duplicate → all copies held |
+| `birth_date` | `YYYY-MM-DD`, not after `extract_date` | Yes |
+| `sex` | `M` or `F` | Yes |
+| `region` | `Northeast`, `South`, `Midwest`, `West` | Yes |
+| `coverage_type` | `Medicare`, `Medicaid`, `Commercial` | Yes |
+| `facility_id` | An ID from `data/bronze/facilities.csv` (`F001`, `F002`, `F003`) | Not validated per row; used to build stays. Blank values can raise `MISSINGNESS_DRIFT` |
+| `admission_type` | `Elective`, `Emergency`, `Urgent` | Not validated per row; used to build stays |
+| `extract_date` | `YYYY-MM-DD`; the same date on every row of the file | Yes (`batch_date_mismatch` if it differs) |
+
+**Optional column:** `run_date` (`YYYY-MM-DD`, when the row was entered). If left out, the app fills it in on save.
+The pipeline does not read it.
+
+Other notes:
+
+- Files are read as UTF-8 (a byte-order mark is accepted).
+- Blank lines are ignored. A row with a different number of fields from the header is a `malformed_row`.
+- Extra columns are kept in the stored file text but not used.
+- The drop-downs in the app's editors restrict values, but uploaded files are not restricted; invalid values are
+  caught by the pipeline.
+
+Synthetic example:
+
+```csv
+patient_id,birth_date,sex,region,coverage_type,facility_id,admission_type,extract_date
+P004,1949-03-22,M,Midwest,Medicare,F003,Emergency,2026-10-24
+P006,1940-11-05,M,Midwest,Medicare,F003,Elective,2026-10-24
+```
+
+Sample day files: `data/fixtures/day24_patients.csv`, `data/fixtures/day25_patients.csv`, and the January set in
+`test_files/slice3/january_daily_files/`.
+
+---
+
+## How data is stored
+
+### DuckDB (`data/warehouse.duckdb`)
+
+The database is the **only** source of daily inputs. The app, the gates and every pipeline script read days from it.
+
+| Table | Contents |
+|---|---|
+| `day_files` | One row per current day: `file_name` (`dayN_patients.csv`), `day_number`, `batch_date`, `row_count`, `sha256`, `raw_csv` (exact text), `source`, `ingested_at` |
+| `daily_patients` | Every row of every current day, parsed (the 8 columns + `run_date`), for queries and the app |
+| `day_file_versions` | Every earlier version of a day, saved whenever it is replaced or edited, or when a migration conflict is resolved |
+| `archived_days` | Days taken out of the pipeline; can be restored |
+| `ingest_log` | Every add, replace, edit, renumber, archive, restore, migration, readmission confirmation and gold release |
+| `confirmed_readmissions` | Patient/date pairs a person confirmed as real readmissions |
+| `pipeline_runs` | One row per app pipeline run, with the full run record (steps, logs, status, review rows, changes) |
+| `flags` | One row per patient issue ever flagged: patient, data date, rule, check (intake / scd), state (open / needs_review / resolved), first flagged, last seen, correction saved at, verified at, resolved at, how it was resolved, review note |
+| `flag_events` | Every `flagged`, `reopened`, `raised again`, `needs_review`, `resolved` and `resolved manually` event for each flag |
+| `flag_syncs` | Every run compared with the flags, and which checks (intake, scd) it re-ran over every day |
+| `gold_*` | Last released gold: `gold_decision_ready_admissions`, `gold_patients`, `gold_facilities`, `gold_admission_coverage`, `gold_scd2_coverage_history` (each with a `run_id` column). Written only for GREEN/YELLOW runs |
+
+Each day is stored as its exact CSV text and parsed the same way a file would be, so scripts see a day exactly as
+they would see the CSV. Day names follow the date: `dayN` is day 1's date + (N − 1) days.
+
+In outputs such as `outputs/quarantine.csv`, a day is labelled `data/fixtures/dayN_patients.csv`. This is a label
+only; the data comes from DuckDB, not from a file at that path.
+
+### Uploaded inputs, fixture files and database records
+
+- **Uploads and manual entries** go straight into DuckDB. No CSV copy is written to disk.
+- **CSV files in `data/fixtures/` are never read by the pipeline** and never block it. They only enter the
+  database if you import them on purpose with `engineering/migrate_daily_inputs.py`, or upload them in the app.
+- `data/fixtures/baseline_admissions.csv` is different: it is a reference file read by `medallion_pipeline.py`
+  for the facility-missingness drift check.
+- `data/bronze/facilities.csv` is a static input. The pipeline reads it but never rewrites it.
+
+### Importing old daily CSVs (optional)
+
+From `2_PROJECT/`:
+
+```bash
+uv run python engineering/migrate_daily_inputs.py --dry-run
+uv run python engineering/migrate_daily_inputs.py
+uv run python engineering/migrate_daily_inputs.py --keep day24_patients.csv=database
+```
+
+- It imports `data/fixtures/dayN_patients.csv` as current days and `data/app_archive/*_dayN_patients.csv` as
+  archived days, keeping the file name as the day name.
+- Each import is read back and compared byte for byte. Imported files are **moved** to
+  `data/migration_backup_<timestamp>/`.
+- A CSV that differs from the day already in the database is a **conflict** and is left in place until you pass
+  `--keep NAME=file` (use the CSV; the database version goes to history) or `--keep NAME=database` (keep the
+  database; the CSV goes to history).
+
+### Files on disk
+
+Each run rewrites `data/bronze/patients.csv`, `data/bronze/admissions.csv`, `data/silver/*`, `data/gold/*` and
+`outputs/*`. These are working files. Released gold is also copied into the `gold_*` tables.
+
+`data/gold/audit_trail.csv` is written by both `scd_demo.py` and `medallion_pipeline.py`; the last one wins. The app
+keeps a copy of the SCD audit trail in the run record before medallion overwrites the file.
+
+---
+
+## How patient events are detected
+
+### Stays (admissions) — `run_patient_tracking.py`
+
+- A **stay** is a run of consecutive days on which the patient appears.
+- Within a run, a **new stay** starts on a day where a released row shows a different `facility_id` or
+  `admission_type`.
+- `admit_date` = first day of the stay. `discharge_date` = **last day the patient was present**.
+  `length_of_stay` = `discharge_date − admit_date` in days.
+- A patient still in the latest day has a blank `discharge_date` and `length_of_stay`.
+- `admission_id`s follow admit order (`A001`, `A002`, …), so adding a later day does not renumber earlier admissions.
+
+Synthetic example: present on Oct 3, 4, 5 and 6, absent on Oct 7 → `admit_date 2026-10-03`,
+`discharge_date 2026-10-06`, `length_of_stay 3`.
+
+### Events shown in the app — `app/events.py`, `app/snapshot.py`
+
+| Event | Rule |
+|---|---|
+| Admitted | The patient's first stay |
+| Readmitted | A new stay with at least one day out of hospital since the previous stay's last day |
+| Transferred | A new stay that starts the day after the previous one ends (new facility or admission type, no gap) |
+| Discharged | A stay with a `discharge_date`. Dated the last day in hospital, but shown under *What changed* on the **next** stored day (the first day the patient is missing) |
+| Coverage changed / Region changed | The value differs from the patient's previous **released** daily row |
+
+On **Daily patients → Days**, "First-time admissions" and "Readmissions" count stays that **start on the selected
+date**, using only days up to that date.
+
+### Readmission flag at intake
+
+`incremental_load.py` flags `re-added` (MEDIUM, nothing held) when a patient is missing from exactly one day and
+then returns, because that can mean either a real readmission or a missing row. A person can confirm it as real in
+the app (see [Make corrections](#6-make-corrections)).
+
+### Coverage
+
+- `coverage_reverted`: coverage A → B on one day and back to A on the next day. The row is held.
+- `scd_demo.py` builds SCD2 history (`data/gold/scd2_coverage_history.csv`): a new version starts on the day
+  coverage changes. A patient whose coverage changed **more than once** is quarantined
+  (`coverage_changed_multiple_times`) and has no SCD history.
+- `admission_coverage.py` adds coverage at admit / discharge, `changed_during_stay`, current coverage and full
+  history to each admission (`data/gold/admission_coverage.csv`). Patients without SCD history show `MISSING`.
+- `coverage_summary.py` writes patients per current coverage type and who changed (`outputs/coverage_summary.json`).
+  The Summary page's Coverage card uses its `patients_who_changed_coverage` value.
+
+---
+
+## What the dates mean
+
+| Date | Meaning |
+|---|---|
+| `extract_date` (data / snapshot date) | The day the row **describes**: the patient was in hospital on that day. The day's **batch date** is the most common valid `extract_date` in the file. |
+| `run_date` (entry date) | When the row was **entered**. Set automatically on save: a row already in that day (same `patient_id` and `extract_date`) keeps its `run_date`; a new row gets today's date (or its `extract_date` if that is later than today). Imported or restored days without `run_date` use the `extract_date`. Not used by the pipeline. |
+| `admit_date` | First day of a stay. |
+| `discharge_date` | **Last day in hospital** (not the first day absent). |
+| `ingested_at` | When a day was saved in DuckDB (in `day_files`). |
+| Run `started_at` / `finished_at` | When an app pipeline run started / finished (`pipeline_runs`). |
+
+### Late entries
+
+A **late entry** is a row whose `run_date` is after its `extract_date`, for example a row for 2026-10-24 typed in on
+2026-10-25 (synthetic example). It is always shown on its own `extract_date`. When you select the date it was
+entered, *What changed* shows a note: *"Entered on 2026-10-25 for earlier dates (late entries, shown on their own
+date): …"*. The `run_date` is also shown in the Days table and the day's data table.
+
+### The selected date in the sidebar
+
+- One **Date** picker controls Summary, Daily patients → Days and Results & review → What changed.
+- The range is the first to the last stored day.
+- Until you pick a date, it follows the **latest stored day**, so a newly added day shows up automatically.
+  After you pick a date, it stays there; **Go to the latest day** returns to following the latest day.
+- Everything is shown "as of" that date: only days up to it are used, and on Summary a stay counts as discharged
+  only if its `discharge_date` is **before** the selected date.
+- The release status is always the latest run's status, whatever date is selected.
+
+---
+
+## Review and audit features
+
+What exists today:
+
+- **Rows to review**: one card per patient issue, with explanation, correction steps and an inline editor.
+- **Readmission confirmation** for `re-added` flags (stored in `confirmed_readmissions`).
+- **Version history** of every day (`day_file_versions`, shown under Admin → Day history).
+- **Archive / restore** of days (nothing is deleted).
+- **Ingest log** of every data change and release.
+- **Run history** with each run's full record, step logs and file-level changes.
+- **Medallion and SCD audit trails**, shown on Results & review → Audit trail.
+- **Flag tracking**: when each issue was flagged, how long it has been open, and how and when it was resolved (below).
+
+### Flag tracking
+
+Every patient issue a pipeline run raises is saved in DuckDB (`flags`, `flag_events`, `flag_syncs`). These are the
+same issues shown as cards on **Rows to review**. Flags survive app restarts and pipeline reruns. Code:
+`app/flags.py`, called at the end of every app pipeline run.
+
+**What is tracked**
+
+| Check | Issues | Data date of the flag |
+|---|---|---|
+| Intake (`incremental_load.py`) | Every held row and human-review flag (see the [rules](#5-review-held-rows)) | The row's `extract_date` |
+| Coverage history (`scd_demo.py`) | `coverage_changed_multiple_times`: a patient's coverage changed more than once across the days | `all days` |
+
+Intake only catches a coverage flip that is reversed the next day (`coverage_reverted`). A patient whose coverage
+changes more than once over a longer span, e.g. Medicare → Medicaid on 10-19 and → Commercial on 10-21, is caught
+only by `scd_demo.py`. It keeps all of that patient's rows out of the coverage history (their admission coverage
+shows `MISSING`). Before this version, that issue appeared only in the raw *SCD quarantine* table, with no card and
+no flag. It now has its own card (*⛔ Kept out of coverage history*) and is tracked like any other flag. The other
+SCD quarantine reasons are the same per-day checks intake runs, so they are already tracked through intake.
+
+**One flag per issue.** A flag is identified by **patient + data date + rule**, for example
+`P1 | 2026-10-19 | sex_changed`. When a later run detects the same issue again, the existing flag's *last seen*
+time is updated. No second flag is created, and *first flagged* is not reset. A sex value that stays wrong on
+several days raises one flag per day, because each day's row is held separately.
+
+**States**
+
+| State | Meaning |
+|---|---|
+| Open | Still raised by the latest run that re-checked it |
+| Needs review | No longer raised, but nothing shows it was fixed. Still unresolved: it stays visible and keeps counting *open for* until a person resolves it |
+| Resolved | Fixed with evidence (verified by a run), or resolved by a person after review |
+
+**When a flag is checked.** A run can only change a flag's state if it re-ran that flag's check over every stored
+day:
+
+- **Intake** flags need **Build bronze** to succeed.
+- **Coverage-history** flags need **SCD1 / SCD2** to succeed.
+
+A failed or incomplete run can add new flags or refresh *last seen*, but never resolves a flag or moves it to
+*needs review*. Its empty review lists are not taken as "fixed". Results & review then lists those flags under
+*"open flag(s) from earlier runs were not re-checked by this run"*, and `flag_syncs.checked` records which checks
+the run re-ran.
+
+**When an issue is resolved automatically.** A run that re-checked the flag no longer raises it, **and** there is
+evidence of a human action:
+
+| Evidence | Resolution |
+|---|---|
+| The `re-added` patient/date was confirmed as a real readmission on its card | Readmission confirmed |
+| This patient's rows changed in a saved version of the flagged day, or of an earlier day it is compared with (any day for a coverage-history flag). Adding a missing earlier day that contains the patient counts too. For a whole-day issue (`batch_rejected`), the day's content changed | Correction verified, listing each changed day and when it was saved |
+
+Edits to other patients' rows, and days added after the flagged date, are **not** evidence.
+
+**When it needs review instead.** Without that evidence the flag is **not** resolved. It moves to *needs review*,
+with a note explaining why:
+
+- The flagged day was archived or re-dated, so the issue could not be re-checked.
+- The issue simply stopped being raised, with no saved change to that patient's rows and no confirmation.
+
+A later edit does not auto-resolve a *needs review* flag, because the issue had already gone before it. If the
+issue is raised again, the flag goes back to *open*.
+
+**Resolving by review.** On **Admin → Flags → Needs review**, pick the flag, write what you checked (required), and
+click **Mark resolved**. The flag becomes *Resolved by review* with the time you resolved it, an event in
+`flag_events` and an entry in the ingest log. Only *needs review* flags can be resolved by hand; an open flag is
+still raised by the data, so it has to be corrected (or, for `re-added`, confirmed).
+
+**Timestamps.** All come from the database. None are typed in or estimated:
+
+| Field | Value |
+|---|---|
+| First flagged | Start time of the first run that raised the issue |
+| Last seen | Start time of the latest run that raised it |
+| Correction saved at | When the saved version holding the correction was saved: for each changed day, the **first** save after the flag was last seen in which this patient's rows already had their corrected values; the latest of those if several days changed. For a confirmed readmission, the confirmation time. Later saves that didn't touch the patient don't move it. This is when the correction was saved, not necessarily when someone started working on it |
+| Resolution verified at | Start time of the run that re-checked every day and found the issue gone. Blank for a flag resolved by review |
+| Resolved at | The verifying run, or the time a person marked the flag resolved |
+
+**Open for X days** counts calendar days from when the flag was opened to today, or to *resolved at* once it is
+resolved. Example: flagged 2026-10-19, verified gone 2026-10-25 → *was open for 6 days*. No deadline or "overdue"
+state is defined.
+
+**Reopened flags.** If a resolved issue is raised again, the same flag is reopened. *First flagged* stays as it
+was, *open for* restarts from the reopening, and the earlier resolution is kept in `flag_events`.
+
+**Where to see it:**
+
+- **Results & review → Rows to review**: each card shows *🕒 First flagged … · Open for X days*. Flags waiting for
+  review, and flags a failed run didn't re-check, are listed below the cards.
+- **Admin → Flags**:
+  - counts for open, needs review and resolved, with a patient filter;
+  - **Open issues** (patient, data date, issue, what it means, row held, first flagged, open for, last seen);
+  - **Needs review** (… open for, why), with the *Mark resolved* form;
+  - **Resolved issues** (… how, correction saved at, resolution verified at, resolved at, open for, details);
+  - the full flag history.
+
+**Starting point and earlier flags.** Tracking starts with the first pipeline run after flag tracking was added.
+Flags are **not** rebuilt from earlier runs in `pipeline_runs`. Those runs include data from before the dates were
+moved and can't reliably say why an issue went away; they are left unchanged. A database with flags from the first
+version of this feature is upgraded once when the app opens it, and no rows or events are deleted:
+
+- `fixed_at` becomes *correction saved at*;
+- flags that version resolved from a correction or a confirmation keep their resolution, with *verified at* set to
+  their resolve time;
+- flags it resolved without evidence (day archived or re-dated, "other days changed", or no change found) go back to
+  *needs review*, with an event saying why.
+
+The database in this repository had no flags yet when this was added.
+
+### Limitations
+
+- **No sign-in or user identity.** Logs, versions and flags record what changed and when, not who changed it.
+- **No approve / dismiss for open flags.** An issue the data still raises can only be resolved by correcting the
+  data or, for `re-added`, confirming the readmission. A person can mark a flag resolved only once it is in *needs
+  review*. In particular, a patient whose coverage really did change more than once stays flagged
+  (`coverage_changed_multiple_times`): there is no way to accept it as correct. The medallion review queue's
+  `human_decision` column is always `PENDING`; nothing in the app sets it.
+- **Not tracked as flags:** batch-level medallion issues (review queue, e.g. `MISSINGNESS_DRIFT`), and the SCD
+  `patient_not_in_every_day` note (normal between stays).
+- **Flags only change when the app runs the pipeline.** Running scripts from the command line doesn't update them. A
+  correction shows as resolved only after the next run that re-checks every day.
+- **"Correction saved at" is the save of the corrected values, not the moment of fixing.** If the patient's rows
+  were edited several times, it is the first save that already had the final values. A correction made by
+  deleting the patient's rows from an earlier day is not counted as evidence, so that flag goes to *needs review*.
+- **Evidence shows the patient's data changed, not that the change was right.** A run then verifies the issue is gone.
+- **A wrong or duplicate day must be fixed before a flag can be re-checked.** While the date gate fails, Build bronze
+  fails and intake flags stay as they are.
+- **A readmission confirmation cannot be undone in the app.** `daily_inputs.confirm_readmission(..., confirmed=False)`
+  exists in code but no page calls it.
+- **Day history shows metadata only** (file, date, hash, source, times). The earlier text is stored in
+  `day_file_versions.raw_csv` and can be read through Admin → Query DuckDB.
+- **Query DuckDB** runs your SQL inside a transaction that is always rolled back, so changes are not kept. It is
+  intended for `SELECT` queries.
+- **Results & review reflects the latest app run only.** Running scripts from the command line updates the files on
+  disk, but does not add a row to `pipeline_runs`.
+- Held rows and review flags come from the **latest** run. Days added or edited afterwards show as ⏳ Not checked yet
+  until you run the pipeline again.
+
+---
+
+## Checks and tests
+
+**Pytest**: 13 tests for flag tracking, run against a temporary DuckDB; they never open `data/warehouse.duckdb`. From the repo root:
+
+```bash
+uv run pytest 2_PROJECT/tests/test_flags.py
+```
+
+The checks below are plain scripts that exit with status `1` on failure. Run them from `2_PROJECT/`:
+
+```bash
+cd 2_PROJECT
+uv run python tests/check_date.py      # every calendar day has exactly one day of data
+uv run python tests/check_columns.py   # data/bronze/patients.csv has the contract's required columns
+```
+
+`run_patient_tracking.py` also checks its own output after every build and prints `CHECK FAILED: …` for any failure
+(then exits with 1):
+
+- day files are in date order;
+- bronze patients meets the data contract;
+- one bronze patient row per patient with a released row, using their latest released values (no held row used);
+- every released day belongs to exactly one admission, and admissions cover no absent days;
+- only patients in the latest day have no `discharge_date`;
+- `length_of_stay = discharge_date − admit_date`;
+- `admission_id` is unique and follows admit order;
+- rebuilding from only the first 2 / 14 / N−1 days gives the same finished admissions.
+
+The app's **Gates & run** page runs `check_date.py` and `check_columns.py` for you.
+
+---
+
+## Running the pipeline from the command line
+
+Every script finds its files from its own location. The documented convention is to run them from `2_PROJECT/`:
+
+```bash
+cd 2_PROJECT
+uv run python run_patient_tracking.py                       # step 1: build bronze
+uv run python tests/check_columns.py                        # step 2
+uv run python engineering/scd/scd_demo.py                   # step 3
+uv run python engineering/scd/admission_coverage.py         # step 4
+uv run python engineering/scd/coverage_summary.py           # step 5
+uv run python engineering/python/medallion_pipeline.py      # step 6
+uv run python engineering/python/leakage_safe_features.py   # step 7
+uv run python engineering/join/relational_engineering.py    # step 8
+uv run python engineering/cdc/cdc_pipeline.py               # step 9 (needs day1 and day2)
+```
+
+Run them in this order; later steps read earlier steps' files. Command-line runs do **not** record a pipeline run
+or release gold to DuckDB; only the app's **Run full pipeline** does that.
+
+`run_patient_tracking.py` refuses to build if `tests/check_date.py` fails. It runs `incremental_load.py` first, writes
+`data/bronze/patients.csv`, `data/bronze/admissions.csv` and `outputs/patient_tracking_summary.json`, and prints the
+days that were not GREEN plus a summary (held rows, held stays, human review items, bronze counts).
+
+### Optional scripts and older demos
+
+These are not part of the app workflow.
+
+| Command (from `2_PROJECT/`) | What it does |
+|---|---|
+| `uv run python run_business_de_demo.py` | Runs `medallion_pipeline.run()` only (slice 1 entry point) |
+| `uv run python engineering/incremental/incremental_load.py --folder test_files/slice3/january_daily_files` | Incremental load over a folder of `dayN_patients.csv` files instead of DuckDB |
+| `uv run python engineering/incremental/incremental_load.py --previous <file> --incoming <file>` | Compare one pair of days |
+| `uv run python engineering/sql/sql.py [file.sql]` | Runs a `.sql` file against `data/bronze/*.csv` in an in-memory DuckDB (default: `engineering/sql/temporal_labels.sql`) |
+| `python load_csv_to_mysql.py` | Loads `data/bronze/*.csv` into a local MySQL `de_practice` database (needs `mysql-connector-python` and MySQL; prompts for the password) |
+
+> `incremental_load.py --folder` rewrites `outputs/quarantine.csv`, `outputs/human_review.csv`,
+> `outputs/patient_change_history.csv` and the other intake outputs. Run the full pipeline again afterwards to
+> restore them from the database.
+
+`test_files/slice1`, `slice2` and `slice3` keep each slice's test inputs under their original names (for example
+`slice2/day2_DUPLICATE_P002.csv`, `slice3/day15_patients_WRONG_DATE.csv`, `slice3/admissions_READMIT.csv`). To try
+a day file in the app, upload it on **Daily patients → Add a day**. The January files are dated 2026-01; if the
+database already starts later, the app will offer to renumber the days.
+
+---
+
+## Troubleshooting
+
+**"Run full pipeline" is disabled.**
+A blocking gate failed. Open the failed gate on **Gates & run**; it explains why and has a fix form (enter the
+missing day, keep one of two duplicates, set `extract_date`, add missing columns).
+
+**An upload says "No valid extract_date in this file".**
+The file has no `extract_date` column or no `YYYY-MM-DD` value in it. Add the column and upload again.
+
+**Saving says "the rows are dated X, not Y; nothing was saved".**
+The rows' most common `extract_date` differs from the date being saved. Fix the dates in the file.
+
+**Saving says "dayN_patients.csv already exists but does not hold DATE".**
+A stored day has the wrong `extract_date`, so its name and date no longer match. Fix that day's `extract_date`
+(Gates & run → dates gate, or View / edit a day).
+
+**A day is completely missing from bronze, or every row of it is held.**
+It is missing a required column, or no row has the same number of fields as the header (`batch_rejected`). Check
+*Rows to review* and the *Every day has the required columns* gate.
+
+**The status is RED.**
+Medallion found a HIGH issue (see the review queue and Audit trail). No gold rows were written; the Summary shows
+the last GREEN/YELLOW release. Fix the source day and run again.
+
+**The status is FAILED.**
+A gold-building step failed. See **Admin → Pipeline steps → Detailed logs**; lines containing `CHECK FAILED` or
+`MISSING` are highlighted.
+
+**`migrate_daily_inputs.py` reports `conflict`.**
+The CSV in `data/fixtures/` differs from the day already in the database. For example, a day saved through the app
+gains a `run_date` column, so the original CSV no longer matches it byte for byte. Nothing is chosen for you:
+pass `--keep NAME=database` or `--keep NAME=file`. You can also leave the CSV where it is: CSVs in
+`data/fixtures/` never block the gates or the pipeline.
+
+**The page shows old data or misses a new day.**
+Check the **Date** in the sidebar. If you picked a date earlier, it stays fixed; click **Go to the latest day**.
+On Summary, check whether **Latest pipeline run** or **Last released gold (DuckDB)** is selected.
+
+**Rows show "⏳ Not checked yet".**
+The day was added or edited after the latest run. Run the pipeline again.
+
+**A script says `data/warehouse.duckdb not found: no daily inputs yet`.**
+There is no database yet (for example, a fresh clone). Add days in the app, or import CSVs with
+`engineering/migrate_daily_inputs.py`.
+
+**A command-line script fails with a DuckDB lock error while the app is open.**
+Scripts open the database read-only and retry for about five seconds while another process writes. If it still
+fails, wait for the app to finish saving or running, then try again. (Whether this happens in practice depends on
+timing; it was not reproduced while writing this guide.)

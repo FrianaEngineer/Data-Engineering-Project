@@ -8,6 +8,7 @@ import pandas as pd
 from store import ROOT, publish, save_run
 import store
 import events
+import flags
 
 # name, script, what it does, steps it needs, core. A step whose needed step failed or was skipped
 # is skipped; every other step still runs, so a failure shows as much output as possible.
@@ -203,6 +204,8 @@ def run(on_step=None):
             ('scd2_coverage_history', 'data/gold/scd2_coverage_history.csv'),
         ] if fresh(rel)})
     save_run(record)
+    # Keep every issue this run raised in the persistent flags (a failed or incomplete run never resolves one).
+    flags.sync(record)
     return record
 
 

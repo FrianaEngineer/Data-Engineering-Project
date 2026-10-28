@@ -3,6 +3,7 @@
 # them (the pipeline scripts use the same module). This file adds the app's own tables:
 #   pipeline_runs   one row per full pipeline run, with the run record (steps, status, rows to review, changes)
 #   gold_*          the last released gold tables (written only when a run is not RED)
+#   flags, flag_events, flag_syncs   persistent flag tracking (see flags.py)
 from pathlib import Path
 from datetime import datetime
 import importlib, json, sys
@@ -25,13 +26,55 @@ daily_inputs.READ_ONLY = False
 APP_SCHEMA = """
 CREATE TABLE IF NOT EXISTS pipeline_runs(
     run_id VARCHAR PRIMARY KEY, started_at TIMESTAMP, status VARCHAR, released BOOLEAN, record VARCHAR);
+CREATE TABLE IF NOT EXISTS flags(
+    flag_id VARCHAR PRIMARY KEY, patient_id VARCHAR, batch_date VARCHAR, rule VARCHAR, file_name VARCHAR,
+    held BOOLEAN, detail VARCHAR, status VARCHAR,
+    first_flagged_at TIMESTAMP, first_flagged_run VARCHAR, opened_at TIMESTAMP,
+    last_seen_at TIMESTAMP, last_seen_run VARCHAR,
+    correction_saved_at TIMESTAMP, resolved_at TIMESTAMP, resolved_run VARCHAR, resolution VARCHAR,
+    source VARCHAR, verified_at TIMESTAMP, resolution_method VARCHAR, review_note VARCHAR);
+CREATE TABLE IF NOT EXISTS flag_events(
+    flag_id VARCHAR, event_at TIMESTAMP, run_id VARCHAR, event VARCHAR, detail VARCHAR);
+CREATE TABLE IF NOT EXISTS flag_syncs(
+    run_id VARCHAR PRIMARY KEY, synced_at TIMESTAMP, complete BOOLEAN, detected INTEGER, opened INTEGER,
+    resolved INTEGER, checked VARCHAR, needs_review INTEGER);
 """
 
 
 def connect():
     con = daily_inputs.connect()
     con.execute(APP_SCHEMA)
+    _upgrade_flags(con)
     return con
+
+
+# Flags saved by the first version of flag tracking (fixed_at, no source / verified_at / review state). Done
+# once, when fixed_at is still there. Every row and event is kept: fixed_at becomes correction_saved_at, and a
+# flag that version resolved without evidence of a fix (its day archived or re-dated, other days changed, or
+# no change found) is unresolved again as needs_review, with an event saying why.
+def _upgrade_flags(con):
+    if not con.execute("SELECT count(*) FROM information_schema.columns WHERE table_name = 'flags' "
+                       "AND column_name = 'fixed_at'").fetchone()[0]:
+        return
+    con.execute('ALTER TABLE flags RENAME COLUMN fixed_at TO correction_saved_at')
+    for col, kind in [('source', 'VARCHAR'), ('verified_at', 'TIMESTAMP'), ('resolution_method', 'VARCHAR'),
+                      ('review_note', 'VARCHAR')]:
+        con.execute(f'ALTER TABLE flags ADD COLUMN IF NOT EXISTS {col} {kind}')
+    for col, kind in [('checked', 'VARCHAR'), ('needs_review', 'INTEGER')]:
+        con.execute(f'ALTER TABLE flag_syncs ADD COLUMN IF NOT EXISTS {col} {kind}')
+    con.execute("UPDATE flags SET source = 'intake' WHERE source IS NULL")
+    con.execute("UPDATE flag_syncs SET checked = CASE WHEN complete THEN 'intake' ELSE '' END WHERE checked IS NULL")
+    con.execute("""UPDATE flags SET verified_at = resolved_at, resolution_method = CASE WHEN resolution LIKE 'Confirmed%'
+                   THEN 'readmission_confirmed' ELSE 'correction' END
+                   WHERE status = 'resolved' AND (resolution LIKE 'Corrected:%' OR resolution LIKE 'Confirmed%')""")
+    unproven = con.execute("""SELECT flag_id, resolution FROM flags WHERE status = 'resolved' AND resolution_method IS NULL""").fetchall()
+    for fid, text in unproven:
+        note = (f'Earlier marked resolved automatically ({text}), but nothing shows it was corrected. Review it and '
+                'resolve it here if nothing more is needed.')
+        con.execute("""UPDATE flags SET status = 'needs_review', review_note = ?, correction_saved_at = NULL,
+                       resolved_at = NULL, resolved_run = NULL, resolution = NULL WHERE flag_id = ?""", [note, fid])
+        con.execute('INSERT INTO flag_events (flag_id, event_at, run_id, event, detail) VALUES (?, ?, NULL, ?, ?)',
+                    [fid, datetime.now(), 'needs_review', note])
 
 
 def _log(con, action, name, detail=''):
