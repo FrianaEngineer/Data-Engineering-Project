@@ -14,7 +14,7 @@
 # 3. Prints what was held, what needs human review and what was released (also saved to
 #    outputs/patient_tracking_summary.json), then checks the bronze
 #    files against the daily files. A check prints only if it fails, and then the script exits with 1.
-# 0. Gate: tests/check_date.py must find no extract_date missing or duplicated in the daily inputs, otherwise nothing is built.
+# 0. Gate: tests/check_date.py must find no extract_date missing or duplicated, and no row dated another day, in the daily inputs, otherwise nothing is built.
 #    A missing day hides patients admitted and discharged inside it and shifts admit dates, so the
 #    missing file has to be added first.
 # Usage:  python run_patient_tracking.py   (from inside 2_PROJECT)

@@ -108,6 +108,10 @@ def save_day(text, date, source, replace=False, renumber=False):
     return daily_inputs.save_day(text, date, source, replace=replace, renumber=renumber)
 
 
+def next_patient_id():
+    return daily_inputs.next_patient_id()
+
+
 # Overwrite an existing day in place (fixing a row, adding a column); the old version goes to history.
 def write_day(name, df, source):
     daily_inputs.write_day(name, df.to_csv(index=False), source)

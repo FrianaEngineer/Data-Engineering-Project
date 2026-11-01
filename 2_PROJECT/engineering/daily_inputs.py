@@ -63,7 +63,8 @@ READ_ONLY = True
 
 
 # Read-write for the app (creates the tables); read-only for the pipeline scripts. Another process
-# writing at the same moment holds the file briefly, so a read-only open retries for a few seconds.
+# writing at the same moment holds the file briefly, so an open retries for a few seconds (read-only for 5,
+# read-write for 10, since the app waits on a pipeline script or a second app process reading the file).
 def connect(read_only=False):
     if read_only and not READ_ONLY:
         read_only = False
@@ -79,7 +80,14 @@ def connect(read_only=False):
                     raise
                 time.sleep(0.25)
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    con = duckdb.connect(str(DB_PATH))
+    for attempt in range(40):
+        try:
+            con = duckdb.connect(str(DB_PATH))
+            break
+        except duckdb.IOException:
+            if attempt == 39:
+                raise
+            time.sleep(0.25)
     con.execute(SCHEMA)
     # Databases from before run_date: rows already stored count as entered on their own date.
     if not con.execute("SELECT count(*) FROM information_schema.columns WHERE table_name = 'daily_patients' "
@@ -149,6 +157,21 @@ def read_source(source):
     path = Path(source) if Path(source).is_absolute() else ROOT / source
     with open(path, newline='') as f:
         return parse_text(f.read())
+
+
+# The next unused patient ID (P and a number, at least 3 digits), past every ID in any current, earlier or
+# archived version of a day, so a new ID never collides with a patient seen before.
+def next_patient_id(con=None):
+    own = con is None
+    con = con or connect(read_only=True)
+    try:
+        texts = [r[0] for t in ('day_files', 'day_file_versions', 'archived_days') if _has_table(con, t)
+                 for r in con.execute(f'SELECT raw_csv FROM {t}').fetchall()]
+    finally:
+        if own:
+            con.close()
+    used = [int(m) for t in texts for m in re.findall(r'(?m)^\s*P(\d+)\s*,', t or '')]
+    return f'P{max(used, default=0) + 1:03d}'
 
 
 def has_day(name):

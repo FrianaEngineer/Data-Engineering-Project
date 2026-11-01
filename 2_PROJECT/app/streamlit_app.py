@@ -14,7 +14,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import store, gates, pipeline, issues, events, snapshot, flags
+import store, gates, pipeline, issues, events, snapshot, flags, changes
 from store import ROOT, DAY_COLUMNS, MISSING, as_text
 
 st.set_page_config(page_title='Patient Pipeline', page_icon='🏥', layout='wide')
@@ -34,6 +34,21 @@ STATUS_ICON = {'GREEN': '✅', 'YELLOW': '⚠️', 'RED': '⛔', 'FAILED': '⛔'
 
 def flash(msg, kind='success'):
     st.session_state.setdefault('flash', []).append((kind, msg))
+
+
+# Every change to the daily inputs (a day added, edited, archived or restored, a duplicate fixed) runs the
+# full pipeline straight after: the change is flashed, the page reloads, and auto_run() runs the pipeline
+# before the page is drawn, so results, issues and flags always describe the days as saved.
+def changed(msg, kind='success', run=True):
+    flash(msg, kind)
+    if run:
+        st.session_state['auto_run'] = msg
+    st.rerun()
+
+
+def auto_run():
+    if st.session_state.pop('auto_run', None) is not None:
+        rerun_checks('The daily inputs changed')
 
 
 def show_flash():
@@ -86,8 +101,62 @@ def day_editor(name, key, add_columns=(), mark=None, source='edited in app'):
     edited = st.data_editor(df, key=key, num_rows='dynamic', width='stretch', hide_index=True, column_config=cfg)
     if st.button(f'Save {name}', key=f'{key}_save', type='primary'):
         store.write_day(name, clean(edited, [flag]), source)
-        flash(f'Saved {name}. The previous version is kept in its history.')
-        st.rerun()
+        changed(f'Saved {name}. The previous version is kept in its history.')
+
+
+# A patient_id that appears more than once in a day: tick copies, then merge, delete or re-ID them. What fits
+# depends on how the copies differ (run_date, when a row was entered, isn't compared): identical copies are
+# merged into one; copies that differ in one column hold a mistyped value, so the wrong copy is deleted;
+# copies that share only the ID are different people, so one gets a new patient ID. Anything in between
+# offers both. At least one copy always stays. Saving replaces the day; the old version goes to its history.
+def duplicate_fixer(name, pid, key):
+    df, malformed = store.read_day(name)
+    rows = df[df['patient_id'].fillna('').str.strip() == pid]
+    if len(rows) < 2:
+        return
+    cols = [c for c in df.columns if c not in ('patient_id', 'run_date')]
+    differ = [c for c in cols if rows[c].fillna('').str.strip().nunique() > 1]
+    if not differ:
+        actions, how = ['merge'], 'The copies are identical. Tick them and merge to keep one.'
+    elif len(differ) == 1:
+        actions, how = ['delete'], f'The copies differ only in **{differ[0]}**. Tick the wrong copy and delete it.'
+    elif set(cols) - {'extract_date'} <= set(differ):
+        actions, how = ['new_id'], ('Only the patient ID is the same, so these look like two different people. '
+                                    'Tick the copy that is someone else and give it a new patient ID.')
+    else:
+        actions, how = ['delete', 'new_id'], (f'The copies differ in {", ".join(differ)}. Delete the wrong copy, or if '
+                                              'it is a different person, give it a new patient ID.')
+    st.markdown(f'**Resolve duplicate** · {how}')
+    if malformed:
+        st.warning(f'{len(malformed)} malformed row(s) in {name} will be dropped on save: '
+                   + ' | '.join(','.join(f) for f in malformed))
+    picked = st.data_editor(rows.assign(select=False)[['select'] + list(df.columns)], key=f'{key}_pick',
+                            hide_index=True, width='stretch', disabled=list(df.columns),
+                            column_config={'select': st.column_config.CheckboxColumn('select', default=False)})
+    chosen = list(picked.index[picked['select']])
+    keeps_one = 0 < len(chosen) < len(rows)
+
+    def save(out, what):
+        store.write_day(name, clean(out), f'duplicate {pid} fixed in app ({what})')
+        changed(f'Saved {name}: {what}.')
+
+    c = st.columns(len(actions))
+    for col, action in zip(c, actions):
+        if action == 'merge' and col.button(f'Merge selected (keep one)', key=f'{key}_merge',
+                                            disabled=len(chosen) < 2, type='primary'):
+            save(df.drop(index=chosen[1:]), f'merged {len(chosen)} identical copies of {pid} into one')
+        if action == 'delete' and col.button(f'Delete selected', key=f'{key}_delete', disabled=not keeps_one,
+                                             type='primary'):
+            save(df.drop(index=chosen), f'deleted {len(chosen)} cop{"y" if len(chosen) == 1 else "ies"} of {pid}')
+        if action == 'new_id' and col.button(f'Give selected a new patient ID', key=f'{key}_newid',
+                                             disabled=not keeps_one, type='primary'):
+            out, new = df.copy(), []
+            for i in chosen:
+                new.append(store.next_patient_id() if not new else f'P{int(new[-1][1:]) + 1:03d}')
+                out.loc[i, 'patient_id'] = new[-1]
+            save(out, f'{len(new)} cop{"y" if len(new) == 1 else "ies"} of {pid} now {", ".join(new)}')
+    if chosen and not keeps_one and actions != ['merge']:
+        st.caption('Leave at least one copy unticked: it stays as the row for ' + pid + '.')
 
 
 def plan_note(plan, key):
@@ -108,8 +177,7 @@ def plan_note(plan, key):
 def save_text(text, date, source, opts):
     try:
         name = store.save_day(text, date, source, **opts)
-        flash(f'Saved {date} as {name}.')
-        st.rerun()
+        changed(f'Saved {date} as {name}.')
     except ValueError as e:
         st.error(str(e))
 
@@ -157,9 +225,8 @@ def save_days(texts, source, opts):
             done.append(f'{date} as {store.save_day(text, date, source[date], **opts[date])}')
         except ValueError as e:
             skipped.append(f'{date}: {e}')
-    flash(f'Saved {len(done)} day(s): ' + ', '.join(done) + '.' + (f' Not saved: ' + '; '.join(skipped) if skipped else ''),
-          'success' if not skipped else 'warning')
-    st.rerun()
+    changed(f'Saved {len(done)} day(s): ' + ', '.join(done) + '.' + (f' Not saved: ' + '; '.join(skipped) if skipped else ''),
+            'success' if not skipped else 'warning', run=bool(done))
 
 
 MAX_DAYS = 7
@@ -475,8 +542,7 @@ def page_daily():
                          'nothing is deleted.')
                 if st.button('Archive', key=f'arch_{name}'):
                     store.archive_day(name, 'archived from Daily patients')
-                    flash(f'Archived {name}. Restore it below under Archived days.')
-                    st.rerun()
+                    changed(f'Archived {name}. Restore it below under Archived days.')
         archived_days()
 
 
@@ -533,9 +599,8 @@ def page_historical():
                 done.append(store.save_day(text, date, f'historical upload {name}', replace=replace, renumber=renumber))
             except ValueError as e:
                 skipped.append(f'{date}: {e}')
-        flash(f'Ingested {len(done)} day(s).' + (f' Skipped {len(skipped)}: ' + '; '.join(skipped) if skipped else ''),
-              'success' if not skipped else 'warning')
-        st.rerun()
+        changed(f'Ingested {len(done)} day(s).' + (f' Skipped {len(skipped)}: ' + '; '.join(skipped) if skipped else ''),
+                'success' if not skipped else 'warning', run=bool(done))
 
 
 def fix_dates(g):
@@ -553,8 +618,7 @@ def fix_dates(g):
             for n in names:
                 if n != keep:
                     store.archive_day(n, f'duplicate of {keep} for {date}')
-            flash(f'Kept {keep}; archived the rest.')
-            st.rerun()
+            changed(f'Kept {keep}; archived the rest.')
     for n in g.data['no_date']:
         st.markdown(f'**{n} has no valid extract_date.** Set it for every row, or edit the cells below.')
         c1, c2 = st.columns([2, 1])
@@ -563,9 +627,19 @@ def fix_dates(g):
             df = store.read_day(n)[0]
             df['extract_date'] = date.isoformat()
             store.write_day(n, df, 'extract_date set in app')
-            flash(f'Set extract_date of {n} to {date}.')
-            st.rerun()
+            changed(f'Set extract_date of {n} to {date}.')
         day_editor(n, f'nodate_ed_{n}', add_columns=['extract_date'])
+    for n, (date, rows) in g.data.get('wrong_day', {}).items():
+        st.markdown(f'**{n} is {date}, but {len(rows)} row(s) are dated another day:** '
+                    + ', '.join(f'row {r} {pid} ({d})' for r, pid, d in rows)
+                    + '. If the row belongs to this day, set its date; if not, delete it in the table and add it to its own day.')
+        if st.button(f'Set these rows to {date}', key=f'wrongday_go_{n}'):
+            df = store.read_day(n)[0]
+            df.loc[df['extract_date'].str.strip().isin({d.isoformat() for _, _, d in rows}), 'extract_date'] = date
+            store.write_day(n, df, 'row dates set to the day in app')
+            changed(f'Set {len(rows)} row(s) in {n} to {date}.')
+        other = {d.isoformat() for _, _, d in rows}
+        day_editor(n, f'wrongday_ed_{n}', mark=lambda row: 'dated another day' if str(row.get('extract_date', '')).strip() in other else '')
 
 
 # Days taken out of the pipeline, with a restore button.
@@ -585,8 +659,7 @@ def archived_days():
         if st.button('Restore this day', key='restore_go', disabled=opts is None):
             try:
                 name = store.restore_day(pick, **opts)
-                flash(f'Restored {row["batch_date"]} as {name}.')
-                st.rerun()
+                changed(f'Restored {row["batch_date"]} as {name}.')
             except ValueError as e:
                 st.error(str(e))
 
@@ -669,6 +742,20 @@ def run_confirmed_readmission():
     st.rerun()
 
 
+# Run the full pipeline after a change (automatically, or from an issue card's button), so issues are
+# re-checked and flags resolved without going to Gates & run. Blocked like the Gates & run button.
+def rerun_checks(why):
+    blocking = [g.title for g in gates.run_gates() if g.blocking and not g.passed]
+    if blocking:
+        st.warning(f'{why}, but the pipeline can\'t run yet. Blocked by: ' + '; '.join(blocking)
+                   + '. Fix them on **Gates & run**; the pipeline runs again after the next change.')
+        return
+    record = run_pipeline(f'{why}. Running the full pipeline…')
+    flash(f'Pipeline ran after the change: {STATUS_ICON.get(record["status"], "")} {record["status"]}. '
+          'Issues that are gone are no longer listed.', 'success' if record['status'] != 'FAILED' else 'error')
+    st.rerun()
+
+
 def table(rows, note=None):
     df = pd.DataFrame(rows)
     if df.empty:
@@ -690,6 +777,10 @@ def rows_to_review(run):
     rv = run['review']
     found = issues.build(rv, store.files_by_date(), run.get('audit', {}).get('scd', []))
     tracked = flags.by_key()
+    # Days saved since this run (sha differs from the one the run checked): their issues may already be fixed.
+    ran = run.get('day_files') or {}
+    now = {d: (sha, at) for d, sha, at in store.query('SELECT batch_date, sha256, ingested_at FROM day_files').values.tolist()}
+    edited = {d: at for d, (sha, at) in now.items() if d in ran and ran[d] != sha}
     held_n = sum(i['held'] for i in found)
     st.markdown(
         'Each issue below is **one daily row** for one patient. A held row is kept out of bronze and gold, '
@@ -719,6 +810,12 @@ def rows_to_review(run):
                     st.caption(f'🕒 First flagged {str(f["first_flagged_at"])[:16]} · '
                                + (f'reopened {str(f["opened_at"])[:16]} · ' if f['opened_at'] != f['first_flagged_at'] else '')
                                + flags.open_for_text(f['opened_at']))
+                saved = edited.get(i['date'])
+                if saved is not None:
+                    st.info(f'✏️ {i["file"] or "This day"} was changed at {str(saved)[:16]}, after this run. The issue stays '
+                            'listed until the pipeline checks the day again; if the change fixed it, the flag is then resolved.')
+                    if st.button('Run the pipeline now to re-check', key=f'recheck_{n}', type='primary'):
+                        rerun_checks(f'{i["file"]} was corrected')
                 st.markdown(i['explanation'])
                 st.markdown(f'**To correct:** {i["correction"]}')
                 if i['values']:
@@ -726,11 +823,14 @@ def rows_to_review(run):
                         f'{k} {v or "(blank)"}' for k, v in i['values'][0].items()))
                 if i['rule'] == 're-added' and i['patient_id'] != 'whole day':
                     readmission_check(i, n)
+                if i['rule'] == 'duplicate_patient_id' and i['file'] and store.has_day(i['file']):
+                    duplicate_fixer(i['file'], i['patient_id'], f'dupfix_{n}_{i["file"]}')
                 if i['file'] and store.has_day(i['file']) and \
                         st.toggle(f'Edit {i["file"]}', key=f'issue_edit_{n}'):
                     pid, rule = i['patient_id'], i['rule']
+                    label = f'{rule} (changed, re-check pending)' if saved is not None else rule
                     day_editor(i['file'], f'issuefix_{n}_{i["file"]}', source=f'issue fixed in app ({rule})',
-                               mark=lambda row: f'{rule}' if row.get('patient_id') == pid else '')
+                               mark=lambda row: label if row.get('patient_id') == pid else '')
                     st.caption('Save, then run the pipeline again from **Gates & run** to re-check.')
     # Unresolved flags this run didn't raise: waiting for a person (no evidence they were fixed), or not
     # re-checked because the run didn't re-run their check over every day. Both stay visible here.
@@ -939,13 +1039,55 @@ def page_results():
     c[2].metric('Gold rows', gold.get('gold_rows', '—'))
     c[3].metric('Held rows', len(run['review']['held_rows']))
 
-    tabs = st.tabs(['Rows to review', 'Audit trail', 'What changed'])
+    tabs = st.tabs(['Rows to review', 'Audit trail', 'What changed', 'Change report'])
     with tabs[0]:
         rows_to_review(run)
     with tabs[1]:
         audit_tab(run)
     with tabs[2]:
         day_changes(run, app_date())
+    with tabs[3]:
+        change_report(run)
+
+
+# Every change to each patient's values over every stored day, with the counts and any discharge and
+# readmission in between, in one table and one CSV download (built in memory; nothing is written).
+def change_report(run):
+    st.markdown('Every time a patient\'s values changed across **every stored day**: one row per change, with how '
+                'many times that field and the patient changed in total. A change is a value that differs from the '
+                'patient\'s previous row. If they left hospital in between, **discharged_on** is their last day in '
+                'hospital and **readmitted_on** the day they came back (blank: the change happened during a stay).')
+    c1, c2 = st.columns([3, 2])
+    fields = c1.multiselect('Fields', changes.FIELDS, default=changes.FIELDS, key='chg_fields') or changes.FIELDS
+    trusted = not c2.toggle('Include held rows and days not checked yet', key='chg_all',
+                            help='Off: only rows the latest run checked and released are compared, so a held (wrong) '
+                                 'value doesn\'t count as a change and a change back.')
+    everyone = c2.toggle('Show patients with no changes', key='chg_everyone')
+    df = changes.build(run, fields, trusted, everyone)
+    found = df[df['field'] != '']
+    m = st.columns(len(fields))
+    for col, f in zip(m, fields):
+        n = int((found['field'] == f).sum())
+        col.metric(f, n, help=f'{n} change(s) for {found.loc[found["field"] == f, "patient_id"].nunique()} patient(s)')
+    if df.empty:
+        st.caption('No changes in these fields.')
+        return
+    pick = st.selectbox('Patient', ['All patients'] + sorted(df['patient_id'].unique()), key='chg_patient')
+    shown = df if pick == 'All patients' else df[df['patient_id'] == pick]
+    help_ = {'old_value_last_seen': 'Last day with the old value', 'changed_on': 'First day with the new value',
+             'discharged_on': 'Last day in hospital before leaving (as discharge_date in admissions)',
+             'readmitted_on': 'First day back in hospital (as admit_date of the next stay)',
+             'change_no': 'Which change of this field for this patient', 'field_changes': 'Changes of this field for this patient',
+             'patient_changes': 'Changes of every shown field for this patient', 'row_status': 'The new row in the latest run'}
+    st.dataframe(shown, hide_index=True, width='stretch',
+                 column_config={c: st.column_config.Column(c, help=h) for c, h in help_.items()})
+    st.download_button('Download change report (CSV)', shown.to_csv(index=False).encode('utf-8-sig'),
+                       file_name=f'change_report_{run["run_id"]}{"" if pick == "All patients" else "_" + pick}.csv',
+                       mime='text/csv', key='chg_dl')
+    st.caption(('Only rows the latest run checked and released are compared.' if trusted else
+                'Held rows and days not checked yet are compared too (row_status says which).')
+               + ' A held row still counts as a day in hospital for the discharge and readmission dates. sex and '
+               'birth_date changes are usually held as errors, so they mostly show with the toggle on.')
 
 
 def step_result(step):
@@ -1122,5 +1264,6 @@ with st.sidebar:
     if run:
         st.caption(f'Latest run: {STATUS_ICON[run["status"]]} {run["status"]} · {run["finished_at"].replace("T", " ")[:16]}')
 st.header(page)
+auto_run()
 show_flash()
 PAGES[page]()

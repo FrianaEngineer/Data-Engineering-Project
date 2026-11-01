@@ -1,16 +1,44 @@
 {
-  "incremental_days_not_green": {},
+  "incremental_days_not_green": {
+    "day26_patients.csv": {
+      "release_status": "RED",
+      "high_issues": 1,
+      "medium_issues": 0,
+      "issue_count": 1,
+      "human_review_required": true,
+      "gold_rows": 2
+    }
+  },
   "summary": {
-    "release_status": "GREEN",
-    "days_checked": 25,
-    "up_to": "2026-10-25",
-    "held_rows": [],
-    "held_stays": [],
-    "human_review": [],
-    "decision_ready_rows": 46,
+    "release_status": "RED",
+    "days_checked": 32,
+    "up_to": "2026-11-01",
+    "held_rows": [
+      {
+        "file": "day26_patients.csv",
+        "patient_id": "P002",
+        "reason": "sex_changed",
+        "detail": "sex M -> F (vs the last trusted row on 2026-10-10; back after an absence) for P002; possible correction or identity conflict"
+      }
+    ],
+    "held_stays": [
+      {
+        "patient_id": "P002",
+        "from": "2026-10-26",
+        "to": "2026-10-26"
+      }
+    ],
+    "human_review": [
+      {
+        "patient_id": "P002",
+        "event": "sex_changed",
+        "extract_date": "2026-10-26"
+      }
+    ],
+    "decision_ready_rows": 64,
     "bronze": {
-      "patients": 5,
-      "admissions": 7,
+      "patients": 9,
+      "admissions": 13,
       "still_in_hospital": 2
     }
   }

@@ -11,3 +11,17 @@ P001,patient_status,present,discharged,2026-10-24,no
 P004,coverage_type,Commercial,Medicare,2026-10-24,no
 P006,patient_status,present,discharged,2026-10-25,no
 P001,patient_status,discharged,returned,2026-10-25,no
+P002,patient_status,discharged,returned,2026-10-26,no
+P002,patient_status,present,discharged,2026-10-27,no
+P003,patient_status,discharged,returned,2026-10-27,no
+P003,patient_status,present,discharged,2026-10-28,no
+P007,patient_status,absent,inserted,2026-10-28,no
+P007,patient_status,present,discharged,2026-10-29,no
+P008,patient_status,absent,inserted,2026-10-29,no
+P001,patient_status,present,discharged,2026-10-30,no
+P008,patient_status,present,discharged,2026-10-30,no
+P010,patient_status,absent,inserted,2026-10-30,no
+P009,patient_status,absent,inserted,2026-10-30,no
+P009,patient_status,present,discharged,2026-10-31,no
+P010,patient_status,present,discharged,2026-10-31,no
+P001,patient_status,discharged,returned,2026-10-31,no

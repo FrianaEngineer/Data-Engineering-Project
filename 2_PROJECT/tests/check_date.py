@@ -3,10 +3,13 @@
 # date is its most common valid extract_date, the same batch date incremental_load.py uses. Fails if
 #  - a file has no valid extract_date at all,
 #  - two files have the same extract_date,
-#  - a calendar day between the first and last extract_date has no file.
+#  - a calendar day between the first and last extract_date has no file,
+#  - a row's extract_date is a valid date but not its day's date (the row belongs to another day).
 # A missing day matters because a patient admitted and discharged inside the gap never shows up, and
 # a patient admitted on the missing day looks like they were admitted the day after. A duplicated day
-# would count the same patients twice.
+# would count the same patients twice. A row dated another day is in the wrong day: it would be counted
+# on a day the patient may not have been in hospital. A blank or malformed extract_date in a row is a value
+# problem, left to incremental_load.py (missing_ / invalid_extract_date).
 import csv
 import io
 import sys
@@ -35,6 +38,20 @@ def file_dates():
     return dates
 
 
+# {day name: [(row number, patient_id, extract_date)]} for rows dated another day than their day's date.
+def wrong_day_rows(dates):
+    found = {}
+    for name, day in dates.items():
+        if day is None:
+            continue
+        rows = csv.DictReader(io.StringIO(daily_inputs.text(name), newline=''))
+        bad = [(n, (r.get('patient_id') or '').strip(), d) for n, r in enumerate(rows, 1)
+               if (d := parse(r.get('extract_date'))) and d != day]
+        if bad:
+            found[name] = bad
+    return found
+
+
 def problems(dates):
     found = []
     for name, day in dates.items():
@@ -56,6 +73,9 @@ def problems(dates):
                 before, after = by_day.get(day - timedelta(days=1), ['?']), by_day.get(day + timedelta(days=1), ['?'])
                 found.append(f'MISSING    {day} (between {", ".join(before)} and {", ".join(after)})')
             day += timedelta(days=1)
+    for name, rows in wrong_day_rows(dates).items():
+        for n, pid, d in rows:
+            found.append(f'WRONG DAY  {name} ({dates[name]}) row {n} {pid or "(no patient_id)"} is dated {d}')
     return found
 
 
