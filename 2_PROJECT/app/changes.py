@@ -68,3 +68,29 @@ def build(run, fields=FIELDS, trusted_only=True, all_patients=False):
     # Patients with the most changes first; each patient's changes in date order.
     return df.sort_values(['patient_changes', 'patient_id', 'changed_on', 'field'],
                           ascending=[False, True, True, True], kind='stable').reset_index(drop=True)
+
+
+# The report as shown on Results & review -> Change report and in its CSV download: one row per change from
+# build(), with readable column and field names. 'When it changed' is 'After readmission' when the patient was
+# discharged and readmitted between the two rows, 'During the same stay' otherwise, and blank for a patient
+# with no change. Discharge and readmission dates that don't apply show a dash.
+LABELS = {'coverage_type': 'Coverage type', 'region': 'Region', 'facility_id': 'Facility', 'admission_type': 'Admission type',
+          'sex': 'Sex', 'birth_date': 'Birth date'}
+NOT_APPLICABLE = '—'
+
+
+def report_table(df):
+    changed, away = df['field'] != '', df['discharged_on'] != ''
+    return pd.DataFrame({
+        'Patient': df['patient_id'],
+        'What changed': df['field'].map(LABELS).fillna(df['field']),
+        'Old value': df['old_value'],
+        'New value': df['new_value'],
+        'Old value last seen': df['old_value_last_seen'],
+        'New value first seen': df['changed_on'],
+        'When it changed': ['' if not c else 'After readmission' if a else 'During the same stay'
+                            for c, a in zip(changed, away)],
+        'Discharged on': df['discharged_on'].where(away, NOT_APPLICABLE),
+        'Readmitted on': df['readmitted_on'].where(away, NOT_APPLICABLE),
+        'Times this field changed': df['field_changes'],
+    })

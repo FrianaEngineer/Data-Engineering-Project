@@ -4,6 +4,8 @@
 #   pipeline_runs   one row per full pipeline run, with the run record (steps, status, rows to review, changes)
 #   gold_*          the last released gold tables (written only when a run is not RED)
 #   flags, flag_events, flag_syncs   persistent flag tracking (see flags.py)
+#   coverage_forms  uploaded Health Insurance Change Form PDFs, each saved with the coverage change it is for
+#                   (see coverage_forms.py); uploading one never changes the coverage record
 from pathlib import Path
 from datetime import datetime
 import importlib, json, sys
@@ -24,6 +26,10 @@ from patient_checks import MISSING, as_text, batch_date, parse_text as parse_csv
 daily_inputs.READ_ONLY = False
 
 APP_SCHEMA = """
+CREATE TABLE IF NOT EXISTS coverage_forms(
+    form_id VARCHAR PRIMARY KEY, patient_id VARCHAR, old_value VARCHAR, new_value VARCHAR,
+    old_value_last_seen VARCHAR, changed_on VARCHAR, file_name VARCHAR, size_bytes INTEGER, sha256 VARCHAR,
+    note VARCHAR, uploaded_at TIMESTAMP, pdf BLOB);
 CREATE TABLE IF NOT EXISTS pipeline_runs(
     run_id VARCHAR PRIMARY KEY, started_at TIMESTAMP, status VARCHAR, released BOOLEAN, record VARCHAR);
 CREATE TABLE IF NOT EXISTS flags(

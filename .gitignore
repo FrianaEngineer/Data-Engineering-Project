@@ -9,3 +9,6 @@ __pycache__/
 # Streamlit app warehouse (rebuilt from data/fixtures on first launch)
 2_PROJECT/data/warehouse.duckdb
 2_PROJECT/data/warehouse.duckdb.wal
+
+# Local Streamlit secrets (demo account password hashes)
+.streamlit/secrets.toml
