@@ -1,0 +1,271 @@
+# Maker/checker for daily roster data. Rows entered today (their run_date is today, whatever date they
+# describe) can be added, changed and removed freely. A change that would alter or remove a row entered
+# before today, or archive or restore a day holding one, is not saved: it becomes a change request in
+# change_requests (created in store.py), and is saved only when a second person approves it: an Admin
+# approves a Receptionist's request, an Audit Reviewer approves an Admin's, and nobody approves their own.
+# A request keeps the exact change (the day's CSV text, or what to archive or restore), so approving it
+# saves exactly what was asked. If the day changed after the request was made, it can't be approved (it
+# would overwrite that change): it has to be rejected and asked for again. One request per day can wait at
+# a time, and a day with a waiting request can't be saved until it is decided or withdrawn.
+# Whether a row was entered before today comes from the stored rows (daily_patients.run_date), never from
+# run_date values in the incoming file, so writing today's date into an old row doesn't unlock it.
+from collections import Counter
+from datetime import datetime
+import json
+
+import pandas as pd
+
+import store
+from store import DAY_COLUMNS, parse_csv, batch_date
+import auth
+
+APPROVER = {'receptionist': 'admin', 'admin': 'auditor'}
+KINDS = {'write_day': 'Edit a day', 'save_day': 'Add or replace a day', 'archive_day': 'Archive a day',
+         'restore_day': 'Restore an archived day'}
+
+
+def today():
+    return datetime.now().date().isoformat()
+
+
+def approver_label(role):
+    return auth.role_label(APPROVER.get(role))
+
+
+def _norm(v):
+    return '' if v is None else str(v).strip()
+
+
+# A day's stored rows as (values, run_date), values in DAY_COLUMNS order.
+def _stored(con, name):
+    rows = con.execute(f'SELECT {", ".join(DAY_COLUMNS)}, run_date FROM daily_patients WHERE file_name = ? '
+                       'ORDER BY row_num', [name]).fetchall()
+    return [(tuple(_norm(v) for v in r[:-1]), _norm(r[-1])) for r in rows]
+
+
+def _incoming(raw, keep_dates=False):
+    df, _ = parse_csv(raw)
+    rows = df.reindex(columns=DAY_COLUMNS + ['run_date']).fillna('')
+    out = [(tuple(_norm(v) for v in r[:-1]), _norm(r[-1])) for r in rows.values.tolist()]
+    # An archived day is restored with its rows' own dates (no run_date: entered on the date they describe).
+    return [(v, d or (v[DAY_COLUMNS.index('extract_date')] if keep_dates else '')) for v, d in out]
+
+
+def _locked(rows):
+    return [(v, d) for v, d in rows if not d or d < today()]
+
+
+# True when every locked row is still in the new rows unchanged (a new row with no run_date, or with the
+# same run_date, can stand for it).
+def _keeps(locked, new):
+    pool = list(new)
+    for values, d in locked:
+        i = next((i for i, (v, nd) in enumerate(pool) if v == values and nd in ('', d)), None)
+        if i is None:
+            return False
+        pool.pop(i)
+    return True
+
+
+def _day(con, name):
+    return con.execute('SELECT batch_date, sha256 FROM day_files WHERE file_name = ?', [name]).fetchone()
+
+
+def _archived(con, archive_id):
+    return con.execute('SELECT raw_csv, batch_date, file_name FROM archived_days WHERE archive_id = ?',
+                       [archive_id]).fetchone()
+
+
+# What a change touches: (dates, {day file: its sha now, or None}, needs approval, rows before, rows after).
+def _scope(con, kind, p):
+    if kind == 'write_day':
+        day = _day(con, p['name'])
+        if day is None:
+            raise ValueError(f'{p["name"]} is not in the daily inputs')
+        before = _stored(con, p['name'])
+        after = _incoming(p['raw'])
+        dates = {day[0], batch_date(parse_csv(p['raw'])[0])}
+        return dates, {p['name']: day[1]}, not _keeps(_locked(before), after), before, after
+    if kind == 'save_day':
+        plan = store.plan_day(p['date'])
+        name = plan['existing']
+        before = _stored(con, name) if name else []
+        after = _incoming(p['raw'])
+        base = {name: _day(con, name)[1]} if name else {}
+        return {p['date']}, base, not _keeps(_locked(before), after), before, after
+    if kind == 'archive_day':
+        day = _day(con, p['name'])
+        if day is None:
+            raise ValueError(f'{p["name"]} is not in the daily inputs')
+        before = _stored(con, p['name'])
+        return {day[0]}, {p['name']: day[1]}, bool(_locked(before)), before, []
+    if kind == 'restore_day':
+        row = _archived(con, p['archive_id'])
+        if row is None:
+            raise ValueError(f'no archived day {p["archive_id"]}')
+        name = store.plan_day(row[1])['existing']
+        before = _stored(con, name) if name else []
+        after = _incoming(row[0], keep_dates=True)
+        base = {name: _day(con, name)[1]} if name else {}
+        base[f'archive:{p["archive_id"]}'] = 'present'
+        return {row[1]}, base, bool(_locked(before)) or bool(_locked(after)), before, after
+    raise ValueError(f'unknown change {kind}')
+
+
+def _base_now(con, base):
+    now = {}
+    for key in base:
+        if key.startswith('archive:'):
+            now[key] = 'present' if _archived(con, key.split(':', 1)[1]) else None
+        else:
+            day = _day(con, key)
+            now[key] = day[1] if day else None
+    return now
+
+
+# The same checks save_day makes, so a request that could never be saved is refused when it is made.
+def _validate(kind, p):
+    if kind == 'save_day':
+        found = batch_date(parse_csv(p['raw'])[0])
+        if found != p['date']:
+            raise ValueError(f'the rows are dated {found}, not {p["date"]}; nothing was saved')
+        plan = store.plan_day(p['date'])
+        if plan['error']:
+            raise ValueError(plan['error'])
+        if plan['existing'] and not p.get('replace'):
+            raise ValueError(f'{p["date"]} is already saved as {plan["existing"]}; tick "replace" to overwrite it')
+        if plan['shift'] and not p.get('renumber'):
+            raise ValueError(f'{p["date"]} is before day 1; every day would be renumbered by +{plan["shift"]}')
+
+
+# How many of a stored day's rows were entered before today (changing or removing one needs approval).
+def locked_rows(name):
+    with store.connect() as con:
+        return len(_locked(_stored(con, name)))
+
+
+def pending_for(date):
+    df = store.query("SELECT * FROM change_requests WHERE status = 'pending'")
+    return [r for r in df.to_dict('records') if date in json.loads(r['dates'])]
+
+
+def needs_approval(kind, payload):
+    with store.connect() as con:
+        return _scope(con, kind, payload)[2]
+
+
+# Saves the change now (('saved', what save returns)) when it only touches rows entered today; otherwise
+# records a request (('requested', request id)). Raises ValueError for a change that can't be made.
+def change(kind, payload, summary, user):
+    _validate(kind, payload)
+    with store.connect() as con:
+        dates, base, approval, _, _ = _scope(con, kind, payload)
+    waiting = [r for d in dates for r in pending_for(d)]
+    if waiting:
+        r = waiting[0]
+        raise ValueError(f'{", ".join(sorted(dates))} has a change waiting for approval ({r["request_id"]}, requested by '
+                         f'{r["requested_name"]}). Wait for it to be decided, or withdraw it on Approvals.')
+    if not approval:
+        return 'saved', _apply(kind, payload, '')
+    if user['role'] not in APPROVER:
+        raise ValueError(f'{auth.role_label(user["role"])} can\'t request changes.')
+    rid = f'CR_{datetime.now():%Y%m%d_%H%M%S_%f}'
+    with store.connect() as con:
+        con.execute('''INSERT INTO change_requests (request_id, kind, summary, payload, dates, base, requested_by,
+                       requested_name, requested_role, requested_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    [rid, kind, summary, json.dumps(payload), json.dumps(sorted(dates)), json.dumps(base),
+                     user['username'], user['name'], user['role'], datetime.now(), 'pending'])
+        store._log(con, 'change requested', ', '.join(sorted(dates)), f'{rid}: {summary}; by {user["name"]} '
+                   f'({auth.role_label(user["role"])}), for approval by {approver_label(user["role"])}')
+    return 'requested', rid
+
+
+def _apply(kind, p, note):
+    di = store.daily_inputs
+    if kind == 'write_day':
+        di.write_day(p['name'], p['raw'], p['source'] + note)
+        return p['name']
+    if kind == 'save_day':
+        return di.save_day(p['raw'], p['date'], p['source'] + note, replace=p.get('replace', False),
+                           renumber=p.get('renumber', False))
+    if kind == 'archive_day':
+        return di.archive_day(p['name'], p['reason'] + note)
+    if kind == 'restore_day':
+        return di.restore_day(p['archive_id'], replace=p.get('replace', False), renumber=p.get('renumber', False))
+    raise ValueError(f'unknown change {kind}')
+
+
+def get(rid):
+    df = store.query('SELECT * FROM change_requests WHERE request_id = ?', [rid])
+    return df.iloc[0].to_dict() if len(df) else None
+
+
+def can_decide(r, user):
+    return (r['status'] == 'pending' and user['username'] != r['requested_by']
+            and APPROVER.get(r['requested_role']) == user['role'])
+
+
+def _decide(rid, user, status, note):
+    with store.connect() as con:
+        con.execute('''UPDATE change_requests SET status = ?, decided_by = ?, decided_name = ?, decided_role = ?,
+                       decided_at = ?, note = ? WHERE request_id = ?''',
+                    [status, user['username'], user['name'], user['role'], datetime.now(), (note or '').strip(), rid])
+
+
+# Approve and save the change. Raises ValueError when the user may not approve it or the day changed since.
+def approve(rid, user, note=''):
+    r = get(rid)
+    if r is None or not can_decide(r, user):
+        raise ValueError(f'{rid} can\'t be approved by you: a request is approved by '
+                         f'{approver_label(r["requested_role"]) if r else "its approver"}, never by the person who made it, '
+                         'and only while it is waiting.')
+    base = json.loads(r['base'])
+    with store.connect() as con:
+        if _base_now(con, base) != base:
+            raise ValueError(f'The day changed after {rid} was requested, so approving it would overwrite that change. '
+                             'Reject it and ask for it again.')
+    p = json.loads(r['payload'])
+    out = _apply(r['kind'], p, f' · {rid}: requested by {r["requested_name"]}, approved by {user["name"]}')
+    _decide(rid, user, 'approved', note)
+    with store.connect() as con:
+        store._log(con, 'change approved', ', '.join(json.loads(r['dates'])),
+                   f'{rid}: {r["summary"]}; requested by {r["requested_name"]}, approved by {user["name"]}'
+                   + (f'; {note.strip()}' if (note or '').strip() else ''))
+    return out
+
+
+def reject(rid, user, note):
+    r = get(rid)
+    if r is None or not can_decide(r, user):
+        raise ValueError(f'{rid} can\'t be rejected by you.')
+    if not (note or '').strip():
+        raise ValueError('Say why it is rejected.')
+    _decide(rid, user, 'rejected', note)
+    with store.connect() as con:
+        store._log(con, 'change rejected', ', '.join(json.loads(r['dates'])),
+                   f'{rid}: {r["summary"]}; requested by {r["requested_name"]}, rejected by {user["name"]}: {note.strip()}')
+
+
+def withdraw(rid, user):
+    r = get(rid)
+    if r is None or r['status'] != 'pending' or r['requested_by'] != user['username']:
+        raise ValueError(f'{rid} can\'t be withdrawn by you.')
+    _decide(rid, user, 'withdrawn', 'withdrawn by the requester')
+
+
+def requests(where='', params=()):
+    return store.query(f'SELECT * FROM change_requests {where} ORDER BY requested_at DESC', list(params))
+
+
+# What a request would change: the rows it removes and adds (an edited row shows as one of each).
+def preview(r):
+    p = json.loads(r['payload'])
+    with store.connect() as con:
+        try:
+            _, _, _, before, after = _scope(con, r['kind'], p)
+        except ValueError:
+            return None
+    old, new = Counter(v for v, _ in before), Counter(v for v, _ in after)
+    rows = [('removed', v) for v in (old - new).elements()] + [('added', v) for v in (new - old).elements()]
+    df = pd.DataFrame([[c, *v] for c, v in rows], columns=['change'] + DAY_COLUMNS)
+    return df.sort_values(['patient_id', 'change'], ascending=[True, False], kind='stable').reset_index(drop=True)

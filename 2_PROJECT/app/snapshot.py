@@ -17,6 +17,7 @@ LABELS = {
     'duplicate_patient_id': 'patient appears more than once that day',
     'batch_date_mismatch': 'row has a different date than the rest of the day',
     'malformed_row': 'row could not be read',
+    'coverage_unverified': 'coverage change waiting for the Insurance Verifier',
 }
 
 

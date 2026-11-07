@@ -8,10 +8,10 @@
 # States: open (still raised), needs_review (no longer raised, but nothing shows it was fixed), resolved.
 # Seeing an issue again never adds a second row or resets first_flagged_at. A flag is resolved automatically
 # only when a run that re-ran its check (intake or SCD) over every day no longer raises it AND there is
-# evidence of a human action: a confirmed readmission, or a saved change to this patient's rows on the
-# flagged day or a day it is compared with. Without that evidence (the day was archived or re-dated, or the
-# issue just stopped being raised), it moves to needs_review and stays unresolved until a person resolves it
-# on Admin -> Flags. A run that didn't re-run the check never changes a flag's state.
+# evidence of a human action: a confirmed readmission, a verified coverage change, or a saved change to this
+# patient's rows on the flagged day or a day it is compared with. Without that evidence (the day was archived
+# or re-dated, or the issue just stopped being raised), it moves to needs_review and stays unresolved until a
+# person resolves it on Admin -> Flags. A run that didn't re-run the check never changes a flag's state.
 # Timestamps are only ever a run's start time, a version's save time, a confirmation time or the time a person
 # resolved a flag, all from the database.
 from datetime import datetime
@@ -89,6 +89,18 @@ def _correction_saved_at(con, date, pid, rows_now, since, whole_day):
 # ('resolved', method, resolution, correction_saved_at) or ('needs_review', None, note, None).
 def _outcome(con, flag, now_days, run_id):
     pid, date, rule = flag['patient_id'], flag['batch_date'], flag['rule']
+    if rule == 'coverage_changed_multiple_times':
+        row = con.execute('''SELECT c.case_id, e.actor_name, e.event_at FROM coverage_cases c JOIN coverage_case_events e
+                             ON e.case_id = c.case_id WHERE c.patient_id = ? AND c.status = 'verified' AND e.event = 'verified'
+                             AND e.event_at > ? ORDER BY e.event_at DESC LIMIT 1''', [pid, flag['last_seen_at']]).fetchone()
+        if row:
+            return 'resolved', 'coverage_verified', f'Coverage change verified ({row[0]}, by {row[1]})', row[2]
+    if rule == 'coverage_unverified':
+        row = con.execute('''SELECT c.case_id, e.actor_name, e.event_at FROM coverage_cases c JOIN coverage_case_events e
+                             ON e.case_id = c.case_id WHERE c.patient_id = ? AND c.changed_on <= ? AND c.status = 'verified'
+                             AND e.event = 'verified' ORDER BY e.event_at DESC LIMIT 1''', [pid, date]).fetchone()
+        if row:
+            return 'resolved', 'coverage_verified', f'Coverage change verified ({row[0]}, by {row[1]})', row[2]
     if rule == 're-added':
         row = con.execute('SELECT confirmed_at FROM confirmed_readmissions WHERE patient_id = ? AND batch_date = ?',
                           [pid, date]).fetchone()
@@ -205,17 +217,17 @@ def resolve_manually(flag_id, note):
 
 
 # ---------------------------------------------------------------- reading (app)
-# Whole calendar days from start to end (now while unresolved; the resolution once resolved).
-def days_open(start, end=None):
+# Hours from start to end, rounded to the nearest hour with half an hour rounding up (under 30 minutes is 0,
+# 30 minutes to 1 h 29 min is 1, 1 h 30 min is 2); up to now while unresolved, the resolution once resolved.
+def hours_open(start, end=None):
     end = pd.Timestamp(end) if end is not None and not pd.isna(end) else pd.Timestamp.now()
-    return (end.normalize() - pd.Timestamp(start).normalize()).days
+    return int((end - pd.Timestamp(start)).total_seconds() // 1800 + 1) // 2
 
 
-def open_for_text(start, end=None, resolved=False):
-    n = days_open(start, end)
-    if resolved:
-        return 'resolved the same day' if n == 0 else f'was open for {n} day{"s" * (n != 1)}'
-    return 'open since today' if n == 0 else f'Open for {n} day{"s" * (n != 1)}'
+# How long a flag was (or has been) open, as a number of hours; shown under an "open for" heading.
+def open_for_text(start, end=None):
+    n = hours_open(start, end)
+    return f'{n} hour{"s" * (n != 1)}'
 
 
 def all_flags():

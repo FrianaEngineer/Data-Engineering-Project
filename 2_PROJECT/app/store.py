@@ -4,6 +4,8 @@
 #   pipeline_runs   one row per full pipeline run, with the run record (steps, status, rows to review, changes)
 #   gold_*          the last released gold tables (written only when a run is not RED)
 #   flags, flag_events, flag_syncs   persistent flag tracking (see flags.py)
+#   coverage_cases, coverage_case_events, notifications   insurance verification workflow (coverage_cases.py)
+#   change_requests maker/checker requests to change roster rows entered before today (see approvals.py)
 #   coverage_forms  uploaded Health Insurance Change Form PDFs, each saved with the coverage change it is for
 #                   (see coverage_forms.py); uploading one never changes the coverage record
 from pathlib import Path
@@ -26,6 +28,20 @@ from patient_checks import MISSING, as_text, batch_date, parse_text as parse_csv
 daily_inputs.READ_ONLY = False
 
 APP_SCHEMA = """
+CREATE TABLE IF NOT EXISTS coverage_cases(
+    case_id VARCHAR PRIMARY KEY, patient_id VARCHAR, old_value VARCHAR, new_value VARCHAR, changed_on VARCHAR,
+    status VARCHAR, multiple_changes BOOLEAN, change_count INTEGER, created_by VARCHAR, created_name VARCHAR,
+    created_role VARCHAR, created_at TIMESTAMP, updated_at TIMESTAMP, request_id VARCHAR);
+CREATE TABLE IF NOT EXISTS coverage_case_events(
+    case_id VARCHAR, event_at TIMESTAMP, actor VARCHAR, actor_name VARCHAR, actor_role VARCHAR, event VARCHAR,
+    status VARCHAR, reason VARCHAR, detail VARCHAR, form_id VARCHAR);
+CREATE TABLE IF NOT EXISTS notifications(
+    note_id VARCHAR PRIMARY KEY, to_user VARCHAR, to_role VARCHAR, case_id VARCHAR, message VARCHAR,
+    created_at TIMESTAMP, read_at TIMESTAMP);
+CREATE TABLE IF NOT EXISTS change_requests(
+    request_id VARCHAR PRIMARY KEY, kind VARCHAR, summary VARCHAR, payload VARCHAR, dates VARCHAR, base VARCHAR,
+    requested_by VARCHAR, requested_name VARCHAR, requested_role VARCHAR, requested_at TIMESTAMP, status VARCHAR,
+    decided_by VARCHAR, decided_name VARCHAR, decided_role VARCHAR, decided_at TIMESTAMP, note VARCHAR);
 CREATE TABLE IF NOT EXISTS coverage_forms(
     form_id VARCHAR PRIMARY KEY, patient_id VARCHAR, old_value VARCHAR, new_value VARCHAR,
     old_value_last_seen VARCHAR, changed_on VARCHAR, file_name VARCHAR, size_bytes INTEGER, sha256 VARCHAR,

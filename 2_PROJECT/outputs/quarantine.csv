@@ -1,2 +1,1 @@
 batch_date,source_file,reason,detail,patient_id,birth_date,sex,region,coverage_type,extract_date
-2026-10-26,data/fixtures/day26_patients.csv,sex_changed,sex M -> F (vs the last trusted row on 2026-10-10; back after an absence) for P002; possible correction or identity conflict,P002,1971-09-10,F,Northeast,Medicaid,2026-10-26

@@ -1,8 +1,9 @@
 # Added support for tracking patient coverage across all daily files.
-# Validates rows and quarantines duplicates, invalid coverage, and birth-date / sex changes.
+# Validates rows and quarantines duplicates, invalid coverage, birth-date / sex changes, and coverage
+# changes still waiting for the Insurance Verifier.
 # Builds current patient coverage (SCD1) and dated coverage history (SCD2)
 # using trusted rows, with separate quarantine and audit outputs.
-# Currently quarantines patients with more than one coverage change across the files.
+# Quarantines the unverified coverage periods of patients with more than one unverified coverage change.
 from pathlib import Path
 import pandas as pd, json, sys
 from datetime import datetime, timezone
@@ -15,6 +16,8 @@ import daily_inputs
 # every day in the daily inputs (DuckDB, see daily_inputs.py), in day order, so a newly added day is picked up
 daily_inputs.require_database()
 days=[d.source for d in daily_inputs.days()]
+# coverage changes waiting for the Insurance Verifier, {(patient_id, date): case}; held until verified (same rows as incremental_load.py)
+unverified=daily_inputs.unverified_coverage_rows()
 required=['patient_id','birth_date','sex','region','coverage_type','extract_date']
 def audit_event(stage, dataset, record_key, rule, status, detail):
     return {
@@ -47,6 +50,9 @@ for path in days:
         flags+=[(k,'missing_coverage_type',f'coverage_type is MISSING in {path}') for k in ids[coverage==MISSING]]
         flags+=[(k,'invalid_coverage_type',f'coverage_type is {v!r}, expected one of {", ".join(sorted(COVERAGE_TYPES))}, in {path}')
                 for k,v in zip(ids,coverage) if v!=MISSING and v not in COVERAGE_TYPES]
+        # a coverage change still waiting for the Insurance Verifier stays out of the coverage history until it is verified
+        flags+=[(k,'coverage_unverified',f'coverage_type {c[1]} -> {c[2]} from {c[3]} is waiting for verification ({c[0]}) in {path}')
+                for k in ids if (c:=unverified.get((k,date)))]
         # a birth_date or sex that differs from the patient's last trusted one is held for a person to check;
         # both differing at once may mean the ID belongs to someone else (same rule as incremental_load.py)
         ok=~ids.isin({f[0] for f in flags})
@@ -84,16 +90,23 @@ for k,paths in seen.items():
         audit.append(audit_event('SCD','all days',k,'patient_not_in_every_day','FLAGGED',f'in {", ".join(paths)}; missing from {", ".join(absent)}'))
 # Coverage per patient across the trusted days. One change is a normal SCD2 version change.
 # More than one change (for example Medicaid -> Medicare -> Medicaid) can't be trusted as
-# history without a person checking it, so all of that patient's rows are held.
-flipping=set()
+# history without a person checking it, so that patient's coverage periods are held. A change
+# the Insurance Verifier verified has been checked: it doesn't count, and the period it starts
+# is never held, so verified coverage always stays in the history.
+verified=daily_inputs.verified_coverage_changes()
+held=pd.Series(False,index=trusted.index)
 for k,rows in trusted.groupby('patient_id',sort=False):
-    runs=rows[rows.coverage_type!=rows.coverage_type.shift()]
-    if len(runs)>2:
-        flipping.add(k)
-        path=' -> '.join(f'{r.coverage_type} ({r.effective_date})' for r in runs.itertuples())
-        audit.append(audit_event('SCD','all days',k,'coverage_changed_multiple_times','QUARANTINED',f'coverage changed {len(runs)-1} times: {path}'))
-quarantine.append(trusted[trusted.patient_id.isin(flipping)][required])
-trusted=trusted[~trusted.patient_id.isin(flipping)]
+    period=(rows.coverage_type!=rows.coverage_type.shift()).cumsum()
+    starts=list(rows[rows.coverage_type!=rows.coverage_type.shift()].itertuples())
+    checked={i for i in range(1,len(starts)) if (k,starts[i-1].coverage_type,starts[i].coverage_type,starts[i].effective_date) in verified}
+    if len(starts)-1-len(checked)>1:
+        held[rows.index[~period.isin({i+1 for i in checked})]]=True
+        path=' -> '.join(f'{r.coverage_type} ({r.effective_date}{", verified" if i in checked else ""})' for i,r in enumerate(starts))
+        audit.append(audit_event('SCD','all days',k,'coverage_changed_multiple_times','QUARANTINED',
+                                 f'coverage changed {len(starts)-1} times, {len(starts)-1-len(checked)} not verified: {path}'
+                                 +('; the verified periods are kept' if checked else '')))
+quarantine.append(trusted[held][required])
+trusted=trusted[~held]
 # SCD1 current state: each patient's latest trusted row
 scd1=trusted.groupby('patient_id',sort=False).last().reset_index()[['patient_id','region','coverage_type']]
 # SCD2 coverage history: a new version starts on the day coverage changes,

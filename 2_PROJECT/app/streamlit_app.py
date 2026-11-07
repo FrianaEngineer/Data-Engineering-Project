@@ -4,7 +4,7 @@
 #   Daily patients   the day files stored in DuckDB; add a day, ingest history, edit, query
 #   Gates & run      gates that must pass before the full pipeline can run, with fixes on the page
 #   Results & review release status, rows to review, audit trails, and what changed
-from datetime import timedelta
+from datetime import date as date_type, timedelta
 from pathlib import Path
 import io, sys
 
@@ -14,12 +14,14 @@ import plotly.graph_objects as go
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import store, gates, pipeline, issues, events, snapshot, flags, changes, coverage_forms, change_form, auth
+import store, gates, pipeline, issues, events, snapshot, flags, changes, coverage_forms, change_form, auth, approvals
+import coverage_cases
 # A running app keeps modules imported before an edit to them (an old store.py without a new table, or an
 # old build() signature, then fails here), so reload every app module on each run, each after the modules
 # it uses. store.py creates any new table on its next connection.
 import importlib
-for module in (store, issues, snapshot, events, changes, coverage_forms, change_form, flags, gates, pipeline, auth):
+for module in (store, issues, snapshot, events, changes, coverage_forms, change_form, flags, gates, pipeline, auth,
+               approvals, coverage_cases):
     importlib.reload(module)
 from store import ROOT, DAY_COLUMNS, MISSING, as_text
 
@@ -52,8 +54,144 @@ def changed(msg, kind='success', run=True):
     st.rerun()
 
 
+# Every roster change goes through maker/checker (approvals.py): it is saved now when it only touches rows
+# entered today, and otherwise sent for approval by a second person (nothing is saved until then).
+def roster_change(kind, summary, saved_msg, **payload):
+    coverage_gate_needed([(kind, summary, payload)], saved_msg=saved_msg)
+    try:
+        how, out = approvals.change(kind, payload, summary, auth.user())
+    except ValueError as e:
+        st.error(str(e))
+        return
+    if how == 'saved':
+        changed(saved_msg.format(out=out))
+    flash(f'{summary}: this changes rows entered before today, so it was sent for approval by an '
+          f'{approvals.approver_label(auth.user()["role"])} (request {out}). Nothing is saved until it is approved; '
+          'follow it on **Approvals**.', 'info')
+    st.rerun()
+
+
+# Several roster changes at once (several days): each is saved or sent for approval on its own.
+def roster_changes(items, what):
+    coverage_gate_needed(items, what=what)
+    saved, sent, failed = [], [], []
+    for kind, summary, payload in items:
+        try:
+            how, out = approvals.change(kind, payload, summary, auth.user())
+        except ValueError as e:
+            failed.append(f'{summary}: {e}')
+            continue
+        (saved if how == 'saved' else sent).append(f'{summary} ({out})')
+    msg = (f'{what}: saved {len(saved)}' + (': ' + ', '.join(saved) if saved else '')
+           + (f'. Sent for approval by an {approvals.approver_label(auth.user()["role"])}: ' + ', '.join(sent) if sent else '')
+           + (f'. Not saved: ' + '; '.join(failed) if failed else '') + '.')
+    if saved:
+        changed(msg, 'success' if not failed else 'warning')
+    flash(msg, 'info' if not failed else 'warning')
+    st.rerun()
+
+
+# A roster save that changes a patient's coverage stops here: the page shows only the Health Insurance Change
+# Form for each change (coverage_gate), and nothing is saved until every change has a form, or the save is
+# cancelled. Returns normally when no coverage changes.
+def coverage_gate_needed(items, saved_msg=None, what=None):
+    found = coverage_cases.detect([(k, p) for k, _, p in items])
+    if found:
+        st.session_state['coverage_gate'] = {'items': items, 'saved_msg': saved_msg, 'what': what, 'changes': found,
+                                             'forms': {}}
+        st.rerun()
+
+
+def coverage_gate():
+    g = st.session_state.get('coverage_gate')
+    if not g:
+        return
+    st.warning(f'**Coverage changed for {len(g["changes"])} patient row(s).** Every coverage change needs a Health '
+               'Insurance Change Form before it can be saved, and is then sent to the Insurance Verifier. Until it is verified, '
+               'the changed rows are held: kept out of bronze, gold and the coverage history. Fill out or upload a form for '
+               'each change below. **Nothing has been saved yet.**')
+    for j, (i, c) in enumerate(g['changes']):
+        with st.container(border=True):
+            n = coverage_cases.change_count(c['patient_id'])
+            st.markdown(f'**{j + 1}. {c["patient_id"]}: {c["old_value"]} → {c["new_value"]}** from {c["changed_on"]} '
+                        f'({g["items"][i][1]})')
+            if n >= 1:
+                st.warning(f'⚠️ {c["patient_id"]}\'s coverage has already changed {n} time(s); this makes {n + 1}. '
+                           'The Insurance Verifier will be told.')
+            have = g['forms'].get(j)
+            if have:
+                st.success(f'Form ready: {have[0]}')
+                if st.button('Replace this form', key=f'gate_redo_{j}'):
+                    g['forms'].pop(j)
+                    st.rerun()
+                continue
+            how = st.radio('Form', ['Fill out the form here', 'Upload a completed PDF'], horizontal=True, key=f'gate_how_{j}')
+            if how.startswith('Fill'):
+                got = form_inputs(c, f'gate_{j}', 'Use this form', row=c)
+                if got:
+                    g['forms'][j] = got
+                    st.rerun()
+            else:
+                up = st.file_uploader('Completed form (PDF)', type=['pdf'], key=f'gate_file_{j}')
+                if st.button('Use this PDF', key=f'gate_use_{j}', disabled=up is None) and upload_ok(c, up.getvalue(), row=c):
+                    g['forms'][j] = (up.name, up.getvalue(), 'Uploaded with the coverage change')
+                    st.rerun()
+    ready = len(g['forms']) == len(g['changes'])
+    c1, c2 = st.columns([2, 1])
+    if c1.button('Save the change and send it to the Insurance Verifier', type='primary', disabled=not ready,
+                 key='gate_save'):
+        finish_coverage_gate(g)
+    if c2.button('Cancel: discard the change', key='gate_cancel'):
+        st.session_state.pop('coverage_gate')
+        flash('Cancelled: nothing was saved.', 'info')
+        st.rerun()
+    if not ready:
+        st.caption(f'{len(g["forms"])} of {len(g["changes"])} form(s) ready.')
+    st.stop()
+
+
+# Save the roster change(s) (maker/checker still applies), store each form with its change, and open a case
+# for the Insurance Verifier for each change.
+def finish_coverage_gate(g):
+    auth.require('daily.edit')
+    me = auth.user()
+    results, saved, sent, failed = {}, [], [], []
+    for i, (kind, summary, payload) in enumerate(g['items']):
+        try:
+            results[i] = approvals.change(kind, payload, summary, me)
+        except ValueError as e:
+            failed.append(f'{summary}: {e}')
+            continue
+        how, out = results[i]
+        (saved if how == 'saved' else sent).append(f'{summary} ({out})')
+    case_ids = []
+    for j, (i, c) in enumerate(g['changes']):
+        if i not in results:
+            continue
+        name, data, note = g['forms'][j]
+        try:
+            fid = coverage_forms.save(c, name, data, note)
+        except ValueError:
+            fid = None
+        how, out = results[i]
+        case_ids.append(coverage_cases.submit(c, fid, me, out if how == 'requested' else None))
+    st.session_state.pop('coverage_gate')
+    if g['saved_msg'] and len(saved) == 1 and not sent and not failed:
+        msg = g['saved_msg'].format(out=results[0][1])
+    else:
+        msg = (f'{g["what"] or "Change"}: saved {len(saved)}' + (': ' + ', '.join(saved) if saved else '')
+               + (f'. Sent for approval by an {approvals.approver_label(me["role"])}: ' + ', '.join(sent) if sent else '')
+               + (f'. Not saved: ' + '; '.join(failed) if failed else '') + '.')
+    msg += (f' Coverage change(s) sent to the Insurance Verifier: {", ".join(case_ids)}.' if case_ids else '')
+    if saved:
+        changed(msg, 'success' if not failed else 'warning')
+    flash(msg, 'info' if not failed else 'warning')
+    st.rerun()
+
+
 def auto_run():
-    if st.session_state.pop('auto_run', None) is not None and (auth.can('daily.edit') or auth.can('day.archive')):
+    if st.session_state.pop('auto_run', None) is not None and any(
+            auth.can(p) for p in ('daily.edit', 'day.archive', 'changes.approve')):
         rerun_checks('The daily inputs changed')
 
 
@@ -105,10 +243,19 @@ def day_editor(name, key, add_columns=(), mark=None, source='edited in app'):
     if mark:
         cfg[flag] = st.column_config.TextColumn(flag, disabled=True)
     edited = st.data_editor(df, key=key, num_rows='dynamic', width='stretch', hide_index=True, column_config=cfg)
-    if st.button(f'Save {name}', key=f'{key}_save', type='primary'):
+    date = store.query('SELECT batch_date FROM day_files WHERE file_name = ?', [name])['batch_date']
+    waiting = approvals.pending_for(date.iloc[0]) if len(date) else []
+    if waiting:
+        st.info(f'A change to this day is waiting for approval ({waiting[0]["request_id"]}, requested by '
+                f'{waiting[0]["requested_name"]}), so it can\'t be saved until that is decided. See **Approvals**.')
+    elif approvals.locked_rows(name):
+        st.caption(f'{approvals.locked_rows(name)} row(s) here were entered before today ({approvals.today()}) and are '
+                   'locked: changing or removing one sends the change for approval (Receptionist → Admin, Admin → '
+                   'Audit Reviewer). Rows entered today, and new rows, are saved straight away.')
+    if st.button(f'Save {name}', key=f'{key}_save', type='primary', disabled=bool(waiting)):
         auth.require('daily.edit')
-        store.write_day(name, clean(edited, [flag]), source)
-        changed(f'Saved {name}. The previous version is kept in its history.')
+        roster_change('write_day', f'Edit {name}', f'Saved {name}. The previous version is kept in its history.',
+                      name=name, raw=clean(edited, [flag]).to_csv(index=False), source=source)
 
 
 # A patient_id that appears more than once in a day: tick copies, then merge, delete or re-ID them. What fits
@@ -145,8 +292,8 @@ def duplicate_fixer(name, pid, key):
 
     def save(out, what):
         auth.require('daily.edit')
-        store.write_day(name, clean(out), f'duplicate {pid} fixed in app ({what})')
-        changed(f'Saved {name}: {what}.')
+        roster_change('write_day', f'Fix duplicate {pid} in {name} ({what})', f'Saved {name}: {what}.',
+                      name=name, raw=clean(out).to_csv(index=False), source=f'duplicate {pid} fixed in app ({what})')
 
     c = st.columns(len(actions))
     for col, action in zip(c, actions):
@@ -183,12 +330,9 @@ def plan_note(plan, key):
 
 
 def save_text(text, date, source, opts):
-    try:
-        auth.require('daily.edit')
-        name = store.save_day(text, date, source, **opts)
-        changed(f'Saved {date} as {name}.')
-    except ValueError as e:
-        st.error(str(e))
+    auth.require('daily.edit')
+    roster_change('save_day', f'Save {date}', 'Saved ' + str(date) + ' as {out}.', raw=text,
+                  date=pd.Timestamp(date).date().isoformat(), source=source, **opts)
 
 
 # One day's rows entered on the page, prefilled from the day before when there is one: a stored day,
@@ -229,14 +373,9 @@ def entry_form(date, key, default_prefill=True):
 # reported and the others are still saved.
 def save_days(texts, source, opts):
     auth.require('daily.edit')
-    done, skipped = [], []
-    for date, text in sorted(texts.items()):
-        try:
-            done.append(f'{date} as {store.save_day(text, date, source[date], **opts[date])}')
-        except ValueError as e:
-            skipped.append(f'{date}: {e}')
-    changed(f'Saved {len(done)} day(s): ' + ', '.join(done) + '.' + (f' Not saved: ' + '; '.join(skipped) if skipped else ''),
-            'success' if not skipped else 'warning', run=bool(done))
+    roster_changes([('save_day', f'Save {date}', dict(raw=text, date=pd.Timestamp(date).date().isoformat(),
+                                                      source=source[date], **opts[date]))
+                    for date, text in sorted(texts.items())], f'{len(texts)} day(s)')
 
 
 MAX_DAYS = 7
@@ -553,8 +692,9 @@ def page_daily():
                              'nothing is deleted.')
                     if st.button('Archive', key=f'arch_{name}'):
                         auth.require('day.archive')
-                        store.archive_day(name, 'archived from Daily patients')
-                        changed(f'Archived {name}. Restore it below under Archived days.')
+                        roster_change('archive_day', f'Archive {name}',
+                                      f'Archived {name}. Restore it below under Archived days.',
+                                      name=name, reason='archived from Daily patients')
         if auth.can('day.archive'):
             archived_days()
 
@@ -607,14 +747,10 @@ def page_historical():
     renumber = st.checkbox('Allow renaming every day file when a date is before day 1', key='hist_renum')
     if st.button(f'Ingest {len(batches)} day(s)', type='primary', key='hist_go'):
         auth.require('daily.edit')
-        done, skipped = [], []
-        for date, text, name, _ in batches:
-            try:
-                done.append(store.save_day(text, date, f'historical upload {name}', replace=replace, renumber=renumber))
-            except ValueError as e:
-                skipped.append(f'{date}: {e}')
-        changed(f'Ingested {len(done)} day(s).' + (f' Skipped {len(skipped)}: ' + '; '.join(skipped) if skipped else ''),
-                'success' if not skipped else 'warning', run=bool(done))
+        roster_changes([('save_day', f'Save {date}', dict(raw=text, date=pd.Timestamp(date).date().isoformat(),
+                                                          source=f'historical upload {name}', replace=replace,
+                                                          renumber=renumber))
+                        for date, text, name, _ in batches], f'Historical ingest of {len(batches)} day(s)')
 
 
 def fix_dates(g):
@@ -633,10 +769,8 @@ def fix_dates(g):
         keep = st.radio('Keep', names, key=f'dup_keep_{date}', horizontal=True)
         if st.button(f'Archive the other file(s) for {date}', key=f'dup_go_{date}'):
             auth.require('day.archive')
-            for n in names:
-                if n != keep:
-                    store.archive_day(n, f'duplicate of {keep} for {date}')
-            changed(f'Kept {keep}; archived the rest.')
+            roster_changes([('archive_day', f'Archive {n}', dict(name=n, reason=f'duplicate of {keep} for {date}'))
+                            for n in names if n != keep], f'Kept {keep} for {date}')
     for n in g.data['no_date']:
         st.markdown(f'**{n} has no valid extract_date.** Set it for every row, or edit the cells below.')
         c1, c2 = st.columns([2, 1])
@@ -645,8 +779,8 @@ def fix_dates(g):
             auth.require('daily.edit')
             df = store.read_day(n)[0]
             df['extract_date'] = date.isoformat()
-            store.write_day(n, df, 'extract_date set in app')
-            changed(f'Set extract_date of {n} to {date}.')
+            roster_change('write_day', f'Set extract_date of {n} to {date}', f'Set extract_date of {n} to {date}.',
+                          name=n, raw=df.to_csv(index=False), source='extract_date set in app')
         day_editor(n, f'nodate_ed_{n}', add_columns=['extract_date'])
     for n, (date, rows) in g.data.get('wrong_day', {}).items():
         st.markdown(f'**{n} is {date}, but {len(rows)} row(s) are dated another day:** '
@@ -656,8 +790,8 @@ def fix_dates(g):
             auth.require('daily.edit')
             df = store.read_day(n)[0]
             df.loc[df['extract_date'].str.strip().isin({d.isoformat() for _, _, d in rows}), 'extract_date'] = date
-            store.write_day(n, df, 'row dates set to the day in app')
-            changed(f'Set {len(rows)} row(s) in {n} to {date}.')
+            roster_change('write_day', f'Set {len(rows)} row(s) in {n} to {date}', f'Set {len(rows)} row(s) in {n} to {date}.',
+                          name=n, raw=df.to_csv(index=False), source='row dates set to the day in app')
         other = {d.isoformat() for _, _, d in rows}
         day_editor(n, f'wrongday_ed_{n}', mark=lambda row: 'dated another day' if str(row.get('extract_date', '')).strip() in other else '')
 
@@ -678,11 +812,8 @@ def archived_days():
             if row['batch_date'] != MISSING else None
         if st.button('Restore this day', key='restore_go', disabled=opts is None):
             auth.require('day.archive')
-            try:
-                name = store.restore_day(pick, **opts)
-                changed(f'Restored {row["batch_date"]} as {name}.')
-            except ValueError as e:
-                st.error(str(e))
+            roster_change('restore_day', f'Restore {row["batch_date"]} ({row["file_name"]})',
+                          'Restored ' + str(row['batch_date']) + ' as {out}.', archive_id=pick, **opts)
 
 
 def page_gates():
@@ -838,7 +969,7 @@ def rows_to_review(run):
                 if f:
                     st.caption(f'🕒 First flagged {str(f["first_flagged_at"])[:16]} · '
                                + (f'reopened {str(f["opened_at"])[:16]} · ' if f['opened_at'] != f['first_flagged_at'] else '')
-                               + flags.open_for_text(f['opened_at']))
+                               + 'open for ' + flags.open_for_text(f['opened_at']))
                 saved = edited.get(i['date'])
                 if saved is not None:
                     st.info(f'✏️ {i["file"] or "This day"} was changed at {str(saved)[:16]}, after this run. The issue stays '
@@ -1138,7 +1269,7 @@ def change_report(run):
                'birth date changes are usually held as errors, so they mostly show with the toggle on.')
 
 
-def _form_list(forms, key, verify=False):
+def _form_list(forms, key):
     for f in forms.itertuples():
         c = st.columns([4, 1])
         c[0].markdown(f'📄 **{f.file_name}** · {f.patient_id}: {f.old_value} → {f.new_value} on {f.changed_on} · '
@@ -1147,115 +1278,188 @@ def _form_list(forms, key, verify=False):
         if auth.can('forms.open'):
             c[1].download_button('Open PDF', coverage_forms.pdf(f.form_id), file_name=f.file_name, mime='application/pdf',
                                  key=f'{key}_{f.form_id}')
-        if verify and auth.can('forms.verify'):
-            verify_form(f._asdict(), f'{key}_{f.form_id}')
-
-
-# Section 5 (hospital use only) of an attached form, for the Insurance Verifier: saves a copy of the form with
-# only section 5 filled in, attached to the same change. The original stays as it was, and the coverage
-# record is not changed.
-def verify_form(form, key):
-    with st.expander('Complete staff verification (section 5)'):
-        try:
-            current = change_form.read(coverage_forms.pdf(form['form_id']))
-        except Exception:
-            current = {}
-        status_now = {v: k for k, v in change_form.STATUS.items()}.get(current.get('verification_status'))
-        with st.form(f'verify_{key}'):
-            status = st.radio('Status', list(change_form.STATUS), horizontal=True, key=f'vf_{key}_status',
-                              index=list(change_form.STATUS).index(status_now) if status_now else 0)
-            c = st.columns(3)
-            staff = c[0].text_input('Verified / reviewed by', value=current.get('staff') or auth.user()['name'],
-                                    key=f'vf_{key}_staff')
-            when = c[1].date_input('Review date', value=pd.Timestamp.now().date(), format='MM/DD/YYYY', key=f'vf_{key}_date')
-            source = c[2].text_input('Verification source / reference', value=current.get('source', ''), key=f'vf_{key}_source')
-            notes = st.text_input('Notes / correction or follow-up needed', value=current.get('staff_notes', ''),
-                                  key=f'vf_{key}_notes')
-            done = st.form_submit_button('Save verified copy', type='primary')
-        if done:
-            auth.require('forms.verify')
-            if not staff.strip():
-                st.error('Enter who verified it.')
-                return
-            try:
-                data = change_form.verify(coverage_forms.pdf(form['form_id']),
-                                          {'staff': staff, 'verified_date': when, 'source': source, 'staff_notes': notes},
-                                          status)
-                name = f'{form["file_name"].removesuffix(".pdf")}_verified_{pd.Timestamp.now():%Y%m%d_%H%M%S}.pdf'
-                coverage_forms.save(form, name, data, f'Staff verification: {status}, by {staff.strip()} '
-                                                      f'(copy of {form["file_name"]}; the original is kept)')
-            except ValueError as e:
-                st.error(str(e))
-                return
-            flash(f'Saved {name} with section 5 completed ({status}). The original form and the coverage record are unchanged.')
-            st.rerun()
 
 
 # Attach a completed Health Insurance Change Form (PDF) to one coverage change, and open stored forms. The
 # upload is only stored with the change: nothing in the daily data, coverage history or outputs changes,
 # and the pipeline doesn't run.
-# The Health Insurance Change Form as inputs, section by section like the PDF, prefilled from the change and
-# the patient's row on the day of the change: facility, birth date, patient ID, old and new coverage, and the
-# effective date. Submitting fills the template's own PDF fields (change_form.py) and stores the PDF with the
-# change, like an upload. The coverage record is not changed. Only the patient's full name is required.
-def fill_change_form(change, key):
-    pid = change.patient_id
-    row = store.query('SELECT * FROM daily_patients WHERE patient_id = ? AND batch_date = ? ORDER BY row_num LIMIT 1',
-                      [pid, change.changed_on])
-    row = row.iloc[0] if len(row) else {}
+# Values on the form that come from the patient's record and are locked: facility, date of birth, patient ID,
+# and previous and new coverage. row: the patient's values when the day isn't saved yet; otherwise their stored
+# row on the day of the change. Fields with no value in the record are left out.
+def record_values(change, row=None):
+    pid = change['patient_id']
+    if row is None:
+        row = store.query('SELECT * FROM daily_patients WHERE patient_id = ? AND batch_date = ? ORDER BY row_num LIMIT 1',
+                          [pid, change['changed_on']])
+        row = row.iloc[0].to_dict() if len(row) else {}
     names = pipeline.read_csv('data/bronze/facilities.csv')
     names = dict(zip(names['facility_id'], names['facility_name'])) if 'facility_name' in names else {}
     as_day = lambda v: (lambda t: None if pd.isna(t) else t.date())(pd.to_datetime(v, format='%Y-%m-%d', errors='coerce'))
+    rec = {'hospital': names.get(row.get('facility_id'), row.get('facility_id')), 'patient_dob': as_day(row.get('birth_date')),
+           'patient_id': pid, 'old_type': change['old_value'], 'new_type': change['new_value']}
+    return {k: v for k, v in rec.items() if v not in (None, '')}
+
+
+FIELD_LABELS = {f: lbl for fields in change_form.SECTIONS.values() for f, lbl, _ in fields}
+
+
+# Prefilled values that the form doesn't keep: ['Date of birth: the record says ..., the form says ...'].
+# given holds the form's values (dates, or MM/DD/YYYY text as read from a PDF).
+def record_mismatches(record, given):
+    out = []
+    for f, want in record.items():
+        a, b = change_form.as_form_date(want).strip(), change_form.as_form_date(given.get(f)).strip()
+        if a.lower() != b.lower():
+            out.append(f'{FIELD_LABELS.get(f, f)}: the record says **{a}**, the form says **{b or "(blank)"}**')
+    return out
+
+
+# The new coverage can't overlap the previous one: it has to start after the previous coverage's end date (when
+# the form gives one) and after the last day the roster shows the patient on the previous coverage (before the
+# change). new_start / old_end: dates, or MM/DD/YYYY text as read from a PDF. Returns the problems found.
+def date_problems(change, new_start, old_end):
+    day = lambda v: v if isinstance(v, date_type) else (lambda t: None if pd.isna(t) else t.date())(
+        pd.to_datetime(str(v or '').strip() or None, format='%m/%d/%Y', errors='coerce'))
+    start, end, out = day(new_start), day(old_end), []
+    if start is None:
+        return ['Enter the new coverage effective date.']
+    fmt = change_form.as_form_date
+    if end and start <= end:
+        out.append(f'The new coverage starts on **{fmt(start)}**, but the previous coverage ends on **{fmt(end)}**: they '
+                   'overlap. The new coverage has to start after the previous coverage ends.')
+    last = store.query('SELECT max(batch_date) AS d FROM daily_patients WHERE patient_id = ? AND trim(coverage_type) = ? '
+                       'AND batch_date < ? AND batch_date <> \'MISSING\'',
+                       [change['patient_id'], change['old_value'], change['changed_on']])['d'].iloc[0]
+    if last and not pd.isna(last) and start <= pd.Timestamp(last).date():
+        out.append(f'The roster shows {change["patient_id"]} on **{change["old_value"]}** until **{fmt(pd.Timestamp(last).date())}**, '
+                   'so the new coverage can\'t start on or before that day.')
+    return out
+
+
+# When the policyholder is the patient ("Self"), their date of birth has to be the patient's.
+def holder_problems(values):
+    rel = str(values.get('relationship') or '').strip().lower()
+    a, b = change_form.as_form_date(values.get('patient_dob')), change_form.as_form_date(values.get('holder_dob'))
+    if rel == 'self' and b.strip() and a.strip() != b.strip():
+        return [f'The policyholder is the patient ("Self"), so their date of birth has to be the patient\'s '
+                f'(**{a}**), not **{b}**. Fix it, or change the relationship.']
+    return []
+
+
+# An uploaded form must keep the record's values too. A PDF without the template's fields (a scan) can't be
+# read, so it is accepted with a warning. Returns False (after showing why) when it can't be used.
+def upload_ok(change, data, row=None):
+    if not data.lstrip()[:5] == b'%PDF-':
+        st.error('That file is not a PDF.')
+        return False
+    try:
+        given = change_form.read(data)
+    except Exception:
+        given = {}
+    if not set(given) & set(FIELD_LABELS):
+        st.warning('This PDF has no fillable fields (a scan?), so its values could not be checked against the record. '
+                   'The Insurance Verifier will check it.')
+        return True
+    bad = (record_mismatches(record_values(change, row), given) + date_problems(change, given.get('new_start'), given.get('old_end'))
+           + holder_problems(given))
+    if bad:
+        st.error('This form can\'t be used: it doesn\'t match the patient record (values that come from the record '
+                 'can\'t be changed), or its dates overlap the previous coverage.\n\n' + '\n'.join(f'- {m}' for m in bad)
+                 + '\n\nCorrect the form, or if the record is wrong, correct it on **Daily patients** first.')
+        return False
+    return True
+
+
+# The Health Insurance Change Form as inputs, section by section like the PDF. Values the patient's record holds
+# (record_values) are prefilled and marked 🔒: changing one stops the form from being submitted, with an error
+# saying which. Section 5 is never shown: the Insurance Verifier completes it by deciding the case on Coverage
+# verification. Returns (file name, PDF bytes, note) once submitted with the patient's full name (the only
+# required field the record can't fill); else None.
+def form_inputs(change, key, label, row=None):
+    pid = change['patient_id']
+    record = record_values(change, row)
     today = pd.Timestamp.now().date()
-    prefill = {'hospital': names.get(row.get('facility_id'), row.get('facility_id', '')), 'submitted': today,
-               'patient_dob': as_day(row.get('birth_date')), 'patient_id': pid, 'old_type': change.old_value,
-               'new_type': change.new_value, 'new_start': as_day(change.changed_on), 'relationship': 'Self',
-               'signed_date': today}
-    st.caption('Prefilled from the change and the patient\'s row on its date; check and complete it. Dates are '
-               'MM/DD/YYYY, as on the paper form. Section 5 is for hospital staff and can be left blank.')
+    # The effective date starts as the day the new coverage first appears in the roster, but isn't locked: the
+    # insurer's date can differ.
+    # The policyholder is the patient ("Self") until someone says otherwise, so their date of birth starts as the
+    # patient's; it isn't locked, since the policyholder can be someone else (a parent, a spouse).
+    prefill = {**record, 'submitted': today, 'relationship': 'Self', 'signed_date': today,
+               'new_start': pd.to_datetime(change['changed_on'], format='%Y-%m-%d', errors='coerce').date(),
+               'holder_dob': record.get('patient_dob')}
+    locked = '🔒 From the patient record; it can\'t be changed here. If it is wrong, correct the record on Daily patients.'
+    st.caption('Fields marked 🔒 come from the patient record and can\'t be changed. Complete the rest. Dates are '
+               'MM/DD/YYYY, as on the paper form.')
     with st.form(f'change_form_{key}'):
-        values, docs, status = {}, set(), '(blank)'
+        values, docs = {}, set()
         for section, fields in change_form.SECTIONS.items():
-            # Section 5 is completed by the Insurance Verifier (or an Admin), not when the form is attached.
-            if section.startswith('5.') and not auth.can('forms.verify'):
-                st.caption('Section 5 (hospital use only) is completed by an Insurance Verifier after the form is attached.')
+            if section.startswith('5.'):
+                st.caption('Section 5 (hospital use only) is completed by the Insurance Verifier.')
                 continue
             st.markdown(f'**{section}**')
             if section.startswith('4.'):
                 c = st.columns(3)
-                docs = {f for col, (f, label) in zip(c, change_form.DOCUMENTS.items())
-                        if col.checkbox(label, key=f'cf_{key}_{f}')}
+                docs = {f for col, (f, lbl) in zip(c, change_form.DOCUMENTS.items())
+                        if col.checkbox(lbl, key=f'cf_{key}_{f}')}
                 st.caption('I confirm that the information provided is accurate to the best of my knowledge. I request '
                            'that the hospital update my insurance record using these details and the supporting documents.')
-            if section.startswith('5.'):
-                status = st.radio('Status', ['(blank)', *change_form.STATUS], horizontal=True, key=f'cf_{key}_status')
             cols = st.columns(3)
-            for n, (f, label, kind) in enumerate(fields):
+            for n, (f, lbl, kind) in enumerate(fields):
                 col = cols[n % 3]
+                shown, tip = (f'{lbl} 🔒', locked) if f in record else (lbl, None)
                 if kind == 'date':
-                    values[f] = col.date_input(label, value=prefill.get(f), format='MM/DD/YYYY', key=f'cf_{key}_{f}',
+                    values[f] = col.date_input(shown, value=prefill.get(f), format='MM/DD/YYYY', key=f'cf_{key}_{f}',
                                                min_value=pd.Timestamp('1900-01-01').date(),
-                                               max_value=pd.Timestamp('2100-12-31').date())
+                                               max_value=pd.Timestamp('2100-12-31').date(), help=tip)
                 else:
-                    values[f] = col.text_input(label, value=str(prefill.get(f, '')), key=f'cf_{key}_{f}',
+                    values[f] = col.text_input(shown, value=str(prefill.get(f, '')), key=f'cf_{key}_{f}', help=tip,
                                                placeholder='required' if f == 'patient_name' else '')
         note = st.text_input('Note for the app (optional, not on the form)', key=f'cf_{key}_note')
-        done = st.form_submit_button('Create the form and attach it to this change', type='primary')
-    if done:
+        done = st.form_submit_button(label, type='primary')
+    if not done:
+        return None
+    bad = record_mismatches(record, values)
+    if bad:
+        st.error('The form wasn\'t submitted: values marked 🔒 come from the patient record and can\'t be changed.\n\n'
+                 + '\n'.join(f'- {m}' for m in bad)
+                 + '\n\nPut them back, or if the record is wrong, correct it on **Daily patients** first.')
+        return None
+    overlap = date_problems(change, values.get('new_start'), values.get('old_end'))
+    if overlap:
+        st.error('The form wasn\'t submitted: the dates overlap the previous coverage.\n\n'
+                 + '\n'.join(f'- {m}' for m in overlap))
+        return None
+    holder = holder_problems(values)
+    if holder:
+        st.error('The form wasn\'t submitted.\n\n' + '\n'.join(f'- {m}' for m in holder))
+        return None
+    if not (values['patient_name'] or '').strip():
+        st.error('Enter the patient\'s full name.')
+        return None
+    data = change_form.fill(values, docs)
+    name = (f'{pid}_{change["old_value"]}_to_{change["new_value"]}_{change["changed_on"]}_filled_'
+            f'{pd.Timestamp.now():%Y%m%d_%H%M%S}.pdf')
+    return name, data, 'Filled in the app' + (f': {note.strip()}' if note.strip() else '')
+
+
+# Fill out a form for a change already in the data (Coverage forms tab): it is stored with the change and sent
+# to the Insurance Verifier as a case. The coverage record is not changed.
+def fill_change_form(change, key):
+    got = form_inputs(change, key, 'Create the form and send it to the Insurance Verifier')
+    if got:
         auth.require('forms.attach')
-        if not (values['patient_name'] or '').strip():
-            st.error('Enter the patient\'s full name.')
-            return
-        data = change_form.fill(values, docs, None if status == '(blank)' else status)
-        name = f'{pid}_{change.old_value}_to_{change.new_value}_{change.changed_on}_filled_{pd.Timestamp.now():%Y%m%d_%H%M%S}.pdf'
-        try:
-            coverage_forms.save(change, name, data, 'Filled in the app' + (f': {note.strip()}' if note.strip() else ''))
-        except ValueError as e:
-            st.error(str(e))
-            return
-        flash(f'Created {name} and attached it to {pid}: {change.old_value} → {change.new_value} on {change.changed_on}. '
-              'Open it below. The coverage record was not changed.')
-        st.rerun()
+        attach_and_submit(change, *got)
+
+
+def attach_and_submit(change, name, data, note):
+    try:
+        fid = coverage_forms.save(change, name, data, note)
+    except ValueError as e:
+        st.error(str(e))
+        return
+    case_id = coverage_cases.submit(change, fid, auth.user())
+    flash(f'Attached {name} to {change["patient_id"]}: {change["old_value"]} → {change["new_value"]} on '
+          f'{change["changed_on"]} and sent it to the Insurance Verifier ({case_id}). The coverage record was not changed.')
+    st.rerun()
 
 
 def coverage_form_upload(run):
@@ -1296,20 +1500,17 @@ def coverage_form_upload(run):
             note = st.text_input('Note (optional)', key=f'form_note_{key}', placeholder='e.g. received at front desk')
             if st.button('Attach form to this change', type='primary', disabled=up is None, key=f'form_go_{key}'):
                 auth.require('forms.attach')
-                try:
-                    coverage_forms.save(change, up.name, up.getvalue(), note)
-                    flash(f'Attached {up.name} to {pid}: {change.old_value} → {change.new_value} on {change.changed_on}. '
-                          'The coverage record was not changed.')
+                if upload_ok(change, up.getvalue()):
                     st.session_state.pop(f'form_note_{key}', None)
-                    st.rerun()
-                except ValueError as e:
-                    st.error(str(e))
+                    attach_and_submit(change, up.name, up.getvalue(), note)
         here = forms[[coverage_forms.change_key(f) == coverage_forms.change_key(change) for _, f in forms.iterrows()]] \
             if len(forms) else forms
         st.markdown(f'**Forms for this change ({len(here)})**')
         if here.empty:
             st.caption('none yet')
-        _form_list(here, 'form_open', verify=True)
+        _form_list(here, 'form_open')
+        if auth.can('cases.verify'):
+            st.caption('Verify a form, or send it back with a reason, on **Coverage verification**.')
     if len(forms) and auth.can('forms.open'):
         st.divider()
         live = {coverage_forms.change_key(c) for _, c in found.iterrows()}
@@ -1392,22 +1593,41 @@ def flag_tracking():
         st.caption('none')
     else:
         method = {'correction': 'Correction verified', 'readmission_confirmed': 'Readmission confirmed',
+                  'coverage_verified': 'Coverage verified',
                   'manual': 'Resolved by review'}
         st.dataframe(pd.DataFrame([dict(base(r), **{
             'how': method.get(r.resolution_method, r.resolution_method or ''),
             'correction saved at': when(r.correction_saved_at) or '—',
             'resolution verified at': when(r.verified_at) or '—',
             'resolved at': when(r.resolved_at),
-            'open for': flags.open_for_text(r.opened_at, r.resolved_at, True),
+            'open for': flags.open_for_text(r.opened_at, r.resolved_at),
             'details': r.resolution}) for r in done_.itertuples()]), hide_index=True, width='stretch')
     st.caption('**Correction saved at**: when the saved version holding the correction (the first save after the flag was '
                'last seen in which this patient\'s rows took their corrected values) or the readmission confirmation was '
                'saved. It is not necessarily when someone started fixing it. **Resolution verified at**: when the pipeline run '
                'that re-checked every day found the issue gone. **Resolved at** is that run, or the time a person marked a '
-               'reviewed flag resolved. "Open for" counts calendar days up to the resolution. No deadline is set.')
-    with st.expander('Flag history (every flagged, reopened, needs-review and resolved event)'):
+               'reviewed flag resolved. "Open for" counts hours up to the resolution (or up to now), rounded to the nearest hour, half an hour up. No deadline is set.')
+    with st.expander('Flag history (one row per flag: when it was flagged, and when it was resolved or that it is still open)'):
         h = flags.history()
-        st.dataframe(h[h['flag_id'].isin(df['flag_id'])], hide_index=True, width='stretch')
+        h = h[h['flag_id'].isin(df['flag_id'])]
+        reopened = h[h['event'] == 'reopened'].groupby('flag_id').size()
+        label = {'open': 'Still open', 'needs_review': 'Needs review (unresolved)', 'resolved': 'Resolved'}
+        method = {'correction': 'Correction verified', 'readmission_confirmed': 'Readmission confirmed',
+                  'coverage_verified': 'Coverage verified',
+                  'manual': 'Resolved by review'}
+        st.dataframe(pd.DataFrame([{
+            'patient': r.patient_id, 'data date': r.batch_date, 'issue': r.rule, 'status': label.get(r.status, r.status),
+            'flagged at': when(r.first_flagged_at),
+            'resolved at': when(r.resolved_at) if r.status == 'resolved' else '— ' + label[r.status].lower(),
+            'how resolved': method.get(r.resolution_method, r.resolution_method or '') if r.status == 'resolved' else '',
+            'open for': flags.open_for_text(r.opened_at, r.resolved_at),
+            'reopened': int(reopened.get(r.flag_id, 0)),
+            'last reopened at': when(r.opened_at) if reopened.get(r.flag_id, 0) else ''}
+            for r in df.sort_values('first_flagged_at').itertuples()]), hide_index=True, width='stretch')
+        st.caption('**Open for** counts from the last time the flag was opened. A flag resolved and then raised again '
+                   'keeps one row: **reopened** says how many times, and **flagged at** stays the first time.')
+        if st.toggle('Show every event (raw log)', key='flag_raw_log'):
+            st.dataframe(h, hide_index=True, width='stretch')
 
 
 # Pipeline steps, run history, ingest log and DuckDB queries, for troubleshooting.
@@ -1498,6 +1718,266 @@ def page_admin():
                     st.error(str(e))
 
 
+# ---------------------------------------------------------------- coverage verification
+# Insurance verification cases (coverage_cases.py): the verifier's queue, cases sent back for correction, every
+# case, and the log of submissions, decisions with reasons, resubmissions and pipeline reruns.
+def page_cases():
+    me = auth.user()
+    st.markdown('Every coverage change comes here with its **Health Insurance Change Form**. Until it is verified, the '
+                'changed rows are **held**: kept out of bronze, gold and the coverage history. The **Insurance Verifier** '
+                'verifies it (the pipeline is then rerun, the rows are released and the person who sent it is told), or '
+                'sends it back with a **reason**; it is then fixed and sent back. ⚠️ marks a patient whose coverage '
+                'changed more than once.')
+    every = coverage_cases.cases()
+    c = st.columns(4)
+    c[0].metric('Waiting for verification', int((every['status'] == 'awaiting_verification').sum()))
+    c[1].metric('Sent back for correction', int((every['status'] == 'returned').sum()))
+    c[2].metric('Verified', int((every['status'] == 'verified').sum()))
+    c[3].metric('Patients with 2+ coverage changes', every.loc[every['multiple_changes'].fillna(False).astype(bool), 'patient_id'].nunique())
+    if auth.can('cases.verify'):
+        waiting = every[every['status'] == 'awaiting_verification']
+        st.subheader(f'Waiting for verification ({len(waiting)})')
+        if waiting.empty:
+            st.caption('none')
+        for case in waiting.to_dict('records'):
+            case_card(case, 'verify')
+    if auth.can('cases.resubmit'):
+        back = every[(every['status'] == 'returned')
+                     & ((every['created_by'] == me['username']) | auth.can('cases.verify'))]
+        st.subheader(f'Sent back for correction ({len(back)})')
+        if back.empty:
+            st.caption('none')
+        for case in back.to_dict('records'):
+            case_card(case, 'fix')
+    st.subheader('All cases')
+    if every.empty:
+        st.caption('none yet: a case is opened when someone saves a coverage change with its form.')
+        return
+    st.dataframe(pd.DataFrame([{'case': r.case_id, 'patient': r.patient_id, 'change': f'{r.old_value} → {r.new_value}',
+                                'from': r.changed_on, 'status': coverage_cases.STATUS_LABEL.get(r.status, r.status),
+                                'coverage changes': ('⚠️ ' if r.multiple_changes else '') + str(r.change_count),
+                                'submitted by': r.created_name, 'last update': str(r.updated_at)[:16]}
+                               for r in every.itertuples()]), hide_index=True, width='stretch')
+    st.subheader('Verification log')
+    st.caption('Every submission, decision (with its reason), resubmission (with what was fixed) and pipeline rerun.')
+    st.dataframe(log_table(coverage_cases.log()), hide_index=True, width='stretch')
+
+
+def log_table(ev):
+    return pd.DataFrame([{'when': str(e.event_at)[:16], 'case': e.case_id, 'who': f'{e.actor_name} ({auth.role_label(e.actor_role)})',
+                          'event': e.event, 'reason': e.reason or '', 'details': e.detail or '',
+                          'status after': coverage_cases.STATUS_LABEL.get(e.status, e.status)}
+                         for e in ev.itertuples()])
+
+
+def case_card(case, mode):
+    me, cid = auth.user(), case['case_id']
+    with st.container(border=True):
+        st.markdown(f'**{case["patient_id"]}: {case["old_value"]} → {case["new_value"]}** from {case["changed_on"]} · '
+                    f'`{cid}` · sent by {case["created_name"]} ({auth.role_label(case["created_role"])})')
+        if case['multiple_changes']:
+            st.warning(f'⚠️ {case["patient_id"]}\'s coverage has changed {case["change_count"]} times. Check the whole '
+                       'history (Results & review → Change report) before deciding.')
+        if case.get('request_id') and isinstance(case['request_id'], str):
+            r = approvals.get(case['request_id'])
+            st.caption(f'The roster change is {"waiting for approval" if r and r["status"] == "pending" else (r or {}).get("status", "")} '
+                       f'({case["request_id"]}).')
+        ev = coverage_cases.log(cid)
+        returns = ev[ev['event'].isin(['correction needed', 'unable to verify'])]
+        if case['status'] == 'returned' and len(returns):
+            last = returns.iloc[-1]
+            st.error(f'**{last["event"].capitalize()}** by {last["actor_name"]} on {str(last["event_at"])[:16]}  \n'
+                     f'**Reason:** {last["reason"]}' + (f'  \n**Notes:** {last["detail"]}' if last['detail'] else ''))
+        forms = coverage_forms.all_forms()
+        here = forms[[coverage_forms.change_key(f) == coverage_forms.change_key(case) for _, f in forms.iterrows()]] \
+            if len(forms) else forms
+        st.markdown(f'Forms ({len(here)}), newest first:')
+        _form_list(here, f'case_{cid}')
+        with st.expander(f'Log for this case ({len(ev)})'):
+            st.dataframe(log_table(ev), hide_index=True, width='stretch')
+        if mode == 'verify':
+            verify_case(case, here)
+        else:
+            fix_case(case)
+
+
+def verify_case(case, forms):
+    me, cid = auth.user(), case['case_id']
+    if me['username'] == case['created_by']:
+        st.caption('You sent this change, so another person has to verify it.')
+        return
+    with st.form(f'decide_{cid}'):
+        decision = st.radio('Decision', coverage_cases.DECISIONS, horizontal=True, key=f'dec_{cid}')
+        reason = st.selectbox('Reason (required unless Verified)', coverage_cases.REASONS, index=None,
+                              placeholder='Choose why it is not approved', key=f'dec_reason_{cid}')
+        notes = st.text_area('Notes for the submitter (required for "Other")', key=f'dec_notes_{cid}', height=68)
+        source = st.text_input('Verification source / reference (written on the form)', key=f'dec_source_{cid}')
+        done = st.form_submit_button('Record decision', type='primary')
+    if not done:
+        return
+    auth.require('cases.verify')
+    reason = reason or ''
+    try:
+        coverage_cases.check_decision(cid, me, decision, reason if decision != 'Verified' else '', notes)
+    except ValueError as e:
+        st.error(str(e))
+        return
+    # Section 5 of the newest form is filled in with the decision (a copy; the original is kept).
+    fid = None
+    if len(forms):
+        f = forms.iloc[0]
+        try:
+            data = change_form.verify(coverage_forms.pdf(f['form_id']),
+                                      {'staff': me['name'], 'verified_date': pd.Timestamp.now().date(), 'source': source,
+                                       'staff_notes': '; '.join(x for x in [reason if decision != 'Verified' else '',
+                                                                            notes.strip()] if x)}, decision)
+            fid = coverage_forms.save(f.to_dict(), f'{f["file_name"].removesuffix(".pdf")}_{decision.lower().replace(" ", "_")}_'
+                                                   f'{pd.Timestamp.now():%Y%m%d_%H%M%S}.pdf', data,
+                                      f'Section 5: {decision}, by {me["name"]} ({cid})')
+        except ValueError:
+            fid = None
+    coverage_cases.decide(cid, me, decision, reason if decision != 'Verified' else '', notes, fid)
+    if decision != 'Verified':
+        flash(f'Sent {cid} back ({decision}): {reason}. {case["created_name"]} has been told.', 'info')
+        st.rerun()
+    # Verified: rerun the pipeline, then tell the submitter how it went.
+    blocking = [g.title for g in gates.run_gates() if g.blocking and not g.passed]
+    if blocking:
+        coverage_cases.verified_and_rerun(cid, me, '', blocked='; '.join(blocking))
+        flash(f'Verified {cid}. The pipeline could not be rerun (blocked by {"; ".join(blocking)}); '
+              f'{case["created_name"]} has been told.', 'warning')
+    else:
+        record = run_pipeline(f'{cid} verified. Rerunning the pipeline…')
+        coverage_cases.verified_and_rerun(cid, me, record['status'])
+        flash(f'Verified {cid}. The pipeline was rerun ({record["status"]}) and {case["created_name"]} has been told.')
+    st.rerun()
+
+
+def fix_case(case):
+    me, cid = auth.user(), case['case_id']
+    st.markdown('**Fix it and send it back.** Correct the form below if the form was the problem; if the roster itself '
+                'is wrong, correct it on **Daily patients** first (changing coverage there asks for its own form).')
+    ready = st.session_state.get(f'fix_form_{cid}')
+    if ready:
+        st.success(f'Corrected form ready: {ready[0]}')
+    else:
+        how = st.radio('Corrected form', ['No new form', 'Fill out a corrected form', 'Upload a corrected PDF'],
+                       horizontal=True, key=f'fix_how_{cid}')
+        if how.startswith('Fill'):
+            got = form_inputs(case, f'fix_{cid}', 'Use this corrected form')
+            if got:
+                st.session_state[f'fix_form_{cid}'] = got
+                st.rerun()
+        elif how.startswith('Upload'):
+            up = st.file_uploader('Corrected form (PDF)', type=['pdf'], key=f'fix_file_{cid}')
+            if st.button('Use this PDF', key=f'fix_use_{cid}', disabled=up is None) and upload_ok(case, up.getvalue()):
+                st.session_state[f'fix_form_{cid}'] = (up.name, up.getvalue(), f'Corrected form for {cid}')
+                st.rerun()
+    fixed = st.text_area('What did you fix? (required)', key=f'fix_note_{cid}', height=68)
+    if st.button('Send it back to the Insurance Verifier', type='primary', key=f'fix_send_{cid}'):
+        auth.require('cases.resubmit')
+        try:
+            fid = None
+            if ready:
+                prior = coverage_forms.all_forms()
+                prior = prior[[coverage_forms.change_key(f) == coverage_forms.change_key(case) for _, f in prior.iterrows()]] \
+                    if len(prior) else prior
+                seen = prior.iloc[0]['old_value_last_seen'] if len(prior) else ''
+                fid = coverage_forms.save({**case, 'old_value_last_seen': seen}, *ready)
+            coverage_cases.resubmit(cid, me, fixed, fid)
+        except ValueError as e:
+            st.error(str(e))
+            return
+        st.session_state.pop(f'fix_form_{cid}', None)
+        flash(f'Sent {cid} back to the Insurance Verifier.', 'info')
+        st.rerun()
+
+
+# ---------------------------------------------------------------- approvals
+# Maker/checker for roster rows entered before today (approvals.py): requests waiting for this person, their
+# own requests, and every request with who asked, who decided and when.
+def page_approvals():
+    me = auth.user()
+    st.markdown('Rows entered **today** can be added, changed and removed straight away. A change to a row entered '
+                '**before today** (or archiving or restoring a day holding one) is a request until a second person '
+                'approves it: an **Admin** approves a Receptionist\'s request, an **Audit Reviewer** approves an Admin\'s, '
+                'and nobody approves their own. Approving saves the change and runs the pipeline.')
+    label = lambda role: auth.role_label(role)
+    when = lambda v: '' if v is None or pd.isna(v) else str(v)[:16]
+    if auth.can('changes.approve'):
+        waiting = [r for r in approvals.requests("WHERE status = 'pending'").to_dict('records') if approvals.can_decide(r, me)]
+        st.subheader(f'Waiting for your approval ({len(waiting)})')
+        if not waiting:
+            st.caption('none')
+        for r in waiting:
+            rid = r['request_id']
+            with st.container(border=True):
+                st.markdown(f'**{r["summary"]}** · `{rid}` · {approvals.KINDS.get(r["kind"], r["kind"])} · requested by '
+                            f'**{r["requested_name"]}** ({label(r["requested_role"])}) at {when(r["requested_at"])}')
+                diff = approvals.preview(r)
+                if diff is None:
+                    st.warning('The day (or archived day) this request is for no longer exists, so it can\'t be approved.')
+                elif diff.empty:
+                    st.caption('No row values change.')
+                else:
+                    st.caption('Rows this change removes and adds (an edited row shows as one of each):')
+                    st.dataframe(diff, hide_index=True, width='stretch')
+                note = st.text_input('Note (required to reject)', key=f'apr_note_{rid}')
+                c = st.columns([1, 1, 4])
+                if c[0].button('Approve and save', key=f'apr_ok_{rid}', type='primary', disabled=diff is None):
+                    auth.require('changes.approve')
+                    try:
+                        out = approvals.approve(rid, me, note)
+                    except ValueError as e:
+                        st.error(str(e))
+                    else:
+                        changed(f'Approved {rid} ({r["summary"]}): saved as {out}. Requested by {r["requested_name"]}, '
+                                f'approved by {me["name"]}.')
+                if c[1].button('Reject', key=f'apr_no_{rid}'):
+                    auth.require('changes.approve')
+                    try:
+                        approvals.reject(rid, me, note)
+                    except ValueError as e:
+                        st.error(str(e))
+                    else:
+                        flash(f'Rejected {rid} ({r["summary"]}). Nothing was changed.', 'info')
+                        st.rerun()
+    if auth.can('daily.edit') or auth.can('day.archive'):
+        st.subheader('Your requests')
+        mine = approvals.requests('WHERE requested_by = ?', [me['username']])
+        if mine.empty:
+            st.caption('none')
+        else:
+            st.dataframe(pd.DataFrame([{'request': r.request_id, 'change': r.summary, 'requested at': when(r.requested_at),
+                                        'status': r.status, 'approver': approvals.approver_label(r.requested_role),
+                                        'decided by': r.decided_name or '', 'decided at': when(r.decided_at),
+                                        'note': r.note or ''} for r in mine.itertuples()]), hide_index=True, width='stretch')
+            pending = mine[mine['status'] == 'pending']['request_id'].tolist()
+            if pending:
+                c = st.columns([3, 1])
+                rid = c[0].selectbox('Withdraw a waiting request', pending, key='apr_withdraw_pick')
+                if c[1].button('Withdraw', key='apr_withdraw'):
+                    try:
+                        approvals.withdraw(rid, me)
+                    except ValueError as e:
+                        st.error(str(e))
+                    else:
+                        flash(f'Withdrew {rid}. Nothing was changed.', 'info')
+                        st.rerun()
+    if auth.can('changes.approve'):
+        st.subheader('All change requests')
+        every = approvals.requests()
+        if every.empty:
+            st.caption('none')
+        else:
+            st.dataframe(pd.DataFrame([{'request': r.request_id, 'change': r.summary, 'status': r.status,
+                                        'requested by': f'{r.requested_name} ({label(r.requested_role)})',
+                                        'requested at': when(r.requested_at),
+                                        'decided by': f'{r.decided_name} ({label(r.decided_role)})' if r.decided_name else '',
+                                        'decided at': when(r.decided_at), 'note': r.note or ''}
+                                       for r in every.itertuples()]), hide_index=True, width='stretch')
+
+
 # ---------------------------------------------------------------- layout
 # Nothing is shown until someone signs in with a demo account (auth.py); each role then sees only its pages.
 if not auth.user():
@@ -1505,6 +1985,7 @@ if not auth.user():
     st.stop()
 PAGES = {'Summary': (page_summary, 'page.summary'), 'Daily patients': (page_daily, 'page.daily'),
          'Gates & run': (page_gates, 'page.gates'), 'Results & review': (page_results, 'page.results'),
+         'Coverage verification': (page_cases, 'page.cases'), 'Approvals': (page_approvals, 'page.approvals'),
          'Admin': (page_admin, 'page.admin')}
 allowed = [p for p, (_, perm) in PAGES.items() if auth.can(perm)]
 if 'goto' in st.session_state:
@@ -1518,7 +1999,21 @@ with st.sidebar:
     if st.button('Sign out', key='sign_out'):
         auth.sign_out()
         st.rerun()
+    notes = coverage_cases.notifications(who)
+    new = int(notes['read_at'].isna().sum()) if len(notes) else 0
+    with st.expander(f'🔔 Notifications ({new} new)', expanded=bool(new)):
+        if notes.empty:
+            st.caption('none')
+        for r in notes.head(8).itertuples():
+            st.markdown(('**🆕** ' if pd.isna(r.read_at) else '') + f'{r.message}  \n_{str(r.created_at)[:16]}_')
+        if new and st.button('Mark all as read', key='notes_read'):
+            coverage_cases.mark_read(who)
+            st.rerun()
     page = st.radio('Go to', allowed, key='page', label_visibility='collapsed')
+    if auth.can('changes.approve'):
+        n = sum(approvals.can_decide(r, who) for r in approvals.requests("WHERE status = 'pending'").to_dict('records'))
+        if n:
+            st.warning(f'🔔 {n} change request(s) waiting for your approval (**Approvals**)')
     if auth.can('daily.view') or auth.can('changes.view'):
         date_picker()
     run = store.latest_run()
@@ -1527,6 +2022,7 @@ with st.sidebar:
 st.header(page)
 auto_run()
 show_flash()
+coverage_gate()
 show, perm = PAGES[page]
 auth.require(perm)
 show()

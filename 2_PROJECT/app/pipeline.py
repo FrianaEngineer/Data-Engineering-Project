@@ -240,6 +240,8 @@ RULES = {
     'malformed_row': ('The row has a different number of fields than the header.', 'Re-enter the row with every column.'),
     'missing_required_column': ('The day file is missing a required column; the whole day is held.', 'Add the column.'),
     'batch_rejected': ('The whole day file was held.', 'Fix the column or row problem named in the detail.'),
+    'coverage_unverified': ('A coverage change is waiting for the Insurance Verifier, so the row is held until it is verified.',
+                            'The Insurance Verifier verifies it on Coverage verification; the row is released when the pipeline reruns.'),
     're-added': ('Patient was discharged and is back the next day.',
                  'Check whether a day of data is missing or this is a real readmission. No row is held (YELLOW).'),
     'previous_row_quarantined': ("The patient's row the day before was held, so no change could be worked out.",
@@ -257,8 +259,9 @@ RULES = {
                           'Fill in facility_id in the day files (YELLOW: gold is still released).'),
     # scd_demo.py (audit trail)
     'patient_not_in_every_day': ('Patient is missing from some days (normal between stays).', 'Nothing to do unless a stay looks split.'),
-    'coverage_changed_multiple_times': ('Coverage changed more than once, so the history is held.',
-                                        'Confirm the coverage on each day and correct the odd ones.'),
+    'coverage_changed_multiple_times': ('Coverage changed more than once without being verified, so the unverified '
+                                        'periods of the history are held (verified ones are kept).',
+                                        'Have the changes verified, or confirm the coverage on each day and correct the odd ones.'),
 }
 
 

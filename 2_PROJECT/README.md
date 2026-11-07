@@ -602,16 +602,17 @@ still raised by the data, so it has to be corrected (or, for `re-added`, confirm
 | Resolution verified at | Start time of the run that re-checked every day and found the issue gone. Blank for a flag resolved by review |
 | Resolved at | The verifying run, or the time a person marked the flag resolved |
 
-**Open for X days** counts calendar days from when the flag was opened to today, or to *resolved at* once it is
-resolved. Example: flagged 2026-10-19, verified gone 2026-10-25 → *was open for 6 days*. No deadline or "overdue"
-state is defined.
+**Open for X hours** counts hours from when the flag was opened to now, or to *resolved at* once it is resolved,
+rounded to the nearest hour with half an hour rounding up: under 30 minutes shows *0 hours*, 30 minutes to 1 h 29 min
+*1 hour*, 1 h 30 min *2 hours*. Example: flagged 2026-10-19 23:00, verified gone 2026-10-25 01:00 → *122 hours*. No
+deadline or "overdue" state is defined.
 
 **Reopened flags.** If a resolved issue is raised again, the same flag is reopened. *First flagged* stays as it
 was, *open for* restarts from the reopening, and the earlier resolution is kept in `flag_events`.
 
 **Where to see it:**
 
-- **Results & review → Rows to review**: each card shows *🕒 First flagged … · Open for X days*. Flags waiting for
+- **Results & review → Rows to review**: each card shows *🕒 First flagged … · open for X hours*. Flags waiting for
   review, and flags a failed run didn't re-check, are listed below the cards.
 - **Admin → Flags**:
   - counts for open, needs review and resolved, with a patient filter;

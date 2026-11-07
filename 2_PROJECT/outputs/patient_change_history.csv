@@ -25,3 +25,7 @@ P009,patient_status,absent,inserted,2026-10-30,no
 P009,patient_status,present,discharged,2026-10-31,no
 P010,patient_status,present,discharged,2026-10-31,no
 P001,patient_status,discharged,returned,2026-10-31,no
+P011,patient_status,absent,inserted,2026-11-03,no
+P011,patient_status,present,discharged,2026-11-06,no
+P001,coverage_type,Commercial,Medicare,2026-11-06,no
+P012,patient_status,absent,inserted,2026-11-06,no

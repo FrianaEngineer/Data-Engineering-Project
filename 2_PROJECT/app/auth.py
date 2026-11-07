@@ -22,6 +22,12 @@ PERMISSIONS = {
     'page.gates': 'Gates & run page',
     'page.results': 'Results & review page',
     'page.admin': 'Admin page',
+    'page.approvals': 'Approvals page (change requests)',
+    'page.cases': 'Coverage verification page',
+    'cases.view': 'see coverage verification cases and their log',
+    'cases.verify': 'verify a coverage change, or send it back with a reason',
+    'cases.resubmit': 'fix a coverage change that was sent back and resend it to the verifier',
+    'changes.approve': 'approve or reject another person\'s change to roster rows entered before today',
     'daily.view': 'view daily rosters and the daily snapshot',
     'daily.edit': 'add and correct daily rosters (the pipeline then runs automatically)',
     'day.archive': 'archive or restore a whole day',
@@ -44,10 +50,14 @@ PERMISSIONS = {
 
 ROLES = {
     'admin': ('Admin', set(PERMISSIONS)),
-    'receptionist': ('Receptionist', {'page.daily', 'page.gates', 'page.results', 'daily.view', 'daily.edit',
-                                      'run.status', 'issues.view', 'forms.attach'}),
-    'verifier': ('Insurance Verifier', {'page.results', 'report.coverage', 'forms.open', 'forms.verify'}),
-    'auditor': ('Audit Reviewer', {'page.results', 'page.admin', 'run.status', 'audit.view', 'flags.view', 'runs.view'}),
+    'receptionist': ('Receptionist', {'page.daily', 'page.gates', 'page.results', 'page.approvals', 'page.cases',
+                                      'daily.view', 'daily.edit', 'run.status', 'issues.view', 'forms.attach',
+                                      'cases.view', 'cases.resubmit'}),
+    'verifier': ('Insurance Verifier', {'page.results', 'page.cases', 'report.coverage', 'forms.open', 'forms.verify',
+                                        'cases.view', 'cases.verify'}),
+    # The Audit Reviewer changes no data, but is the second person (checker) for an Admin's change request.
+    'auditor': ('Audit Reviewer', {'page.results', 'page.admin', 'page.approvals', 'page.cases', 'run.status',
+                                   'audit.view', 'flags.view', 'runs.view', 'changes.approve', 'cases.view'}),
 }
 
 

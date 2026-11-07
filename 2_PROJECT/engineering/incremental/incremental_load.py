@@ -1,7 +1,8 @@
 # Added support for processing all daily patient files in order.
 # Records field changes, new patients, discharges, and returns.
 # Holds batches with missing columns and quarantines duplicate or invalid rows,
-# birth-date/sex changes, and coverage reversals on consecutive processed days.
+# birth-date/sex changes, coverage reversals on consecutive processed days, and
+# coverage changes still waiting for the Insurance Verifier.
 # Saves change history, human-review flags, trusted rows, and a release summary.
 # Preserves both identical duplicate rows in quarantine without adding copies on reruns.
 from pathlib import Path
@@ -31,6 +32,10 @@ args = parser.parse_args()
 # Patients back the day after a discharge whom a person confirmed as a real readmission (in the app),
 # as {(patient_id, date)}. None for test folders, which aren't in the daily inputs.
 confirmed = set() if args.folder or not daily_inputs.DB_PATH.exists() else daily_inputs.confirmed_readmissions()
+
+# Coverage changes waiting for the Insurance Verifier (the app's coverage_cases), as {(patient_id, date): case}.
+# Those rows are held (coverage_unverified) until the change is verified. None for test folders.
+unverified = {} if args.folder or not daily_inputs.DB_PATH.exists() else daily_inputs.unverified_coverage_rows()
 
 # Every daily file needs these columns. A file missing any of them is held whole.
 required_columns = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'extract_date']
@@ -118,6 +123,13 @@ def validate(path):
                     rule = 'batch_date_mismatch'
                     review.append([ids[i], rule, detail, date])
                 reasons[i].append((rule, detail))
+
+            # A coverage change still waiting for the Insurance Verifier is kept out until it is verified.
+            case = unverified.get((ids[i], date))
+            if case:
+                case_id, old, new, start = case
+                reasons[i].append(('coverage_unverified', f'coverage_type {old} -> {new} for {ids[i]} from {start} is waiting '
+                                                          f'for verification ({case_id}) in {path}; held until it is verified'))
 
     # Rows that couldn't be read are quarantined with their raw text,
     # using the first field as the patient_id.

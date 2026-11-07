@@ -222,7 +222,14 @@ def test_upgrade_from_first_flag_schema():
     assert len(flags.history()) == 5
 
 
-def test_open_for_counts_calendar_days():
-    assert flags.days_open('2026-10-19 23:00', '2026-10-25 01:00') == 6
-    assert flags.open_for_text('2026-10-19', '2026-10-25', resolved=True) == 'was open for 6 days'
-    assert flags.open_for_text(pd.Timestamp.now()) == 'open since today'
+def test_open_for_rounds_to_the_nearest_hour():
+    hours = lambda end: flags.hours_open('2026-11-01 09:00', end)
+    assert hours('2026-11-01 09:29:59') == 0      # under 30 minutes
+    assert hours('2026-11-01 09:30') == 1         # 30 minutes rounds up
+    assert hours('2026-11-01 10:29:59') == 1
+    assert hours('2026-11-01 10:30') == 2         # 1 h 30 min rounds up
+    assert flags.hours_open('2026-10-19 23:00', '2026-10-25 01:00') == 122
+    assert flags.open_for_text('2026-11-01 09:54:14', '2026-11-01 09:54:48') == '0 hours'
+    assert flags.open_for_text('2026-11-01 09:00', '2026-11-01 09:45') == '1 hour'
+    assert flags.open_for_text('2026-10-19 23:00', '2026-10-25 01:00') == '122 hours'
+    assert flags.open_for_text(pd.Timestamp.now()) == '0 hours'

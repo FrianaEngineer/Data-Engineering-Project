@@ -199,6 +199,48 @@ def confirmed_readmissions(con=None):
             con.close()
 
 
+# Rows whose coverage change is waiting for the Insurance Verifier (the app's coverage_cases: a case not yet
+# verified), as {(patient_id, batch_date): (case_id, old_value, new_value, changed_on)}. They are the patient's
+# rows from the change date on, while their coverage stays at the new value; incremental_load.py and
+# scd_demo.py hold them (rule coverage_unverified) until the case is verified. A change with no case (one made
+# before verification existed) is not held.
+def unverified_coverage_rows(con=None):
+    own = con is None
+    con = con or connect(read_only=True)
+    try:
+        if not _has_table(con, 'coverage_cases'):
+            return {}
+        held = {}
+        for case_id, pid, old, new, start in con.execute(
+                "SELECT case_id, patient_id, old_value, new_value, changed_on FROM coverage_cases WHERE status <> 'verified' "
+                'ORDER BY created_at').fetchall():
+            rows = con.execute('SELECT batch_date, coverage_type FROM daily_patients WHERE patient_id = ? AND batch_date >= ? '
+                               "AND batch_date <> 'MISSING' ORDER BY batch_date, row_num", [pid, start]).fetchall()
+            for date, cov in rows:
+                if (cov or '').strip() != new:
+                    break
+                held.setdefault((pid, date), (case_id, old, new, start))
+        return held
+    finally:
+        if own:
+            con.close()
+
+
+# Coverage changes the Insurance Verifier verified, as {(patient_id, old_value, new_value, changed_on)}.
+# scd_demo.py never holds the coverage period a verified change starts, and doesn't count it as a change.
+def verified_coverage_changes(con=None):
+    own = con is None
+    con = con or connect(read_only=True)
+    try:
+        if not _has_table(con, 'coverage_cases'):
+            return set()
+        return {tuple(r) for r in con.execute("SELECT patient_id, old_value, new_value, changed_on FROM coverage_cases "
+                                              "WHERE status = 'verified'").fetchall()}
+    finally:
+        if own:
+            con.close()
+
+
 def confirm_readmission(patient_id, date, confirmed=True):
     with connect() as con:
         con.execute('DELETE FROM confirmed_readmissions WHERE patient_id = ? AND batch_date = ?', [patient_id, date])

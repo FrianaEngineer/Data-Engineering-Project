@@ -1,10 +1,12 @@
 patient_id,birth_date,sex,region,coverage_type,source_run_id
-P001,1958-04-02,F,South,Commercial,RUN_D32
-P002,1971-09-10,M,Northeast,Medicaid,RUN_D10
+P001,1958-04-02,F,South,Medicare,RUN_D37
+P002,1971-09-10,M,Northeast,Medicaid,RUN_D26
 P003,1984-12-15,F,West,Commercial,RUN_D27
-P004,1949-03-22,M,Midwest,Medicare,RUN_D32
+P004,1949-03-22,M,Midwest,Medicare,RUN_D37
 P006,1940-11-05,M,Midwest,Medicare,RUN_D24
 P007,1966-07-19,F,West,Medicaid,RUN_D28
 P008,1977-02-08,M,South,Medicare,RUN_D29
 P009,1990-05-30,F,Northeast,Commercial,RUN_D30
 P010,1963-01-27,M,West,Medicaid,RUN_D30
+P011,1972-06-14,F,Northeast,Medicaid,RUN_D36
+P012,1985-09-03,M,West,Commercial,RUN_D37
