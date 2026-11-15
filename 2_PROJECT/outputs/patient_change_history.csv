@@ -29,3 +29,17 @@ P011,patient_status,absent,inserted,2026-11-03,no
 P011,patient_status,present,discharged,2026-11-06,no
 P001,coverage_type,Commercial,Medicare,2026-11-06,no
 P012,patient_status,absent,inserted,2026-11-06,no
+P012,sex,M,F,2026-11-08,no
+P013,patient_status,absent,inserted,2026-11-08,no
+P012,patient_status,present,discharged,2026-11-09,no
+P014,patient_status,absent,inserted,2026-11-09,no
+P014,patient_status,present,discharged,2026-11-10,no
+P015,patient_status,present,discharged,2026-11-11,no
+P001,patient_status,present,discharged,2026-11-12,no
+P016,patient_status,present,discharged,2026-11-12,no
+P001,patient_status,discharged,returned,2026-11-13,no
+P013,birth_date,1980-03-01,1980-03-11,2026-11-14,no
+P013,patient_status,present,discharged,2026-11-15,no
+P004,sex,M,F,2026-11-15,no
+P004,birth_date,1949-03-22,1952-08-14,2026-11-15,no
+P017,patient_status,absent,inserted,2026-11-15,no

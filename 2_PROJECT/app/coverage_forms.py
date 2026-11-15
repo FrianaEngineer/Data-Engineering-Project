@@ -1,4 +1,4 @@
-# Health Insurance Change Forms (PDF) attached to coverage changes, for Results & review -> Coverage forms.
+# Health Insurance Change Forms (PDF) attached to coverage changes, for Insurance changes -> Submit a form.
 # A coverage change is one row of the change report (changes.py) for coverage_type: a patient, the old and
 # new coverage, the last day with the old value and the day the new one appeared. Each upload is stored in
 # DuckDB (coverage_forms, created in store.py) with that change's details, so a form can be opened later for
@@ -26,9 +26,15 @@ def coverage_changes(run):
     return df[df['field'] == 'coverage_type'].reset_index(drop=True)
 
 
-# Store one uploaded PDF with its change. Raises ValueError for anything that isn't a usable PDF, or the
+SOURCES = ('filled', 'uploaded')
+
+
+# Store one PDF with its change. source: 'filled' (made from the form on the page) or 'uploaded' (a PDF
+# someone completed elsewhere, maybe a scan). Raises ValueError for anything that isn't a usable PDF, or the
 # same file already attached to this change.
-def save(change, file_name, data, note=''):
+def save(change, file_name, data, note='', source='uploaded'):
+    if source not in SOURCES:
+        raise ValueError(f'source must be one of {", ".join(SOURCES)}')
     if not data:
         raise ValueError('The file is empty.')
     if len(data) > MAX_BYTES:
@@ -43,10 +49,12 @@ def save(change, file_name, data, note=''):
         if dup:
             raise ValueError(f'This file is already attached to this change ({dup[0]}, uploaded {str(dup[1])[:16]}).')
         form_id = f'FORM_{now:%Y%m%d_%H%M%S_%f}'
-        con.execute('INSERT INTO coverage_forms VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        con.execute('INSERT INTO coverage_forms (form_id, patient_id, old_value, new_value, old_value_last_seen, '
+                    'changed_on, file_name, size_bytes, sha256, note, uploaded_at, pdf, source) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     [form_id, *(str(change[k]) for k in ['patient_id', 'old_value', 'new_value', 'old_value_last_seen',
                                                         'changed_on']),
-                     file_name, len(data), sha, (note or '').strip(), now, data])
+                     file_name, len(data), sha, (note or '').strip(), now, data, source])
         store._log(con, 'coverage form uploaded', file_name,
                    f'{form_id} for {change["patient_id"]} {change["old_value"]} -> {change["new_value"]} on {change["changed_on"]}')
     return form_id
@@ -55,7 +63,7 @@ def save(change, file_name, data, note=''):
 # Every stored form without the PDF bytes, newest first.
 def all_forms():
     return store.query('SELECT form_id, patient_id, old_value, new_value, old_value_last_seen, changed_on, file_name, '
-                       'size_bytes, note, uploaded_at FROM coverage_forms ORDER BY uploaded_at DESC')
+                       'size_bytes, note, uploaded_at, source FROM coverage_forms ORDER BY uploaded_at DESC')
 
 
 def pdf(form_id):

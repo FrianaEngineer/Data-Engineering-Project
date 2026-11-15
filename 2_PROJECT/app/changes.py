@@ -1,4 +1,4 @@
-# Change report for Results & review -> Change report: every time a patient's coverage, region, facility,
+# Change report for the Change report page: every time a patient's coverage, region, facility,
 # admission type, sex or birth date changed over every stored day, in one table with the counts per patient
 # and field. A change is a patient's value differing from their previous row, wherever that row is: the day
 # before, or their last day before a discharge (intake's patient_change_history.csv only compares
@@ -70,7 +70,7 @@ def build(run, fields=FIELDS, trusted_only=True, all_patients=False):
                           ascending=[False, True, True, True], kind='stable').reset_index(drop=True)
 
 
-# The report as shown on Results & review -> Change report and in its CSV download: one row per change from
+# The report as shown on the Change report page and in its CSV download: one row per change from
 # build(), with readable column and field names. 'When it changed' is 'After readmission' when the patient was
 # discharged and readmitted between the two rows, 'During the same stay' otherwise, and blank for a patient
 # with no change. Discharge and readmission dates that don't apply show a dash.

@@ -120,7 +120,10 @@ Paths are relative to `2_PROJECT/`.
 
 ```
 app/
-  streamlit_app.py      Streamlit UI (pages: Summary, Daily patients, Gates & run, Results & review, Admin)
+  streamlit_app.py      Streamlit UI: a menu per role (Home, Summary, Daily patients, Insurance changes, Approvals,
+                        Rows to review, Technical tools), laid out after the mockups in sample_screens/
+  ui.py                 shared look: status pills, task cards, the red Fix needed panel, before/after diff table
+  tasks.py              what each person has to do next (Home tasks, menu counts) and one-click duplicate fixes
   store.py              App access to DuckDB; pipeline_runs and gold_* tables
   gates.py              Pre-run gates (structure only)
   pipeline.py           Runs the nine pipeline steps, builds the run record, releases gold; rule explanations
@@ -164,8 +167,26 @@ earlier run. Every pipeline run overwrites them.
 
 ## User guide
 
-The sidebar has the page list, a **Date** picker (see [Selected date](#the-selected-date-in-the-sidebar)) and the
-status of the latest pipeline run.
+Each role gets its own menu in the sidebar, with a count next to a page that has something waiting. The top right of
+every page shows the latest run's status, the **Data date** (see [The data date](#the-data-date)) and notifications.
+
+| Role | Menu | Starts on |
+|---|---|---|
+| Admin | Home · Summary · Daily patients · Insurance changes · Approvals · Rows to review; **Technical tools**: Gates & pipeline run · Run logs & file changes · Flags & history · Audit trail · Change report · Ingest log & day history · Query the database | Home |
+| Receptionist | Home · Daily patients · Insurance changes · My requests · Rows to review · Gates & pipeline run | Home |
+| Insurance Verifier | Insurance changes · Coverage change report | Insurance changes → 2 · Review |
+| Audit Reviewer | Approvals · Audit trail · Flags & runs · Insurance changes (view only) | Approvals |
+
+- **Home** lists your tasks, most urgent first (a duplicate holding gold back, a form sent back to you, today's roster
+  to enter, a request to approve, a readmission to confirm, a flag to check). Each button opens the page where it is
+  done, on the right item. The most urgent fix is shown right below with one-click buttons (for a duplicate: keep one
+  row, or give one a new ID).
+- **Insurance changes** has three steps: **1 · Submit a form** (Receptionist or Admin), **2 · Review** (the Insurance
+  Verifier verifies, sends back or can't verify, after automatic checks re-run on the form; whoever sent it fixes
+  what was sent back), **3 · Track status**. Only the Insurance Verifier records decisions. A form uploaded as a scan
+  is marked *Scanned form: check by hand*.
+- **Approvals** shows each request as the values it changes: an edited row once, its old value struck through next to
+  the new one; a deleted or added row once.
 
 ### 1. Add daily data
 
@@ -211,12 +232,14 @@ Row status:
 - ⛔ **Held** — the row failed a check; the patient's last checked values are shown instead.
 - ⏳ **Not checked yet** — the day was added or edited after the latest pipeline run (detected by content hash).
 
-**Daily patients → View / edit a day** lets you open any stored day, edit it in a table and save it, or archive it.
-Archived days are listed under **Archived days** and can be restored.
+**Daily patients → View / edit a day** lets you open any stored day, change a value straight in its cell (the row is
+changed in place, never copied), tick **delete** to remove a row, and save; before saving, **Changes to save** lists each
+changed value (old → new) and each deleted or added row once. You can also archive the day. Archived days are listed under
+**Archived days** and can be restored. Below the table is what changed on that day.
 
 ### 3. Run the gates
 
-Go to **Gates & run**. The gates check **structure only**, and only for days already in the database:
+Go to **Gates & pipeline run** (under **Technical tools** for an Admin). The gates check **structure only**, and only for days already in the database:
 
 | Gate | Blocking | Checks | Fix offered on the page |
 |---|---|---|---|
@@ -229,7 +252,7 @@ Blank or invalid **values** are not gated; the pipeline quarantines them.
 
 ### 4. Run the full pipeline
 
-On **Gates & run**, click **▶ Run full pipeline** (disabled while a blocking gate fails). Steps, in order:
+On **Gates & pipeline run**, click **▶ Run full pipeline** (disabled while a blocking gate fails). Steps, in order:
 
 | # | Step | Script | Needs | Builds gold |
 |---|---|---|---|---|
@@ -245,9 +268,9 @@ On **Gates & run**, click **▶ Run full pipeline** (disabled while a blocking g
 
 - A step is skipped only if a step it needs failed or was skipped; everything else still runs.
 - CDC is skipped until both `day1_patients.csv` and `day2_patients.csv` exist.
-- When the run finishes, the app opens **Results & review**.
+- When the run finishes, the app opens **Rows to review**.
 
-**Run status** (shown on Results & review, Summary and the sidebar):
+**Run status** (the *Last run* pill at the top right of every page, and on Rows to review and Summary):
 
 | Status | Meaning | Gold |
 |---|---|---|
@@ -261,7 +284,7 @@ shown separately: rows it holds are already left out of bronze, so they do not b
 
 ### 5. Review held rows
 
-Go to **Results & review → Rows to review**. Each card is one daily row for one patient and shows:
+Go to **Rows to review**. Each card is one daily row for one patient and shows:
 
 - the rule (for example `sex_changed`, `duplicate_patient_id`, `invalid_region`, `re-added`),
 - whether the row was **held** or only **released — check only**,
@@ -296,7 +319,7 @@ the raw contents of `outputs/quarantine.csv`, `outputs/human_review.csv`, `data/
 1. On an issue card, turn on **Edit dayN_patients.csv**. The day opens in an editor; the affected patient's rows
    are marked in a read-only `⚠ needs fixing` column.
 2. Fix the values and click **Save**. The previous version is kept in the day's history.
-3. Go back to **Gates & run** and run the pipeline again.
+3. Go back to **Gates & pipeline run** and run the pipeline again.
 
 For a `re-added` card, tick **✅ This is a real readmission … confirm and run the full pipeline again**. This
 records the confirmation in DuckDB (`confirmed_readmissions`) and reruns the pipeline (if the gates pass). That
@@ -313,20 +336,20 @@ the same date.
 ### 7. View results
 
 - **Summary** — cards for the selected date: release status, gold admissions, patients, in hospital, average
-  length of stay (and by admission type), coverage, Elective : Emergency : Urgent, Male : Female, admissions per
+  length of stay (and by admission type), coverage, admissions per admission type and patients per sex (as counts), admissions per
   facility, patients per region. Then the day's changes (see below).
   Choose **Latest pipeline run** (files on disk) or **Last released gold (DuckDB)** (`gold_*` tables).
-- **Results & review → What changed** — for the selected date: patients with a change that day (admitted,
-  readmitted, transferred, coverage / region changed, discharged, held row), then all of that day's rows, and a
-  note listing any late entries made on that date.
-- **Results & review → Audit trail** — validation issues from the medallion and SCD audit trails, with the raw
+- **Daily patients → View / edit a day** — under the day's table, what changed that day: patients with a change that day (admitted,
+  readmitted, transferred, coverage / region changed, discharged, held row), then all of that day's rows.
+- **Audit trail** — validation issues from the medallion and SCD audit trails, with the raw
   records underneath.
 
-### 8. Admin
+### 8. Technical tools
 
-**Admin** has: **Flags** (open, needs-review and resolved issues, see [Flag tracking](#flag-tracking)), Pipeline steps (result and duration of each step, with full logs), File changes (rows added /
-removed / changed in tracked bronze, silver and gold files, plus changed summary values), Run history, Ingest log,
-Day history (earlier versions of each day) and **Query DuckDB** (see [limitations](#limitations)).
+The Admin's **Technical tools** menu has: **Gates & pipeline run**, **Run logs & file changes** (result and duration of each step, with full logs; rows added /
+removed / changed in tracked bronze, silver and gold files, plus changed summary values), **Flags & history** (open,
+needs-review and resolved issues, see [Flag tracking](#flag-tracking), and run history), **Audit trail**, **Change report**,
+**Ingest log & day history** (earlier versions of each day) and **Query the database** (see [limitations](#limitations)).
 
 ---
 
@@ -495,13 +518,12 @@ the app (see [Make corrections](#6-make-corrections)).
 ### Late entries
 
 A **late entry** is a row whose `run_date` is after its `extract_date`, for example a row for 2026-10-24 typed in on
-2026-10-25 (synthetic example). It is always shown on its own `extract_date`. When you select the date it was
-entered, *What changed* shows a note: *"Entered on 2026-10-25 for earlier dates (late entries, shown on their own
-date): …"*. The `run_date` is also shown in the Days table and the day's data table.
+2026-10-25 (synthetic example). It is always shown on its own `extract_date`. Its `run_date` (when it was entered)
+is shown in the Days table and the day's data table.
 
-### The selected date in the sidebar
+### The data date
 
-- One **Date** picker controls Summary, Daily patients → Days and Results & review → What changed.
+- One **Data date** button (top right of every page) controls Summary, Home's numbers and Daily patients → Days.
 - The range is the first to the last stored day.
 - Until you pick a date, it follows the **latest stored day**, so a newly added day shows up automatically.
   After you pick a date, it stays there; **Go to the latest day** returns to following the latest day.
@@ -521,7 +543,7 @@ What exists today:
 - **Archive / restore** of days (nothing is deleted).
 - **Ingest log** of every data change and release.
 - **Run history** with each run's full record, step logs and file-level changes.
-- **Medallion and SCD audit trails**, shown on Results & review → Audit trail.
+- **Medallion and SCD audit trails**, shown on the Audit trail page.
 - **Flag tracking**: when each issue was flagged, how long it has been open, and how and when it was resolved (below).
 
 ### Flag tracking
@@ -564,7 +586,7 @@ day:
 - **Coverage-history** flags need **SCD1 / SCD2** to succeed.
 
 A failed or incomplete run can add new flags or refresh *last seen*, but never resolves a flag or moves it to
-*needs review*. Its empty review lists are not taken as "fixed". Results & review then lists those flags under
+*needs review*. Its empty review lists are not taken as "fixed". Rows to review then lists those flags under
 *"open flag(s) from earlier runs were not re-checked by this run"*, and `flag_syncs.checked` records which checks
 the run re-ran.
 
@@ -612,7 +634,7 @@ was, *open for* restarts from the reopening, and the earlier resolution is kept 
 
 **Where to see it:**
 
-- **Results & review → Rows to review**: each card shows *🕒 First flagged … · open for X hours*. Flags waiting for
+- **Rows to review**: each card shows *🕒 First flagged … · open for X hours*. Flags waiting for
   review, and flags a failed run didn't re-check, are listed below the cards.
 - **Admin → Flags**:
   - counts for open, needs review and resolved, with a patient filter;
@@ -658,7 +680,7 @@ The database in this repository had no flags yet when this was added.
   `day_file_versions.raw_csv` and can be read through Admin → Query DuckDB.
 - **Query DuckDB** runs your SQL inside a transaction that is always rolled back, so changes are not kept. It is
   intended for `SELECT` queries.
-- **Results & review reflects the latest app run only.** Running scripts from the command line updates the files on
+- **Rows to review reflects the latest app run only.** Running scripts from the command line updates the files on
   disk, but does not add a row to `pipeline_runs`.
 - Held rows and review flags come from the **latest** run. Days added or edited afterwards show as ⏳ Not checked yet
   until you run the pipeline again.
@@ -693,7 +715,7 @@ uv run python tests/check_columns.py   # data/bronze/patients.csv has the contra
 - `admission_id` is unique and follows admit order;
 - rebuilding from only the first 2 / 14 / N−1 days gives the same finished admissions.
 
-The app's **Gates & run** page runs `check_date.py` and `check_columns.py` for you.
+The app's **Gates & pipeline run** page runs `check_date.py` and `check_columns.py` for you.
 
 ---
 
@@ -747,7 +769,7 @@ database already starts later, the app will offer to renumber the days.
 ## Troubleshooting
 
 **"Run full pipeline" is disabled.**
-A blocking gate failed. Open the failed gate on **Gates & run**; it explains why and has a fix form (enter the
+A blocking gate failed. Open the failed gate on **Gates & pipeline run**; it explains why and has a fix form (enter the
 missing day, keep one of two duplicates, set `extract_date`, add missing columns).
 
 **An upload says "No valid extract_date in this file".**
@@ -758,7 +780,7 @@ The rows' most common `extract_date` differs from the date being saved. Fix the 
 
 **Saving says "dayN_patients.csv already exists but does not hold DATE".**
 A stored day has the wrong `extract_date`, so its name and date no longer match. Fix that day's `extract_date`
-(Gates & run → dates gate, or View / edit a day).
+(Gates & pipeline run → dates gate, or View / edit a day).
 
 **A day is completely missing from bronze, or every row of it is held.**
 It is missing a required column, or no row has the same number of fields as the header (`batch_rejected`). Check

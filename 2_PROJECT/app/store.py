@@ -7,7 +7,8 @@
 #   coverage_cases, coverage_case_events, notifications   insurance verification workflow (coverage_cases.py)
 #   change_requests maker/checker requests to change roster rows entered before today (see approvals.py)
 #   coverage_forms  uploaded Health Insurance Change Form PDFs, each saved with the coverage change it is for
-#                   (see coverage_forms.py); uploading one never changes the coverage record
+#                   (see coverage_forms.py); uploading one never changes the coverage record. source says
+#                   whether the form was filled in on the page ('filled') or uploaded as a PDF ('uploaded')
 from pathlib import Path
 from datetime import datetime
 import importlib, json, sys
@@ -45,7 +46,7 @@ CREATE TABLE IF NOT EXISTS change_requests(
 CREATE TABLE IF NOT EXISTS coverage_forms(
     form_id VARCHAR PRIMARY KEY, patient_id VARCHAR, old_value VARCHAR, new_value VARCHAR,
     old_value_last_seen VARCHAR, changed_on VARCHAR, file_name VARCHAR, size_bytes INTEGER, sha256 VARCHAR,
-    note VARCHAR, uploaded_at TIMESTAMP, pdf BLOB);
+    note VARCHAR, uploaded_at TIMESTAMP, pdf BLOB, source VARCHAR);
 CREATE TABLE IF NOT EXISTS pipeline_runs(
     run_id VARCHAR PRIMARY KEY, started_at TIMESTAMP, status VARCHAR, released BOOLEAN, record VARCHAR);
 CREATE TABLE IF NOT EXISTS flags(
@@ -67,7 +68,50 @@ def connect():
     con = daily_inputs.connect()
     con.execute(APP_SCHEMA)
     _upgrade_flags(con)
+    _upgrade_forms(con)
+    _upgrade_case_ids(con)
     return con
+
+
+# A coverage case's ID: CASE_<patient>_<date of the change>, e.g. CASE_P001_2026-11-06. A patient can have a second
+# case for the same date (the first was verified, then the change came back): it gets _2, _3 and so on.
+def new_case_id(con, patient_id, changed_on):
+    base = f'CASE_{patient_id}_{changed_on}'
+    taken = {r[0] for r in con.execute('SELECT case_id FROM coverage_cases WHERE starts_with(case_id, ?)',
+                                       [base]).fetchall()}
+    n = 1
+    while (base if n == 1 else f'{base}_{n}') in taken:
+        n += 1
+    return base if n == 1 else f'{base}_{n}'
+
+
+# Cases opened before IDs said whose they were (CASE_<timestamp>) are renamed once, oldest first, and the new ID
+# replaces the old one wherever it was kept: the case log, notifications, form notes, flags and run records.
+def _upgrade_case_ids(con):
+    old = con.execute(r"""SELECT case_id, patient_id, changed_on FROM coverage_cases
+                          WHERE regexp_matches(case_id, '^CASE_\d{8}_\d{6}_\d+$') ORDER BY created_at""").fetchall()
+    for case_id, pid, changed_on in old:
+        new = new_case_id(con, pid, changed_on)
+        con.execute('INSERT INTO coverage_cases SELECT ?, * EXCLUDE (case_id) FROM coverage_cases WHERE case_id = ?',
+                    [new, case_id])
+        con.execute('DELETE FROM coverage_cases WHERE case_id = ?', [case_id])
+        for table, id_col, text_cols in [('coverage_case_events', 'case_id', ['detail']),
+                                         ('notifications', 'case_id', ['message']), ('coverage_forms', None, ['note']),
+                                         ('flags', None, ['resolution']), ('flag_events', None, ['detail']),
+                                         ('pipeline_runs', None, ['record'])]:
+            if id_col:
+                con.execute(f'UPDATE {table} SET {id_col} = ? WHERE {id_col} = ?', [new, case_id])
+            for col in text_cols:
+                con.execute(f'UPDATE {table} SET {col} = replace({col}, ?, ?) WHERE contains({col}, ?)',
+                            [case_id, new, case_id])
+
+
+# Forms stored before coverage_forms had a source column: a form filled in on the page was always saved with
+# "_filled_" in its file name, so every other form was uploaded.
+def _upgrade_forms(con):
+    con.execute('ALTER TABLE coverage_forms ADD COLUMN IF NOT EXISTS source VARCHAR')
+    con.execute("UPDATE coverage_forms SET source = CASE WHEN file_name LIKE '%\\_filled\\_%' ESCAPE '\\' "
+                "THEN 'filled' ELSE 'uploaded' END WHERE source IS NULL")
 
 
 # Flags saved by the first version of flag tracking (fixed_at, no source / verified_at / review state). Done

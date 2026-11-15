@@ -50,12 +50,19 @@ def key(c):
 # write_day / save_day. A row's coverage is compared with that patient's row on the same day as stored (an
 # edit), or else with their most recent earlier day; days saved together are compared in date order, each with
 # the ones before it, as they will be once saved. A new patient, or a blank or invalid coverage, is no change.
+# When the stored day holds the patient more than once with different coverages (a duplicate), keeping one copy
+# is not an edit of that day: it is compared with the patient's earlier days, so a new patient's duplicate needs
+# no form, and a patient who already had coverage needs one only if the copy kept differs from it.
 def detect(items):
     stored = store.query("SELECT batch_date, patient_id, coverage_type FROM daily_patients WHERE batch_date <> 'MISSING' "
                          'ORDER BY batch_date, row_num')
-    by_date = {}
+    by_date, seen_covs = {}, {}
     for d, pid, cov in stored.itertuples(index=False):
         by_date.setdefault(d, {}).setdefault(_norm(pid), _norm(cov))
+        seen_covs.setdefault((d, _norm(pid)), set()).add(_norm(cov))
+    for (d, pid), covs in seen_covs.items():
+        if len(covs) > 1:
+            del by_date[d][pid]
     order = []
     for i, (kind, p) in enumerate(items):
         if kind not in ('write_day', 'save_day'):
@@ -154,7 +161,7 @@ def submit(change, form_id, user, request_id=None):
             _event(con, case_id, user, 'form added', 'awaiting_verification', detail='another form for the same change',
                    form_id=form_id)
         else:
-            case_id = f'CASE_{now:%Y%m%d_%H%M%S_%f}'
+            case_id = store.new_case_id(con, change['patient_id'], change['changed_on'])
             con.execute('INSERT INTO coverage_cases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         [case_id, change['patient_id'], change['old_value'], change['new_value'], change['changed_on'],
                          'awaiting_verification', n > 1, n, user['username'], user['name'], user['role'], now, now,
@@ -195,7 +202,7 @@ def decide(case_id, user, decision, reason='', notes='', form_id=None):
     if decision != 'Verified':
         notify(f'↩️ Not approved ({case_id}, {decision}): {what}. Reason: {reason}.'
                + (f' Notes: {notes.strip()}.' if (notes or '').strip() else '')
-               + ' Fix it and send it back on Coverage verification.', case_id, to_user=c['created_by'])
+               + ' Fix it and send it back on Insurance changes.', case_id, to_user=c['created_by'])
     return c
 
 

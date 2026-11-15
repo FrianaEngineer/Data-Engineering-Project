@@ -84,7 +84,7 @@ def describe(rule, detail, pid, date, file, values):
         what = f'**{m.group(1)} → {m.group(2)}** from {m.group(3)} ({m.group(4)})' if m else 'change'
         return (f'{pid}\'s coverage {what} is waiting for the Insurance Verifier, so this row is held: it is kept out of '
                 'bronze, gold and the coverage history until the change is verified.',
-                'Nothing to change here. The Insurance Verifier verifies it on Coverage verification, or sends it back with a '
+                'Nothing to change here. The Insurance Verifier verifies it on Insurance changes, or sends it back with a '
                 'reason to fix; the row is released when it is verified and the pipeline reruns.')
     if rule == 're-added':
         return (f'{pid} was discharged and is back the very next day. {d}',
@@ -99,7 +99,7 @@ def describe(rule, detail, pid, date, file, values):
                 f'person checking it, so {pid}\'s coverage periods are kept out of the coverage history (SCD2) and their '
                 'admission coverage shows MISSING, except periods that start with a change the Insurance Verifier '
                 'verified, which are always kept. Bronze and gold admissions are not affected.',
-                f'Send {pid}\'s coverage changes to the Insurance Verifier (Results & review → Coverage forms) to have them '
+                f'Send {pid}\'s coverage changes to the Insurance Verifier (Insurance changes → Submit a form) to have them '
                 'verified, or correct the days that are wrong (Daily patients → View / edit a day); then run the pipeline '
                 'again.')
     return (d, 'See the audit trail for details.')

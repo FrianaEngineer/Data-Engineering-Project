@@ -1,0 +1,240 @@
+# The logic behind the redesigned screens (sample_screens/): role permissions, the before/after diff that shows an
+# edited row once, Home tasks, one-click duplicate fixes, and whether a coverage form was filled in or uploaded.
+# Uses a temporary DuckDB, so the project's own data/warehouse.duckdb is never opened.
+# Usage:  uv run pytest 2_PROJECT/tests/test_ui_redesign.py   (from the repo root)
+from pathlib import Path
+import sys
+
+import duckdb
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+import store, daily_inputs, approvals, tasks, coverage_forms, auth
+from store import DAY_COLUMNS
+
+HEADER = 'patient_id,birth_date,sex,region,coverage_type,facility_id,admission_type,extract_date\n'
+PDF = b'%PDF-1.4\n%test\n'
+
+
+@pytest.fixture(autouse=True)
+def temp_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(daily_inputs, 'DB_PATH', tmp_path / 'warehouse.duckdb')
+
+
+def rows(*values):
+    return pd.DataFrame([dict(zip(DAY_COLUMNS, v)) for v in values], columns=DAY_COLUMNS)
+
+
+P1 = ('P001', '1950-01-01', 'M', 'South', 'Medicare', 'F001', 'Emergency', '2026-01-02')
+P2 = ('P002', '1960-01-01', 'F', 'West', 'Medicaid', 'F002', 'Elective', '2026-01-02')
+
+
+# ---------------------------------------------------------------- roles
+def test_only_the_verifier_records_coverage_decisions():
+    assert 'cases.verify' not in auth.ROLES['admin'][1] and 'forms.verify' not in auth.ROLES['admin'][1]
+    assert 'cases.verify' in auth.ROLES['verifier'][1]
+    assert all('cases.verify' not in perms for role, (_, perms) in auth.ROLES.items() if role != 'verifier')
+
+
+def test_receptionist_keeps_gates_and_sees_what_changed_on_a_day():
+    perms = auth.ROLES['receptionist'][1]
+    assert {'page.gates', 'changes.view', 'daily.view', 'page.home'} <= perms
+    assert 'changes.view' in auth.ROLES['admin'][1]
+
+
+def test_every_role_permission_is_defined():
+    for _, perms in auth.ROLES.values():
+        assert perms <= set(auth.PERMISSIONS)
+
+
+# ---------------------------------------------------------------- diff
+def test_an_edited_row_shows_once_with_only_the_changed_value():
+    before, after = [P1, P2], [P1[:3] + ('North',) + P1[4:], P2]
+    diff = approvals.field_diff(approvals.row_changes(before, after))
+    assert diff == [{'change': 'edited', 'patient_id': 'P001', 'field': 'region', 'old': 'South', 'new': 'North'}]
+
+
+def test_a_deleted_row_and_a_new_row_show_once_each():
+    p3 = ('P003',) + P2[1:]
+    diff = approvals.field_diff(approvals.row_changes([P1, P2], [P1, p3]))
+    assert [(d['change'], d['patient_id']) for d in diff] == [('deleted', 'P002'), ('added', 'P003')]
+    assert diff[0]['field'] == 'whole row' and 'West' in diff[0]['old']
+
+
+def test_no_change_no_diff():
+    assert approvals.field_diff(approvals.row_changes([P1, P2], [P2, P1])) == []
+    assert approvals.field_diff(None) == []
+
+
+def test_edit_preview_compares_with_the_stored_day():
+    name = daily_inputs.save_day(HEADER + ','.join(P1) + '\n' + ','.join(P2) + '\n', '2026-01-02', 'test')
+    edited = HEADER + ','.join(P1[:4] + ('Medicaid',) + P1[5:]) + '\n'
+    diff = approvals.field_diff(approvals.edit_preview(name, edited))
+    assert {(d['change'], d['patient_id'], d['field']) for d in diff} == {('edited', 'P001', 'coverage_type'),
+                                                                          ('deleted', 'P002', 'whole row')}
+    assert approvals.edit_preview('day99_patients.csv', edited) is None
+
+
+# ---------------------------------------------------------------- duplicate fixes
+def test_duplicate_that_differs_in_one_column_offers_keep_each_or_new_id():
+    df = rows(P1, P1[:3] + ('West',) + P1[4:], P2)
+    opts = tasks.duplicate_options(df, 'P001', 'P010')
+    assert [label for label, _, _ in opts] == ['Keep the South row', 'Keep the West row', 'They\'re different people: new ID']
+    kept = opts[1][1]
+    assert list(kept['patient_id']) == ['P001', 'P002'] and kept.iloc[0]['region'] == 'West'
+    renamed = opts[2][1]
+    assert list(renamed['patient_id']) == ['P001', 'P010', 'P002']
+
+
+def test_identical_duplicates_are_merged():
+    opts = tasks.duplicate_options(rows(P1, P1, P2), 'P001', 'P010')
+    assert len(opts) == 1 and list(opts[0][1]['patient_id']) == ['P001', 'P002']
+    assert tasks.duplicate_options(rows(P1, P2), 'P001', 'P010') == []
+
+
+# ---------------------------------------------------------------- home tasks
+def frames(cases=(), reqs=(), flagged=()):
+    return (pd.DataFrame(list(flagged), columns=['status', 'patient_id', 'rule']),
+            pd.DataFrame(list(reqs), columns=['request_id', 'requested_by', 'requested_name', 'status']),
+            pd.DataFrame(list(cases), columns=['case_id', 'status', 'created_by']))
+
+
+def home(role, found=(), status='GREEN', days=('2026-11-15',), decidable=(), **kw):
+    fl, rq, cs = frames(**kw)
+    return tasks.home_tasks({'username': role, 'role': role}, lambda p: p in auth.ROLES[role][1], status, list(found),
+                            fl, rq, list(decidable), cs, list(days), '2026-11-15')
+
+
+def test_admin_tasks_most_urgent_first():
+    found = [{'rule': 'duplicate_patient_id', 'file': 'day7.csv', 'patient_id': 'P014', 'date': '2026-11-07'},
+             {'rule': 're-added', 'file': 'day6.csv', 'patient_id': 'P005', 'date': '2026-11-06'}]
+    out = home('admin', found, status='RED', decidable=['CR_1'],
+               reqs=[('CR_1', 'reception', 'Demo Receptionist', 'pending')],
+               flagged=[('needs_review', 'P009', 'age')])
+    assert [(t['kind'], t['label'], t['target']) for t in out] == [
+        ('fix', 'Blocking gold', 'issues'), ('wait', 'Waiting for you', 'approvals'),
+        ('wait', 'Waiting for you', 'issues'), ('info', 'Needs a check', 'flags')]
+    assert out[0]['title'] == 'Duplicate patient P014 on 2026-11-07' and out[1]['pick'] == 'CR_1'
+
+
+def test_receptionist_tasks():
+    out = home('receptionist', days=['2026-11-14'], cases=[('CASE_1', 'returned', 'receptionist'),
+                                                           ('CASE_2', 'returned', 'someone else')],
+               reqs=[('CR_2', 'receptionist', 'Demo Receptionist', 'pending')])
+    assert [(t['kind'], t['target'], t['pick']) for t in out] == [
+        ('fix', 'cases', 'CASE_1'), ('wait', 'daily', None), ('info', 'requests', 'CR_2')]
+    assert out[1]['title'] == 'Enter today\'s roster (2026-11-15)'
+    assert 'Admin' in out[2]['title']
+
+
+def test_no_roster_task_once_today_is_stored_and_verifier_has_no_home_tasks():
+    assert home('receptionist') == []
+    assert home('verifier', cases=[('CASE_1', 'awaiting_verification', 'reception')]) == []
+
+
+# ---------------------------------------------------------------- coverage forms source
+CHANGE = {'patient_id': 'P001', 'old_value': 'Medicare', 'new_value': 'Medicaid', 'old_value_last_seen': '2026-01-01',
+          'changed_on': '2026-01-02'}
+
+
+def test_form_source_is_stored():
+    coverage_forms.save(CHANGE, 'a.pdf', PDF + b'1', source='filled')
+    coverage_forms.save(CHANGE, 'b.pdf', PDF + b'2')
+    assert dict(zip(*coverage_forms.all_forms()[['file_name', 'source']].values.T)) == {'a.pdf': 'filled', 'b.pdf': 'uploaded'}
+    with pytest.raises(ValueError):
+        coverage_forms.save(CHANGE, 'c.pdf', PDF + b'3', source='scanned')
+
+
+def test_forms_stored_before_the_source_column_get_one():
+    path = daily_inputs.DB_PATH
+    con = duckdb.connect(str(path))
+    con.execute('''CREATE TABLE coverage_forms(form_id VARCHAR PRIMARY KEY, patient_id VARCHAR, old_value VARCHAR,
+                   new_value VARCHAR, old_value_last_seen VARCHAR, changed_on VARCHAR, file_name VARCHAR,
+                   size_bytes INTEGER, sha256 VARCHAR, note VARCHAR, uploaded_at TIMESTAMP, pdf BLOB)''')
+    con.execute("INSERT INTO coverage_forms VALUES ('F1', 'P001', 'a', 'b', '', '', 'P001_a_to_b_filled_1.pdf', 1, 'x', '', now(), 'x'),"
+                "('F2', 'P001', 'a', 'b', '', '', 'scan.pdf', 1, 'y', '', now(), 'y')")
+    con.close()
+    got = store.query('SELECT form_id, source FROM coverage_forms ORDER BY form_id')
+    assert got.values.tolist() == [['F1', 'filled'], ['F2', 'uploaded']]
+
+
+# ---------------------------------------------------------------- case IDs
+import coverage_cases
+
+REC = {'username': 'reception', 'name': 'Demo Receptionist', 'role': 'receptionist'}
+
+
+def test_case_id_is_patient_and_date_of_the_change():
+    first = coverage_cases.submit(CHANGE, None, REC)
+    assert first == 'CASE_P001_2026-01-02'
+    # Another form for the same open change goes to the same case.
+    assert coverage_cases.submit(CHANGE, None, REC) == first
+    # Once verified, the same change sent again opens a second case for that date.
+    with store.connect() as con:
+        con.execute("UPDATE coverage_cases SET status = 'verified'")
+    assert coverage_cases.submit(CHANGE, None, REC) == 'CASE_P001_2026-01-02_2'
+
+
+def test_old_timestamp_case_ids_are_renamed_everywhere():
+    coverage_cases.submit(CHANGE, None, REC)
+    old = 'CASE_20261107_105446_249171'
+    with store.connect() as con:
+        con.execute('UPDATE coverage_cases SET case_id = ?', [old])
+        con.execute('UPDATE coverage_case_events SET case_id = ?, detail = ?', [old, f'about {old}'])
+        con.execute('UPDATE notifications SET case_id = ?, message = ?', [old, f'Coverage change to verify ({old})'])
+    with store.connect() as con:   # the rename runs on connect
+        assert con.execute('SELECT case_id FROM coverage_cases').fetchall() == [('CASE_P001_2026-01-02',)]
+        assert con.execute('SELECT DISTINCT case_id, detail FROM coverage_case_events').fetchall() == \
+            [('CASE_P001_2026-01-02', 'about CASE_P001_2026-01-02')]
+        assert con.execute('SELECT case_id, message FROM notifications').fetchall() == \
+            [('CASE_P001_2026-01-02', 'Coverage change to verify (CASE_P001_2026-01-02)')]
+
+
+# ---------------------------------------------------------------- deleting a duplicate copy
+LOCKED = 'patient_id,birth_date,sex,region,coverage_type,facility_id,admission_type,extract_date,run_date\n'
+ADMIN = {'username': 'admin', 'name': 'Demo Admin', 'role': 'admin'}
+
+
+def locked_day(date, lines):
+    # Rows entered on an earlier day (run_date before today), so changing them normally needs approval.
+    return daily_inputs.save_day(LOCKED + ''.join(f'{l},{date}\n' for l in lines), date, 'test')
+
+
+def keep_first_copy(name):
+    df, _ = store.read_day(name)
+    return df.drop(index=df.index[df['patient_id'] == 'P014'][1:]).to_csv(index=False)
+
+
+NEW_A = 'P014,1990-01-01,F,South,Commercial,F001,Urgent,2026-01-05'
+NEW_B = 'P014,1990-01-01,F,South,Medicaid,F001,Urgent,2026-01-05'
+
+
+def test_new_patients_duplicate_copy_is_deleted_without_form_or_approval():
+    name = locked_day('2026-01-05', [NEW_B, NEW_A])        # keep Medicaid, delete Commercial
+    raw = keep_first_copy(name)
+    assert coverage_cases.detect([('write_day', {'name': name, 'raw': raw})]) == []
+    assert approvals.needs_approval('write_day', {'name': name, 'raw': raw}) is False
+
+
+def test_existing_patients_duplicate_still_needs_form_and_approval():
+    locked_day('2026-01-04', ['P014,1990-01-01,F,South,Commercial,F001,Urgent,2026-01-04'])
+    name = locked_day('2026-01-05', [NEW_B, NEW_A])        # keeping Medicaid changes their coverage
+    raw = keep_first_copy(name)
+    found = coverage_cases.detect([('write_day', {'name': name, 'raw': raw})])
+    assert [(c['old_value'], c['new_value']) for _, c in found] == [('Commercial', 'Medicaid')]
+    assert approvals.needs_approval('write_day', {'name': name, 'raw': raw}) is True
+
+
+def test_keeping_the_copy_that_matches_earlier_coverage_needs_no_form():
+    locked_day('2026-01-04', ['P014,1990-01-01,F,South,Commercial,F001,Urgent,2026-01-04'])
+    name = locked_day('2026-01-05', [NEW_A, NEW_B])        # keep Commercial, as before
+    assert coverage_cases.detect([('write_day', {'name': name, 'raw': keep_first_copy(name)})]) == []
+
+
+def test_editing_a_new_patients_kept_copy_still_needs_approval():
+    name = locked_day('2026-01-05', [NEW_A, NEW_B])
+    df, _ = store.read_day(name)
+    df = df.drop(index=df.index[1])
+    df.loc[df.index[0], 'region'] = 'West'
+    assert approvals.needs_approval('write_day', {'name': name, 'raw': df.to_csv(index=False)}) is True

@@ -1,1 +1,6 @@
 batch_date,source_file,reason,detail,patient_id,birth_date,sex,region,coverage_type,extract_date
+2026-11-08,data/fixtures/day39_patients.csv,sex_changed,sex M -> F for P012; possible correction or identity conflict,P012,1985-09-03,F,West,Commercial,2026-11-08
+2026-11-10,data/fixtures/day41_patients.csv,missing_birth_date,birth_date is MISSING in data/fixtures/day41_patients.csv,P015,,M,West,Medicare,2026-11-10
+2026-11-11,data/fixtures/day42_patients.csv,invalid_region,"region is 'Central', expected one of Midwest, Northeast, South, West, in data/fixtures/day42_patients.csv",P016,1968-12-12,F,Central,Commercial,2026-11-11
+2026-11-14,data/fixtures/day45_patients.csv,birth_date_changed,"birth_date 1980-03-01 -> 1980-03-11 for P013; possible correction, entry error, or wrong patient_id",P013,1980-03-11,M,Northeast,Medicaid,2026-11-14
+2026-11-15,data/fixtures/day46_patients.csv,possible_patient_id_mixup,Patient P004’s sex and birth date both differ from their last trusted record dated 2026-11-14. Sex: M → F. Birth date: 1949-03-22 → 1952-08-14. Check whether this is the correct patient ID or a data-entry error.,P004,1952-08-14,F,Midwest,Medicare,2026-11-15

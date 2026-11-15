@@ -1,0 +1,28 @@
+# Theme for the Streamlit app (2_PROJECT/app/streamlit_app.py), from the design mockups in sample_screens/.
+# Streamlit reads this from the folder the app is launched from (the repo root). Status pills, cards and coloured
+# buttons the theme can't set are styled in 2_PROJECT/app/ui.py.
+[theme]
+base = "light"
+primaryColor = "#1F5FD1"
+backgroundColor = "#F3F5F8"
+secondaryBackgroundColor = "#E9EEF5"
+textColor = "#18212F"
+linkColor = "#1F5FD1"
+borderColor = "#DCE2EA"
+dataframeBorderColor = "#DCE2EA"
+redColor = "#B42318"
+greenColor = "#16703A"
+yellowColor = "#F2B53A"
+blueColor = "#1F5FD1"
+baseRadius = "8px"
+baseFontSize = 15
+font = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap, sans-serif"
+headingFont = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap, sans-serif"
+codeFont = "IBM Plex Mono:https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap, monospace"
+
+[theme.sidebar]
+backgroundColor = "#162235"
+secondaryBackgroundColor = "#22324A"
+textColor = "#E6ECF4"
+primaryColor = "#3B7BEF"
+borderColor = "#2C3D57"

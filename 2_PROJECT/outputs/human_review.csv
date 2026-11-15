@@ -1,1 +1,4 @@
 patient_id,event,detail,extract_date,patient_id_duplicated
+P012,sex_changed,sex M -> F for P012; possible correction or identity conflict,2026-11-08,no
+P013,birth_date_changed,"birth_date 1980-03-01 -> 1980-03-11 for P013; possible correction, entry error, or wrong patient_id",2026-11-14,no
+P004,possible_patient_id_mixup,Patient P004’s sex and birth date both differ from their last trusted record dated 2026-11-14. Sex: M → F. Birth date: 1949-03-22 → 1952-08-14. Check whether this is the correct patient ID or a data-entry error.,2026-11-15,no

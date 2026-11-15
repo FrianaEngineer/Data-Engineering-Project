@@ -17,13 +17,18 @@ ITERATIONS = 200_000
 
 # permission -> what it allows
 PERMISSIONS = {
+    'page.home': 'Home page (your tasks)',
     'page.summary': 'Summary page',
     'page.daily': 'Daily patients page',
-    'page.gates': 'Gates & run page',
-    'page.results': 'Results & review page',
-    'page.admin': 'Admin page',
+    'page.gates': 'Gates & pipeline run page',
+    'page.issues': 'Rows to review page',
+    'page.audit': 'Audit trail page',
+    'page.report': 'Change report page',
+    'page.flags': 'Flags page',
+    'page.tools': 'Technical tools pages (run logs, ingest log, database queries)',
     'page.approvals': 'Approvals page (change requests)',
-    'page.cases': 'Coverage verification page',
+    'page.requests': 'My requests page (your change requests)',
+    'page.cases': 'Insurance changes page',
     'cases.view': 'see coverage verification cases and their log',
     'cases.verify': 'verify a coverage change, or send it back with a reason',
     'cases.resubmit': 'fix a coverage change that was sent back and resend it to the verifier',
@@ -48,15 +53,16 @@ PERMISSIONS = {
     'admin.tools': 'pipeline step logs, file changes, ingest log, day history and DuckDB queries',
 }
 
+# Only the Insurance Verifier records coverage decisions; the Admin submits and tracks forms like reception.
 ROLES = {
-    'admin': ('Admin', set(PERMISSIONS)),
-    'receptionist': ('Receptionist', {'page.daily', 'page.gates', 'page.results', 'page.approvals', 'page.cases',
-                                      'daily.view', 'daily.edit', 'run.status', 'issues.view', 'forms.attach',
-                                      'cases.view', 'cases.resubmit'}),
-    'verifier': ('Insurance Verifier', {'page.results', 'page.cases', 'report.coverage', 'forms.open', 'forms.verify',
+    'admin': ('Admin', set(PERMISSIONS) - {'cases.verify', 'forms.verify'}),
+    'receptionist': ('Receptionist', {'page.home', 'page.daily', 'page.gates', 'page.issues', 'page.requests',
+                                      'page.cases', 'daily.view', 'daily.edit', 'run.status', 'issues.view',
+                                      'changes.view', 'forms.attach', 'cases.view', 'cases.resubmit'}),
+    'verifier': ('Insurance Verifier', {'page.cases', 'page.report', 'report.coverage', 'forms.open', 'forms.verify',
                                         'cases.view', 'cases.verify'}),
     # The Audit Reviewer changes no data, but is the second person (checker) for an Admin's change request.
-    'auditor': ('Audit Reviewer', {'page.results', 'page.admin', 'page.approvals', 'page.cases', 'run.status',
+    'auditor': ('Audit Reviewer', {'page.approvals', 'page.audit', 'page.flags', 'page.cases', 'run.status',
                                    'audit.view', 'flags.view', 'runs.view', 'changes.approve', 'cases.view'}),
 }
 

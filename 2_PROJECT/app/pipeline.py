@@ -241,7 +241,7 @@ RULES = {
     'missing_required_column': ('The day file is missing a required column; the whole day is held.', 'Add the column.'),
     'batch_rejected': ('The whole day file was held.', 'Fix the column or row problem named in the detail.'),
     'coverage_unverified': ('A coverage change is waiting for the Insurance Verifier, so the row is held until it is verified.',
-                            'The Insurance Verifier verifies it on Coverage verification; the row is released when the pipeline reruns.'),
+                            'The Insurance Verifier verifies it on Insurance changes; the row is released when the pipeline reruns.'),
     're-added': ('Patient was discharged and is back the next day.',
                  'Check whether a day of data is missing or this is a real readmission. No row is held (YELLOW).'),
     'previous_row_quarantined': ("The patient's row the day before was held, so no change could be worked out.",

@@ -76,6 +76,24 @@ def _archived(con, archive_id):
                        [archive_id]).fetchone()
 
 
+# Locked rows that can go without approval: the extra copies of a duplicated patient ID when the patient is new
+# (on no earlier day), and what is kept of them is copies as stored, unchanged. Removing such a copy fixes the
+# duplicate without changing anything anyone relied on. A patient with earlier days still needs approval.
+def _free_copies(con, date, before, after):
+    i = DAY_COLUMNS.index('patient_id')
+    free = set()
+    for pid, n in Counter(v[i] for v, _ in before).items():
+        if n < 2 or not pid:
+            continue
+        if con.execute("SELECT 1 FROM daily_patients WHERE patient_id = ? AND batch_date < ? AND batch_date <> 'MISSING' "
+                       'LIMIT 1', [pid, date]).fetchone():
+            continue
+        kept = Counter(v for v, _ in after if v[i] == pid)
+        if kept and not kept - Counter(v for v, _ in before if v[i] == pid):
+            free.add(pid)
+    return free
+
+
 # What a change touches: (dates, {day file: its sha now, or None}, needs approval, rows before, rows after).
 def _scope(con, kind, p):
     if kind == 'write_day':
@@ -85,7 +103,9 @@ def _scope(con, kind, p):
         before = _stored(con, p['name'])
         after = _incoming(p['raw'])
         dates = {day[0], batch_date(parse_csv(p['raw'])[0])}
-        return dates, {p['name']: day[1]}, not _keeps(_locked(before), after), before, after
+        free = _free_copies(con, day[0], before, after)
+        locked = [(v, d) for v, d in _locked(before) if v[DAY_COLUMNS.index('patient_id')] not in free]
+        return dates, {p['name']: day[1]}, not _keeps(locked, after), before, after
     if kind == 'save_day':
         plan = store.plan_day(p['date'])
         name = plan['existing']
@@ -265,7 +285,46 @@ def preview(r):
             _, _, _, before, after = _scope(con, r['kind'], p)
         except ValueError:
             return None
-    old, new = Counter(v for v, _ in before), Counter(v for v, _ in after)
+    return row_changes([v for v, _ in before], [v for v, _ in after])
+
+
+# Rows (value tuples in DAY_COLUMNS order) that are in before but not after ('removed') and the other way
+# round ('added'), as a DataFrame with a change column then DAY_COLUMNS.
+def row_changes(before, after):
+    old, new = Counter(before), Counter(after)
     rows = [('removed', v) for v in (old - new).elements()] + [('added', v) for v in (new - old).elements()]
     df = pd.DataFrame([[c, *v] for c, v in rows], columns=['change'] + DAY_COLUMNS)
     return df.sort_values(['patient_id', 'change'], ascending=[True, False], kind='stable').reset_index(drop=True)
+
+
+# What saving a day's edited CSV would change, compared with the stored rows (None if the day isn't stored).
+def edit_preview(name, raw):
+    with store.connect() as con:
+        if _day(con, name) is None:
+            return None
+        before = _stored(con, name)
+    return row_changes([v for v, _ in before], [v for v, _ in _incoming(raw)])
+
+
+# The removed and added rows of row_changes() read as edits: a removed and an added row for the same patient
+# are one edited row, shown once with only the values that changed (patient, field, old value, new value).
+# A removed row with no added row for that patient was deleted; an added row with no removed row is new.
+# Returns a list of dicts with change ('edited', 'deleted' or 'added'), patient_id, field, old and new.
+def field_diff(df):
+    if df is None or df.empty:
+        return []
+    cols = [c for c in DAY_COLUMNS if c != 'patient_id']
+    removed = {p: g[DAY_COLUMNS].to_dict('records') for p, g in df[df['change'] == 'removed'].groupby('patient_id', sort=False)}
+    added = {p: g[DAY_COLUMNS].to_dict('records') for p, g in df[df['change'] == 'added'].groupby('patient_id', sort=False)}
+    whole = lambda r: ' · '.join(str(r[c]) for c in cols if str(r[c]).strip())
+    out = []
+    for pid in list(dict.fromkeys([*removed, *added])):
+        olds, news = removed.get(pid, []), added.get(pid, [])
+        for old, new in zip(olds, news):
+            out += [{'change': 'edited', 'patient_id': pid, 'field': c, 'old': old[c], 'new': new[c]}
+                    for c in cols if str(old[c]).strip() != str(new[c]).strip()]
+        out += [{'change': 'deleted', 'patient_id': pid, 'field': 'whole row', 'old': whole(r), 'new': ''}
+                for r in olds[len(news):]]
+        out += [{'change': 'added', 'patient_id': pid, 'field': 'whole row', 'old': '', 'new': whole(r)}
+                for r in news[len(olds):]]
+    return out

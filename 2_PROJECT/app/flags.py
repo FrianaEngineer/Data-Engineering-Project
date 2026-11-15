@@ -1,5 +1,5 @@
 # Persistent flag tracking: when the system flagged an issue, how long it stayed open, and how it was resolved.
-# Every patient issue a pipeline run raises (the cards on Results & review -> Rows to review: intake's held rows
+# Every patient issue a pipeline run raises (the cards on Rows to review: intake's held rows
 # and human-review flags, and scd_demo.py's coverage issue) is kept in DuckDB, keyed by patient, data date and
 # rule, so it survives app restarts and pipeline reruns (tables created in store.py):
 #   flags        one row per issue: first flagged, last seen, state, and how it was resolved
