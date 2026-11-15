@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Receptionist home (proposal)</title>
+<script src="./vendor/react.js"></script>
+<script src="./vendor/react-dom.js"></script>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#F3F5F8;color:#18212F;font-family:'IBM Plex Sans',system-ui,sans-serif;font-size:15px;line-height:1.5}
+a{color:#1F5FD1}a:hover{color:#163F8C}
+*{box-sizing:border-box}
+h1,h2,h3{margin:0;font-weight:600;letter-spacing:-0.01em}
+p{margin:0}
+.mono{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:13.5px}
+.muted{color:#566378}
+.nav{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:44px;padding:8px 12px;border:0;border-radius:8px;background:none;color:#D3DCE8;font:inherit;font-weight:500;text-align:left;cursor:pointer}
+.nav:hover{background:#22324A;color:#fff}
+.nav.on{background:#E9EFF8;color:#162235;font-weight:600}
+.navhead{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#93A4BC;padding:16px 12px 4px}
+.count{min-width:24px;height:24px;padding:0 7px;border-radius:12px;background:#F2B53A;color:#2B1D00;font-size:12.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.card{background:#fff;border:1px solid #DCE2EA;border-radius:12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 18px;border-radius:8px;border:1px solid #C2CBD7;background:#fff;color:#18212F;font:inherit;font-weight:600;cursor:pointer;white-space:nowrap}
+.btn:hover{background:#F2F5F9}
+.btn.primary{background:#1F5FD1;border-color:#1F5FD1;color:#fff}
+.btn.fix{background:#B42318;border-color:#B42318;color:#fff}
+.btn.sm{min-height:38px;padding:6px 14px;font-size:14px}
+.st{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;border-radius:999px;font-size:13px;font-weight:600;white-space:nowrap}
+.st svg{width:15px;height:15px;flex:none}
+.st.fix{background:#FDE7E4;color:#8A1C12}
+.st.wait{background:#FCEFCB;color:#5E4100}
+.st.ok{background:#DDF2E4;color:#0D5427}
+.st.info{background:#E1EAFB;color:#173F8A}
+.st.off{background:#E8ECF1;color:#3A4659}
+.alert{border:2px solid #D9483B;background:#FFF7F6;border-radius:12px;padding:20px 22px;display:flex;flex-direction:column;gap:14px}
+details.more summary{cursor:pointer;color:#1F5FD1;font-weight:600;min-height:36px;display:flex;align-items:center}
+.lbl{font-size:13px;font-weight:600;color:#3A4659}
+.iconbtn{position:relative;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:10px;border:1px solid #DCE2EA;background:#fff;color:#18212F;cursor:pointer}
+.badge{position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:#B42318;color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.row{display:flex;align-items:center;gap:16px;padding:14px 20px;border-top:1px solid #EDF0F4;flex-wrap:wrap}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; width: 100%; background: #F3F5F8">
+
+<aside style="flex: 1 1 236px; max-width: 100%; background: #162235; color: #E6ECF4; padding: 20px 12px; display: flex; flex-direction: column; gap: 2px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 0 8px 14px">
+<svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#3B7BEF"></rect><path d="M8 20h4l2-7 4 12 2-5h4" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<span style="font-weight: 600; font-size: 16px">Patient Pipeline</span>
+</div>
+<nav aria-label="Main menu" style="display: flex; flex-direction: column; gap: 2px">
+<button class="nav on" type="button" aria-current="page"><span>Home</span><span class="count">3</span></button>
+<button class="nav" type="button"><span>Daily patients</span></button>
+<button class="nav" type="button"><span>Insurance changes</span><span class="count">1</span></button>
+<button class="nav" type="button"><span>My requests</span></button>
+<button class="nav" type="button"><span>Rows to review</span></button>
+</nav>
+<div style="flex: 1"></div>
+<div style="border-top: 1px solid #2C3D57; padding: 14px 8px 0; display: flex; justify-content: space-between; align-items: center; gap: 8px">
+<div><div style="font-weight: 600">Marcus Lee</div><div style="font-size: 13px; color: #A9B8CC">Receptionist</div></div>
+<button class="btn sm" type="button" style="background: #22324A; color: #E6ECF4; border-color: #3A4C68">Sign out</button>
+</div>
+</aside>
+
+<main style="flex: 999 1 560px; min-width: 0; padding: 28px 36px 48px; display: flex; flex-direction: column; gap: 24px">
+<div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h1 style="font-size: 28px">Home</h1>
+<p class="muted">Your work for today, most urgent first.</p>
+</div>
+<div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap">
+<button class="btn sm" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><path d="M16 2v4"></path><path d="M8 2v4"></path><path d="M3 10h18"></path></svg>Data date: Nov 7 (latest)</button>
+<button class="iconbtn" type="button" aria-label="Notifications, 2 new"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg><span class="badge">2</span></button>
+</div>
+</div>
+
+<section aria-labelledby="tasks-h" style="display: flex; flex-direction: column; gap: 12px">
+<h2 id="tasks-h" style="font-size: 18px">Your tasks (3)</h2>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px">
+<div class="card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px; justify-content: space-between; border-color: #E9A9A2">
+<span class="st fix" style="align-self: flex-start"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg>Needs fixing</span>
+<p style="font-weight: 600; font-size: 16px">Insurance form C-103 was sent back</p>
+<button class="btn fix" type="button">Fix the form</button>
+</div>
+<div class="card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px; justify-content: space-between">
+<span class="st wait" style="align-self: flex-start"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>To do today</span>
+<p style="font-weight: 600; font-size: 16px">Enter today's roster (Nov 8)</p>
+<button class="btn primary" type="button">Add today's roster</button>
+</div>
+<div class="card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px; justify-content: space-between">
+<span class="st info" style="align-self: flex-start"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><path d="M12 8h.01"></path></svg>Waiting on someone else</span>
+<p style="font-weight: 600; font-size: 16px">Request CR-21 is waiting for an Admin</p>
+<button class="btn" type="button">View request</button>
+</div>
+</div>
+</section>
+
+<section class="alert" aria-labelledby="fix-h">
+<div style="display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center">
+<h2 id="fix-h" style="font-size: 19px; color: #8A1C12">Fix needed: insurance form C-103</h2>
+<span class="st fix"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg>Needs fixing</span>
+</div>
+<p><span class="mono">P-1003</span> · Commercial → Medicare · changed on Nov 7</p>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px">
+<div style="display: flex; flex-direction: column; gap: 4px"><span class="lbl">What's wrong</span><p style="font-weight: 600">The effective date doesn't match.</p><p class="muted">Ana Gomez: “Form says Nov 1; the roster shows Commercial through Nov 6.”</p></div>
+<div style="display: flex; flex-direction: column; gap: 4px"><span class="lbl">What to do</span><p>Set the effective date to <strong>Nov 7 or later</strong>, or correct the roster if the change happened on another day.</p></div>
+</div>
+<div style="display: flex; gap: 10px; flex-wrap: wrap">
+<button class="btn fix" type="button">Fix the form</button>
+<button class="btn" type="button">Correct the roster instead</button>
+</div>
+<details class="more"><summary>More information</summary><p class="muted" style="max-width: 760px">Until it is verified, P-1003's rows from Nov 7 stay in the roster but are held out of bronze, gold and the coverage history. After you fix it, you'll say what you changed and send it back to the Insurance Verifier.</p></details>
+</section>
+
+<section class="card" aria-labelledby="ins-h" style="overflow: hidden">
+<div style="padding: 18px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h2 id="ins-h" style="font-size: 18px">Your insurance changes</h2>
+<p class="muted" style="font-size: 14px">1 Submit a form → 2 Insurance Verifier reviews → 3 Verified</p>
+</div>
+<button class="btn primary sm" type="button">Submit a new form</button>
+</div>
+<div class="row" style="background: #FFF7F6"><span class="mono" style="width: 64px">C-103</span><span class="mono" style="width: 64px">P-1003</span><span style="flex: 1; min-width: 180px">Commercial → Medicare</span><span class="st fix"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg>Needs fixing</span><span class="muted" style="width: 170px; font-size: 14px">Next: fix the date</span><button class="btn fix sm" type="button">Fix</button></div>
+<div class="row"><span class="mono" style="width: 64px">C-104</span><span class="mono" style="width: 64px">P-1007</span><span style="flex: 1; min-width: 180px">Commercial → Medicaid</span><span class="st wait"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>With the verifier</span><span class="muted" style="width: 170px; font-size: 14px">Sent Nov 6. Nothing to do</span><span style="width: 62px"></span></div>
+<div class="row"><span class="mono" style="width: 64px">C-102</span><span class="mono" style="width: 64px">P-1011</span><span style="flex: 1; min-width: 180px">Self-pay → Medicaid</span><span class="st ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m8 12 3 3 5-6"></path></svg>Verified</span><span class="muted" style="width: 170px; font-size: 14px">Nov 6</span><span style="width: 62px"></span></div>
+<div style="padding: 14px 20px; border-top: 1px solid #EDF0F4"><button class="btn sm" type="button">See all cases and history</button></div>
+</section>
+
+<section class="card" aria-labelledby="req-h" style="overflow: hidden">
+<div style="padding: 18px 20px"><h2 id="req-h" style="font-size: 18px">Your change requests</h2></div>
+<div class="row"><span class="mono" style="width: 64px">CR-21</span><span style="flex: 1; min-width: 200px">Nov 5 · P-1002 region East → North</span><span class="st wait"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>Waiting for an Admin</span><button class="btn sm" type="button">Withdraw</button></div>
+<div class="row"><span class="mono" style="width: 64px">CR-19</span><span style="flex: 1; min-width: 200px">Nov 2 · P-1001 admission type</span><span class="st ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m8 12 3 3 5-6"></path></svg>Approved</span><span style="width: 104px"></span></div>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1180}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
