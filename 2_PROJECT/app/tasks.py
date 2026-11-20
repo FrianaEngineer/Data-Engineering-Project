@@ -94,6 +94,16 @@ def duplicate_options(df, pid, new_id):
     return out
 
 
+# A day's rows with one patient's rows replaced by their edited rows (fewer if some were deleted, more if added):
+# they go where the patient's first row was, and every other row keeps its place. mine: True for that patient's
+# rows in day.
+def put_back(day, mine, edited):
+    mine = list(mine)
+    rest = day[[not m for m in mine]]
+    before = sum(1 for m in mine[:mine.index(True)] if not m) if True in mine else len(rest)
+    return pd.concat([rest.iloc[:before], edited, rest.iloc[before:]], ignore_index=True)
+
+
 # Whole days since a timestamp (a case waiting, a request open).
 def days_waiting(since, now=None):
     if since is None or pd.isna(since):

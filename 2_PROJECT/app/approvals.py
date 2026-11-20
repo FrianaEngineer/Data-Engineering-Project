@@ -11,13 +11,14 @@
 # run_date values in the incoming file, so writing today's date into an old row doesn't unlock it.
 from collections import Counter
 from datetime import datetime
-import json
+import json, re
 
 import pandas as pd
 
 import store
 from store import DAY_COLUMNS, parse_csv, batch_date
 import auth
+import coverage_cases
 
 APPROVER = {'receptionist': 'admin', 'admin': 'auditor'}
 KINDS = {'write_day': 'Edit a day', 'save_day': 'Add or replace a day', 'archive_day': 'Archive a day',
@@ -174,12 +175,23 @@ def needs_approval(kind, payload):
         return _scope(con, kind, payload)[2]
 
 
+# The patient part of a request's ID (CASE_<this>_<day's date>): the patient whose rows the request changes, or the
+# first of them and how many others ('P001+2': P001 and 2 more), or 'DAY' when no patient's rows change.
+# Characters other than letters, digits and '-' are dropped from an ID typed into a row.
+def request_patients(before, after):
+    changed = row_changes([v for v, _ in before], [v for v, _ in after])
+    pids = sorted({p for p in (re.sub(r'[^A-Za-z0-9-]', '', x) for x in changed['patient_id']) if p})
+    if not pids:
+        return 'DAY'
+    return pids[0] + (f'+{len(pids) - 1}' if len(pids) > 1 else '')
+
+
 # Saves the change now (('saved', what save returns)) when it only touches rows entered today; otherwise
 # records a request (('requested', request id)). Raises ValueError for a change that can't be made.
 def change(kind, payload, summary, user):
     _validate(kind, payload)
     with store.connect() as con:
-        dates, base, approval, _, _ = _scope(con, kind, payload)
+        dates, base, approval, before, after = _scope(con, kind, payload)
     waiting = [r for d in dates for r in pending_for(d)]
     if waiting:
         r = waiting[0]
@@ -189,8 +201,8 @@ def change(kind, payload, summary, user):
         return 'saved', _apply(kind, payload, '')
     if user['role'] not in APPROVER:
         raise ValueError(f'{auth.role_label(user["role"])} can\'t request changes.')
-    rid = f'CR_{datetime.now():%Y%m%d_%H%M%S_%f}'
     with store.connect() as con:
+        rid = store.new_case_id(con, request_patients(before, after), min(dates))
         con.execute('''INSERT INTO change_requests (request_id, kind, summary, payload, dates, base, requested_by,
                        requested_name, requested_role, requested_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                     [rid, kind, summary, json.dumps(payload), json.dumps(sorted(dates)), json.dumps(base),
@@ -261,6 +273,7 @@ def reject(rid, user, note):
     if not (note or '').strip():
         raise ValueError('Say why it is rejected.')
     _decide(rid, user, 'rejected', note)
+    coverage_cases.cancel_for_request(rid, user, 'rejected')
     with store.connect() as con:
         store._log(con, 'change rejected', ', '.join(json.loads(r['dates'])),
                    f'{rid}: {r["summary"]}; requested by {r["requested_name"]}, rejected by {user["name"]}: {note.strip()}')
@@ -271,6 +284,7 @@ def withdraw(rid, user):
     if r is None or r['status'] != 'pending' or r['requested_by'] != user['username']:
         raise ValueError(f'{rid} can\'t be withdrawn by you.')
     _decide(rid, user, 'withdrawn', 'withdrawn by the requester')
+    coverage_cases.cancel_for_request(rid, user, 'withdrawn')
 
 
 def requests(where='', params=()):

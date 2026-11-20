@@ -7,6 +7,7 @@
 from html import escape
 import re
 
+import pandas as pd
 import streamlit as st
 
 CSS = """
@@ -24,7 +25,7 @@ h1 {font-size: 28px !important; font-weight: 600 !important; letter-spacing: -0.
 .pp-lbl {font-size: 13px; font-weight: 600; color: #3A4659; display: block; margin-bottom: 2px}
 .pp-muted {color: #566378}
 .pp-small {font-size: 14px}
-.pp-mono {font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 13.5px; overflow-wrap: anywhere}
+.pp-mono {font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 13.5px; white-space: nowrap}
 .pp-title {font-weight: 600; font-size: 16px; margin: 0; overflow-wrap: anywhere}
 .pp-h2fix {font-size: 19px; font-weight: 600; color: #8A1C12; margin: 0; overflow-wrap: anywhere}
 .pp-stat {display: flex; flex-direction: column; gap: 6px}
@@ -32,9 +33,10 @@ h1 {font-size: 28px !important; font-weight: 600 !important; letter-spacing: -0.
 .pp-stat .v {font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.1}
 .pp-stat .s {color: #566378; font-size: 13px}
 .pp-check {display: flex; gap: 8px; align-items: flex-start; margin: 0 0 8px}
-.pp-diff {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid #DCE2EA;
-          border-radius: 10px; overflow: hidden; background: #fff}
-.pp-diff div {padding: 10px 14px; border-top: 1px solid #EDF0F4; overflow-wrap: anywhere}
+.pp-diff {display: grid; grid-template-columns: max-content max-content minmax(9em, 1fr) minmax(9em, 1fr);
+          border: 1px solid #DCE2EA; border-radius: 10px; overflow-x: auto; background: #fff}
+.pp-diff div {padding: 10px 14px; border-top: 1px solid #EDF0F4; overflow-wrap: normal; word-break: normal}
+.pp-diff .pp-mono {white-space: nowrap}
 .pp-diff .h {background: #F4F6F9; font-size: 13px; font-weight: 600; color: #3A4659; border-top: 0}
 .pp-diff .old {background: #FDF0EE}
 .pp-diff .new {background: #EEF8F1; font-weight: 600}
@@ -57,6 +59,17 @@ h1 {font-size: 28px !important; font-weight: 600 !important; letter-spacing: -0.
 [class*="st-key-uiok_"] button:hover {background: #115C2F; border-color: #115C2F; color: #fff}
 [class*="st-key-uino_"] button {background: #fff; color: #A3261B; border-color: #E3B5AF}
 [data-testid="stSidebarNav"] a[aria-current="page"] span {font-weight: 600}
+/* Read-only tables (ui.show). Text wraps only between whole words, never inside one; short values (dates, IDs,
+   numbers, statuses) are made unbreakable by show(). Columns take the room their contents need, and a table still
+   too wide for the page scrolls sideways inside its own box instead of squeezing the text. */
+[data-testid="stTable"], [data-testid="stTable"] > div {overflow-x: auto}
+[data-testid="stTable"] table {width: 100%; table-layout: auto}
+[data-testid="stTable"] th, [data-testid="stTable"] td {white-space: normal; overflow-wrap: normal; word-break: normal;
+    hyphens: manual; vertical-align: top; font-size: 14px; line-height: 1.4; padding: 6px 10px !important}
+[data-testid="stTable"] th {font-weight: 600; color: #3A4659}
+[data-testid="stTable"] td [data-testid="stMarkdownContainer"], [data-testid="stTable"] th [data-testid="stMarkdownContainer"],
+[data-testid="stTable"] td p, [data-testid="stTable"] th p {display: block; max-width: none;
+    overflow-wrap: normal !important; word-break: normal !important}
 """
 
 _PATHS = {
@@ -70,6 +83,88 @@ _PATHS = {
 # The run status a pill shows for each pipeline status.
 RUN_PILL = {'GREEN': ('ok', 'gold released'), 'YELLOW': ('wait', 'gold released, check the audit trail'),
             'RED': ('fix', 'gold not updated'), 'FAILED': ('fix', 'gold not rebuilt')}
+
+
+# ---------------------------------------------------------------- tables
+SHOW_ROWS = 15          # a longer table scrolls up and down inside a box of about this many rows
+SHOW_MAX = 1000         # rows drawn at most (a query can return many more); the caption says so
+
+
+SHORT = 22             # a value this long or shorter (a date, ID, number, status) is never broken across lines
+NBSP, NB_HYPHEN = '\u00a0', '\u2011'
+
+
+# A cell as shown: a hyphen between letters or digits never starts a new line (so 2026-11-15 or CASE_P001_2026-11-06
+# stay whole, even inside a note), and a short value keeps its spaces from breaking too ("✅ Checked", "2026-11-15
+# 10:36"). Longer text wraps between words. Only what is drawn changes; the data and downloads are untouched.
+def _cell(v):
+    if v is None or (not isinstance(v, (list, dict, tuple, set)) and pd.isna(v)):
+        return ''
+    if isinstance(v, float):
+        v = f'{v:g}'
+    elif isinstance(v, pd.Timestamp):
+        v = str(v)[:19]
+    if not isinstance(v, str):
+        return v
+    v = re.sub(r'(?<=\w)-(?=\w)', NB_HYPHEN, v)
+    return v.replace(' ', NBSP) if len(v) <= SHORT else v
+
+
+# A read-only table that stays readable: text wraps only between whole words, and dates, IDs, numbers and short
+# statuses stay on one line (_cell); a table too wide for the page scrolls sideways inside its own box. Column names
+# are shown with spaces for underscores. A table longer than SHOW_ROWS rows scrolls up and down inside its own box.
+# Takes the same arguments as st.dataframe for the calls it replaced: width is ignored, and the help texts in a
+# column_config are listed under the table (a wrapped table has no header tooltips). where: a column or container
+# to draw in. The index is shown when it means something (hide_index not True and not a plain 0, 1, 2 ...).
+def show(data, hide_index=None, width=None, column_config=None, where=None, height=None):
+    df = data.copy() if isinstance(data, pd.DataFrame) else pd.DataFrame(data)
+    box = where or st
+    if df.empty:
+        box.caption('none')
+        return df
+    if hide_index is not True and not isinstance(df.index, pd.RangeIndex):
+        df = df.reset_index()
+    shown = df.head(SHOW_MAX).astype(object).map(_cell)
+    shown.columns = [str(c).replace('_', ' ') for c in shown.columns]
+    if shown.columns.duplicated().any():
+        shown.columns = [str(c) for c in df.columns]
+    rows = height or (SHOW_ROWS if len(shown) > SHOW_ROWS else None)
+    holder = box.container(height=int(rows * 38 + 48)) if rows else box.container()
+    holder.table(shown, hide_index=True, border='horizontal')
+    if len(df) > SHOW_MAX:
+        box.caption(f'Showing the first {SHOW_MAX} of {len(df)} rows.')
+    helps = [(str(c).replace('_', ' '), cfg.get('help')) for c, cfg in (column_config or {}).items()
+             if isinstance(cfg, dict) and cfg.get('help')]
+    if helps:
+        with box.expander('What the columns mean'):
+            st.markdown('\n'.join(f'- **{c}**: {h}' for c, h in helps))
+    return df
+
+
+# Editable tables can't wrap their cells, so each column gets a width that fits its label and its longest value
+# (up to 420px), and a readable label (underscores as spaces). Columns are never squeezed below that: an editor
+# wider than the page scrolls sideways inside itself, so no value is cut short. cfg: the editor's column_config,
+# kept and extended; a column it already gives a width keeps it.
+def fit_editor(df, cfg=None, labels=None):
+    cfg = dict(cfg or {})
+    want = {}
+    for c in df.columns:
+        label = (labels or {}).get(c, str(c).replace('_', ' '))
+        vals = df[c].head(50)
+        if vals.dtype == bool:
+            want[c] = (label, 64)
+            continue
+        longest = max([len(str(v)) for v in vals if v is not None and not (isinstance(v, float) and pd.isna(v))] + [0])
+        want[c] = (label, max(64, min(420, 8.5 * max(len(label), longest) + 36)))
+    for c, (label, w) in want.items():
+        conf = cfg.get(c)
+        conf = dict(conf) if isinstance(conf, dict) else {}
+        if 'width' not in conf or conf['width'] in (None, ''):
+            conf['width'] = int(w)
+        if conf.get('label') in (None, '', c):
+            conf['label'] = label
+        cfg[c] = conf
+    return cfg
 
 
 def inject():

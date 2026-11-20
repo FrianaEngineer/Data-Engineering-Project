@@ -233,12 +233,15 @@ def clean(df, drop=()):
 # stand out. run_date is read-only: saving keeps it for rows already there and gives a new row today's date, so
 # a row added late to an earlier day shows when it was entered. Before saving, the edits are listed one per
 # changed value (old → new), each deleted or added row once. Saving replaces the day in the database; the old
-# version goes to its history.
-def day_editor(name, key, add_columns=(), mark=None, source='edited in app'):
-    df, malformed = store.read_day(name)
+# version goes to its history. only: a patient ID; the table then shows only that patient's rows, and saving puts
+# them back where they were in the day, every other row unchanged.
+def day_editor(name, key, add_columns=(), mark=None, source='edited in app', only=None):
+    full, malformed = store.read_day(name)
     for c in add_columns:
-        if c not in df.columns:
-            df[c] = ''
+        if c not in full.columns:
+            full[c] = ''
+    mine = full['patient_id'].fillna('').str.strip() == only if only and 'patient_id' in full.columns else None
+    df = full[mine].copy() if mine is not None else full.copy()
     flag, drop = '⚠ needs fixing', 'delete'
     if mark:
         df.insert(0, flag, [mark(r) for _, r in df.iterrows()])
@@ -254,10 +257,14 @@ def day_editor(name, key, add_columns=(), mark=None, source='edited in app'):
                                                      help='When the row was entered. A new row gets today\'s date on save.')
     if mark:
         cfg[flag] = st.column_config.TextColumn(flag, disabled=True)
-    st.caption('Click a cell to change its value. Tick **delete** to remove a row. Add a row at the bottom of the table.')
-    edited = st.data_editor(df, key=key, num_rows='dynamic', width='stretch', hide_index=True, column_config=cfg)
-    edited = edited[~edited[drop].fillna(False).astype(bool)]
-    raw = clean(edited, [flag, drop]).to_csv(index=False)
+    st.caption((f'Only {only}\'s rows are shown; the rest of {name} stays as it is. ' if mine is not None else '')
+               + 'Click a cell to change its value. Tick **delete** to remove a row. Add a row at the bottom of the table.')
+    edited = st.data_editor(df, key=key, num_rows='dynamic', width='stretch', hide_index=True,
+                            column_config=ui.fit_editor(df, cfg))
+    edited = clean(edited[~edited[drop].fillna(False).astype(bool)], [flag, drop])
+    if mine is not None:
+        edited = tasks.put_back(clean(full), mine.to_numpy(), edited)
+    raw = edited.to_csv(index=False)
     diff = approvals.field_diff(approvals.edit_preview(name, raw))
     if diff:
         st.markdown(f'**Changes to save** ({len(diff)})')
@@ -282,6 +289,32 @@ def day_editor(name, key, add_columns=(), mark=None, source='edited in app'):
 # merged into one; copies that differ in one column hold a mistyped value, so the wrong copy is deleted;
 # copies that share only the ID are different people, so one gets a new patient ID. Anything in between
 # offers both. At least one copy always stays. Saving replaces the day; the old version goes to its history.
+# For duplicate copies that disagree on coverage: the coverage already recorded for the patient before this day,
+# and which copy can be kept without a coverage change (a Health Insurance Change Form). Keeping the copy that
+# matches the record changes nothing; a new patient has no record, so either copy can go without a form.
+# Returns markdown, or None when the copies agree on coverage.
+def duplicate_coverage_note(name, pid, rows):
+    if 'coverage_type' not in rows.columns:
+        return None
+    covs = [c for c in dict.fromkeys(rows['coverage_type'].fillna('').str.strip()) if c]
+    if len(covs) < 2:
+        return None
+    date = next((d for d, names in store.files_by_date().items() if name in names), None)
+    rec = coverage_cases.recorded_coverage(pid, date) if date else None
+    if rec is None:
+        return (f'**{pid} is a new patient:** no coverage is recorded for them before {date}, so keeping either copy '
+                '(' + ' or '.join(covs) + ') is not a coverage change and needs no insurance change form.')
+    cov, seen = rec
+    others = [c for c in covs if c != cov]
+    text = f'**Coverage already recorded for {pid}: {cov}** (their row on {seen}). '
+    if cov in covs:
+        return text + (f'Keeping the {cov} copy changes nothing. Keeping the ' + ' or '.join(others) + ' copy is a '
+                       'coverage change: it needs an insurance change form and is held until the Insurance Verifier '
+                       'verifies it.')
+    return text + ('Neither copy matches it, so keeping either one is a coverage change that needs an insurance '
+                   'change form.')
+
+
 def duplicate_fixer(name, pid, key):
     df, malformed = store.read_day(name)
     rows = df[df['patient_id'].fillna('').str.strip() == pid]
@@ -300,12 +333,16 @@ def duplicate_fixer(name, pid, key):
         actions, how = ['delete', 'new_id'], (f'The copies differ in {", ".join(differ)}. Delete the wrong copy, or if '
                                               'it is a different person, give it a new patient ID.')
     st.markdown(f'**Resolve duplicate** · {how}')
+    note = duplicate_coverage_note(name, pid, rows)
+    if note:
+        st.info(note)
     if malformed:
         st.warning(f'{len(malformed)} malformed row(s) in {name} will be dropped on save: '
                    + ' | '.join(','.join(f) for f in malformed))
-    picked = st.data_editor(rows.assign(select=False)[['select'] + list(df.columns)], key=f'{key}_pick',
-                            hide_index=True, width='stretch', disabled=list(df.columns),
-                            column_config={'select': st.column_config.CheckboxColumn('select', default=False)})
+    pick_df = rows.assign(select=False)[['select'] + list(df.columns)]
+    picked = st.data_editor(pick_df, key=f'{key}_pick', hide_index=True, width='stretch', disabled=list(df.columns),
+                            column_config=ui.fit_editor(pick_df, {'select': st.column_config.CheckboxColumn(
+                                'select', default=False)}))
     chosen = list(picked.index[picked['select']])
     keeps_one = 0 < len(chosen) < len(rows)
 
@@ -368,7 +405,7 @@ def day_table(date, key, prev=None, prev_label='', default_prefill=True):
         base = pd.DataFrame(columns=DAY_COLUMNS)
     base['extract_date'] = pd.Timestamp(date).date().isoformat()
     edited = st.data_editor(base, key=f'{key}_{date}_{pick[:4]}', num_rows='dynamic', width='stretch',
-                            hide_index=True, column_config=column_config(base))
+                            hide_index=True, column_config=ui.fit_editor(base, column_config(base)))
     df = clean(edited)
     df['extract_date'] = pd.Timestamp(date).date().isoformat()
     return df
@@ -500,6 +537,9 @@ def stays_as_of(adm, date):
     return adm, pd.to_numeric(adm['length_of_stay'], errors='coerce')
 
 
+SUMMARY_CARD_HEIGHT = 270  # every Summary card, number or chart, is this tall
+
+
 def page_summary():
     run = store.latest_run()
     source = st.radio('Show', ['Latest pipeline run', 'Last released gold (DuckDB)'], horizontal=True, key='summary_src')
@@ -545,46 +585,59 @@ def page_summary():
     open_stays = int(los.isna().sum())
     st.caption(f'As of **{date}** (change it with **Data date** at the top). Release status is from the latest run.')
 
-    c = st.columns(4)
-    with c[0].container(border=True):
-        hero('Release status', f'{STATUS_ICON.get(status, "")} {status or "—"}', f'run finished {str(when).replace("T", " ")[:16]}' if when else 'no app run yet',
-             STATUS_COLOR.get(status))
-    with c[1].container(border=True):
-        hero('Gold admissions', len(adm), f'admitted by {date}')
-    with c[2].container(border=True):
-        hero('Patients', pat['patient_id'].nunique(), 'with a gold admission')
-    with c[3].container(border=True):
-        hero('In hospital', open_stays, f'on {date}')
+    # Ten cards of one size in a three-column grid: four headline numbers, then six charts. A number card has
+    # no chart, so its content is centred in the card.
+    def release():
+        hero('Release status', f'{STATUS_ICON.get(status, "")} {status or "—"}',
+             f'run finished {str(when).replace("T", " ")[:16]}' if when else 'no app run yet', STATUS_COLOR.get(status),
+             size='2.6rem')
 
-    row1, row2 = st.columns(3), st.columns(3)
-    with row1[0].container(border=True, height=250):
+    def avg_stay():
         hero('Avg length of stay', f'{los.mean():.1f} days' if los.notna().any() else '—',
              f'{int(los.notna().sum())} discharged before {date} · min {los.min():.0f} · max {los.max():.0f} · by type below'
              if los.notna().any() else 'no discharged stays yet')
         by_type = adm.assign(los=los).dropna(subset=['los']).groupby('admission_type')['los'].mean().round(1)
         if len(by_type):
             bar_chart(by_type.index.tolist(), by_type.tolist(), 'days avg')
-    with row1[1].container(border=True, height=250):
+
+    def coverage():
         cov = pat['coverage_type'].value_counts().reindex(ALLOWED['coverage_type']).fillna(0).astype(int)
         changed = pipeline.read_json('outputs/coverage_summary.json').get('patients_who_changed_coverage')
         hero('Coverage', f'{cov.idxmax()}', f'most common · {changed} changed coverage' if changed is not None else 'most common')
         bar_chart(cov.index.tolist(), cov.tolist(), 'patients')
-    with row1[2].container(border=True, height=250):
+
+    def admission_type():
         types = adm['admission_type'].value_counts().reindex(ALLOWED['admission_type']).fillna(0).astype(int)
         hero('Admission type', counts_text(types), 'admissions by type', size='1.1rem')
         bar_chart(types.index.tolist(), types.tolist(), 'admissions')
-    with row2[0].container(border=True, height=250):
-        sex = pat['sex'].value_counts().reindex(['M', 'F']).fillna(0).astype(int).rename({'M': 'Male', 'F': 'Female'})
-        hero('Sex', counts_text(sex), 'patients with a gold admission', size='1.3rem')
-        bar_chart(sex.index.tolist(), sex.tolist(), 'patients')
-    with row2[1].container(border=True, height=250):
+
+    def sex():
+        n = pat['sex'].value_counts().reindex(['M', 'F']).fillna(0).astype(int).rename({'M': 'Male', 'F': 'Female'})
+        hero('Sex', counts_text(n), 'patients with a gold admission', size='1.3rem')
+        bar_chart(n.index.tolist(), n.tolist(), 'patients')
+
+    def facility():
         f = adm['facility_id'].map(lambda x: names.get(x, x or 'blank')).value_counts()
         hero('Facility', f'{len(f)}', 'facilities · admissions per facility')
         bar_chart(f.index.tolist(), f.tolist(), 'admissions')
-    with row2[2].container(border=True, height=250):
+
+    def region():
         reg = pat['region'].value_counts().reindex(ALLOWED['region']).fillna(0).astype(int)
         hero('Region', f'{reg.idxmax()}', 'most patients · patients per region')
         bar_chart(reg.index.tolist(), reg.tolist(), 'patients')
+
+    number = lambda title, value, sub: lambda: hero(title, value, sub, size='2.6rem')
+    cards = [(release, True), (number('Gold admissions', len(adm), f'admitted by {date}'), True),
+             (number('Patients', pat['patient_id'].nunique(), 'with a gold admission'), True),
+             (number('In hospital', open_stays, f'on {date}'), True),
+             (avg_stay, False), (coverage, False), (admission_type, False), (sex, False), (facility, False),
+             (region, False)]
+    for start in range(0, len(cards), 3):
+        cols = st.columns(3)
+        for col, (draw, centred) in zip(cols, cards[start:start + 3]):
+            with col.container(border=True, height=SUMMARY_CARD_HEIGHT,
+                               vertical_alignment='center' if centred else 'top'):
+                draw()
 
     if run:
         st.divider()
@@ -616,7 +669,7 @@ def daily_snapshot():
     if df.empty:
         st.caption('No patients on this date.')
     else:
-        st.dataframe(df, hide_index=True, width='stretch',
+        ui.show(df, hide_index=True, width='stretch',
                      column_config={'Age': st.column_config.NumberColumn('Age', help='Age on the selected date'),
                                     'Previous admissions': st.column_config.NumberColumn(
                                         'Previous admissions', help='Earlier stays up to the selected date')})
@@ -670,7 +723,7 @@ def page_daily():
                 date = store.batch_date(df)
                 with st.container(border=True):
                     st.markdown(f'**{up.name}**')
-                    st.dataframe(df, hide_index=True, width='stretch')
+                    ui.show(df, hide_index=True, width='stretch')
                     if date == MISSING:
                         st.error('No valid extract_date in this file, so it can\'t be placed on a day. Add extract_date '
                                  'and upload again. The other files can still be saved.')
@@ -715,7 +768,7 @@ def page_daily():
             if auth.can('daily.edit'):
                 day_editor(name, f'view_{name}')
             else:
-                st.dataframe(store.read_day(name)[0], hide_index=True, width='stretch')
+                ui.show(store.read_day(name)[0], hide_index=True, width='stretch')
             run = store.latest_run()
             if run and auth.can('changes.view'):
                 st.divider()
@@ -776,7 +829,7 @@ def page_historical():
         plan.append({'date': date, 'rows': n, 'from': name, 'saved as': p['file_name'],
                      'action': p['error'] or ('replaces existing' if p['existing'] else
                                               f'before day 1: renumber +{p["shift"]}' if p['shift'] else 'new')})
-    st.dataframe(pd.DataFrame(plan), hide_index=True, width='stretch')
+    ui.show(pd.DataFrame(plan), hide_index=True, width='stretch')
     replace = st.checkbox('Replace days that already exist', key='hist_replace')
     renumber = st.checkbox('Allow renaming every day file when a date is before day 1', key='hist_renum')
     if st.button(f'Ingest {len(batches)} day(s)', type='primary', key='hist_go'):
@@ -796,7 +849,7 @@ def fix_dates(g):
         cols = st.columns(len(names))
         for col, n in zip(cols, names):
             col.caption(n)
-            col.dataframe(store.read_day(n)[0], hide_index=True, width='stretch')
+            ui.show(store.read_day(n)[0], hide_index=True, where=col)
         if not auth.can('day.archive'):
             st.info('Archiving a whole day needs an Admin. Ask an Admin to keep the right day and archive the other.')
             continue
@@ -837,7 +890,7 @@ def archived_days():
         if arch.empty:
             st.caption('none')
             return
-        st.dataframe(arch.drop(columns=['archive_id']), hide_index=True, width='stretch')
+        ui.show(arch.drop(columns=['archive_id']), hide_index=True, width='stretch')
         pick = st.selectbox('Restore', arch['archive_id'], key='restore_pick',
                             format_func=lambda a: f'{arch.set_index("archive_id").loc[a, "file_name"]} · '
                                                   f'{arch.set_index("archive_id").loc[a, "batch_date"]}')
@@ -878,7 +931,7 @@ def page_gates():
 
     st.divider()
     st.subheader('Run the full pipeline')
-    st.dataframe(pd.DataFrame([{'step': n, 'script': s, 'does': w, 'needs': ', '.join(nd), 'builds gold': core}
+    ui.show(pd.DataFrame([{'step': n, 'script': s, 'does': w, 'needs': ', '.join(nd), 'builds gold': core}
                                for n, s, w, nd, core in pipeline.STEPS]), hide_index=True, width='stretch')
     st.caption('If a step fails, only the steps that need it are skipped; the rest still run so you get as much output as possible. '
                'Gold is released only when every "builds gold" step succeeds.')
@@ -959,12 +1012,13 @@ def table(rows, note=None):
         meaning = df[note].map(lambda r: pipeline.explain(r)[0])
         todo = df[note].map(lambda r: pipeline.explain(r)[1])
         df = df.assign(meaning=meaning, what_to_do=todo)
-    st.dataframe(df, hide_index=True, width='stretch')
+    ui.show(df, hide_index=True, width='stretch')
     return df
 
 
-# One card per patient issue (held rows and human-review flags merged), each with an inline editor
-# for the source day file. The underlying records are shown unchanged at the bottom.
+# Every patient issue of the run (held rows and human-review flags merged) in one table: one line per field the
+# issue is about, with the last trusted date and value next to the incoming one. Picking a patient narrows the whole
+# page to them. The fix actions for one issue are under the table. The underlying records are at the bottom.
 def rows_to_review(run):
     if 'readmit_pending' in st.session_state:
         run_confirmed_readmission()
@@ -975,100 +1029,143 @@ def rows_to_review(run):
     ran = run.get('day_files') or {}
     now = {d: (sha, at) for d, sha, at in store.query('SELECT batch_date, sha256, ingested_at FROM day_files').values.tolist()}
     edited = {d: at for d, (sha, at) in now.items() if d in ran and ran[d] != sha}
-    held_n = sum(i['held'] for i in found)
     st.markdown(
         'Each issue below is **one daily row** for one patient. A held row is kept out of bronze and gold, '
         'but the patient\'s other valid daily rows and admissions are still included, and the held day still '
         'counts toward their stay. A row marked *released* only needs a look; nothing was held. A coverage-history '
         'issue is about the patient\'s whole history (*all days*).')
+    pick = 'All patients'
     if not found:
         st.success('No patient issues in this run.')
     else:
-        c = st.columns(3)
-        c[0].metric('Issues', len(found))
-        c[1].metric('Rows held', held_n)
-        c[2].metric('Patients', len({i['patient_id'] for i in found}))
         patients = sorted({i['patient_id'] for i in found})
         if st.session_state.get('issue_patient') not in ['All patients'] + patients:
             st.session_state.pop('issue_patient', None)
-        pick = st.selectbox('Patient', ['All patients'] + patients, key='issue_patient') if len(patients) > 1 else 'All patients'
-        for n, i in enumerate(found):
-            if pick != 'All patients' and i['patient_id'] != pick:
-                continue
-            with st.container(border=True):
-                badge = ('⛔ Kept out of coverage history' if i['check'] == 'scd' else
-                         f'⛔ Row held' + (f' ({i["held_copies"]} copies)' if i['held_copies'] > 1 else '')
-                         if i['held'] else '⚠️ Released — check only')
-                st.markdown(f'**{i["patient_id"]} · {i["date"]}** · {badge} · `{i["rule"]}`'
-                            + (f' · {i["file"]}' if i['file'] else ''))
-                f = tracked.get(flags.key(i['patient_id'], i['date'], i['rule']))
-                if f:
-                    st.caption(f'🕒 First flagged {str(f["first_flagged_at"])[:16]} · '
-                               + (f'reopened {str(f["opened_at"])[:16]} · ' if f['opened_at'] != f['first_flagged_at'] else '')
-                               + 'open for ' + flags.open_for_text(f['opened_at']))
-                saved = edited.get(i['date'])
-                if saved is not None:
-                    st.info(f'✏️ {i["file"] or "This day"} was changed at {str(saved)[:16]}, after this run. The issue stays '
-                            'listed until the pipeline checks the day again; if the change fixed it, the flag is then resolved.')
-                    if auth.can('pipeline.run') and st.button('Run the pipeline now to re-check', key=f'recheck_{n}',
-                                                              type='primary'):
-                        auth.require('pipeline.run')
-                        rerun_checks(f'{i["file"]} was corrected')
-                st.markdown(i['explanation'])
-                st.markdown(f'**To correct:** {i["correction"]}')
-                if i['values']:
-                    st.caption('Values in the held row: ' + ' · '.join(
-                        f'{k} {v or "(blank)"}' for k, v in i['values'][0].items()))
-                if i['rule'] == 're-added' and i['patient_id'] != 'whole day':
-                    readmission_check(i, n)
-                if auth.can('daily.edit') and i['rule'] == 'duplicate_patient_id' and i['file'] and store.has_day(i['file']):
-                    duplicate_fixer(i['file'], i['patient_id'], f'dupfix_{n}_{i["file"]}')
-                if auth.can('daily.edit') and i['file'] and store.has_day(i['file']) and \
-                        st.toggle(f'Edit {i["file"]}', key=f'issue_edit_{n}'):
-                    pid, rule = i['patient_id'], i['rule']
-                    label = f'{rule} (changed, re-check pending)' if saved is not None else rule
-                    day_editor(i['file'], f'issuefix_{n}_{i["file"]}', source=f'issue fixed in app ({rule})',
-                               mark=lambda row: label if row.get('patient_id') == pid else '')
-                    st.caption('Save, then run the pipeline again from **Gates & pipeline run** to re-check.')
+        if len(patients) > 1:
+            pick = st.selectbox('Patient', ['All patients'] + patients, key='issue_patient',
+                                help='Show only this patient\'s issues, comparisons, flags and records.')
+        # n stays each issue's index in found, so widget keys don't change when the patient filter does.
+        mine = [(n, i) for n, i in enumerate(found) if pick == 'All patients' or i['patient_id'] == pick]
+        c = st.columns(3)
+        c[0].metric('Issues', len(mine))
+        c[1].metric('Rows held', sum(i['held'] for _, i in mine))
+        c[2].metric('Patients', len({i['patient_id'] for _, i in mine}))
+        review_table([i for _, i in mine])
+        fix_panel(mine, tracked, edited)
+
+    def ours(rows, col='patient_id'):
+        return [r for r in rows if pick == 'All patients' or r.get(col) == pick]
     # Unresolved flags this run didn't raise: waiting for a person (no evidence they were fixed), or not
     # re-checked because the run didn't re-run their check over every day. Both stay visible here.
     shown = {flags.key(i['patient_id'], i['date'], i['rule']) for i in found}
-    waiting = [f for k, f in tracked.items() if f['status'] == 'needs_review']
-    stale = [f for k, f in tracked.items() if f['status'] == 'open' and k not in shown]
+    waiting = ours([f for k, f in tracked.items() if f['status'] == 'needs_review'])
+    stale = ours([f for k, f in tracked.items() if f['status'] == 'open' and k not in shown])
     if waiting:
         st.warning(f'{len(waiting)} flag(s) are no longer raised, but nothing shows they were fixed, so they still '
                    'need review. An Admin resolves them on **Flags & history** once checked.')
-        st.dataframe(pd.DataFrame([{'patient': f['patient_id'], 'data date': f['batch_date'], 'issue': f['rule'],
-                                    'first flagged': str(f['first_flagged_at'])[:16],
-                                    'open for': flags.open_for_text(f['opened_at']), 'why': f['review_note']}
-                                   for f in waiting]), hide_index=True, width='stretch')
+        ui.show(pd.DataFrame([{'patient': f['patient_id'], 'data date': f['batch_date'], 'issue': f['rule'],
+                                'first flagged': str(f['first_flagged_at'])[:16],
+                                'open for': flags.open_for_text(f['opened_at']), 'why': f['review_note']}
+                               for f in waiting]), hide_index=True)
     if stale:
         st.warning(f'{len(stale)} open flag(s) from earlier runs were not re-checked by this run (it did not re-run '
                    'their check over every day), so they stay open. See **Run logs & file changes**.')
-        st.dataframe(pd.DataFrame([{'patient': f['patient_id'], 'data date': f['batch_date'], 'issue': f['rule'],
-                                    'first flagged': str(f['first_flagged_at'])[:16],
-                                    'open for': flags.open_for_text(f['opened_at'])} for f in stale]),
-                     hide_index=True, width='stretch')
-    if run['days_not_green'] or rv['held_stays'] or rv['review_queue']:
+        ui.show(pd.DataFrame([{'patient': f['patient_id'], 'data date': f['batch_date'], 'issue': f['rule'],
+                                'first flagged': str(f['first_flagged_at'])[:16],
+                                'open for': flags.open_for_text(f['opened_at'])} for f in stale]),
+                 hide_index=True)
+    held_stays, queue = ours(rv['held_stays']), ours(rv['review_queue'])
+    days_not_green = run['days_not_green'] if pick == 'All patients' else {}
+    if days_not_green or held_stays or queue:
         st.divider()
-    if rv['held_stays']:
+    if held_stays:
         st.markdown('**Stays held whole** — every day of these stays was held, so the stay is not in bronze or gold yet')
-        table(rv['held_stays'])
-    if rv['review_queue']:
+        table(held_stays)
+    if queue:
         st.markdown('**Medallion review queue** (`data/gold/review_queue.csv`)')
-        table(rv['review_queue'], 'rule')
-    with st.expander('Underlying records (unchanged)'):
-        if run['days_not_green']:
+        table(queue, 'rule')
+    with st.expander('Underlying records (unchanged)' + (f' — {pick} only' if pick != 'All patients' else '')):
+        if days_not_green:
             st.markdown('**Days that were not GREEN at intake**')
-            st.dataframe(pd.DataFrame(run['days_not_green']).T, width='stretch')
+            ui.show(pd.DataFrame(days_not_green).T.rename_axis('Day file'), width='stretch')
         st.markdown('**Held rows** (`outputs/quarantine.csv`)')
-        table(rv['held_rows'], 'reason')
+        table(ours(rv['held_rows']), 'reason')
         st.markdown('**Needs a person** (`outputs/human_review.csv`)')
-        table(rv['human_review'], 'event')
+        table(ours(rv['human_review']), 'event')
         st.markdown('**Medallion quarantine** (`data/silver/quarantine.csv`)')
-        table(rv['silver_quarantine'])
+        table(ours(rv['silver_quarantine']))
         st.markdown('**SCD quarantine** (`data/gold/scd2_coverage_history_quarantine.csv`)')
-        table(rv['scd_quarantine'])
+        table(ours(rv['scd_quarantine']))
+
+
+# The review queue as one compact table: a line per field an issue is about (a mix-up has two, sex and birth
+# date), read only from that issue, so no other patient from the same day file appears.
+def review_table(shown):
+    fbd = store.files_by_date()
+    rows = []
+    for i in shown:
+        status = ('⛔' if i['held'] or i['check'] == 'scd' else '⚠️')
+        for field, since, old, new in issues.comparison(i, fbd):
+            rows.append({'Patient': i['patient_id'], 'Date': i['date'],
+                         'Issue': f'{status} {issues.issue_label(i["rule"])}', 'Field': field,
+                         'Last trusted': since, 'Trusted value': old, 'Incoming': new})
+    # st.table wraps long text in its cells; st.dataframe would cut it off.
+    ui.show(rows)
+    note = ('⛔ held (or kept out of coverage history) · ⚠️ released, check only · *Last trusted*: date of the record '
+            'the incoming row was compared with.')
+    if any(r['Last trusted'] == issues.NO_TRUSTED for r in rows):
+        note += (f' *{issues.NO_TRUSTED}*: this check looked at the row on its own (or the patient is new), so there '
+                 'was no earlier trusted record to compare with.')
+    st.caption(note)
+
+
+# Explanation, flag history and fix actions for one issue picked from the table (the only one when a patient
+# has a single issue). The actions are the same ones each issue card had.
+def fix_panel(mine, tracked, edited):
+    if not mine:
+        return
+    names = {n: f'{i["patient_id"]} · {i["date"]} · {issues.issue_label(i["rule"])}' for n, i in mine}
+    if st.session_state.get('issue_fix') not in names:
+        st.session_state.pop('issue_fix', None)
+    st.markdown('**Fix an issue**')
+    n = st.selectbox('Issue', list(names), format_func=names.get, key='issue_fix', label_visibility='collapsed')
+    i = dict(mine)[n]
+    with st.container(border=True):
+        badge = ('⛔ Kept out of coverage history' if i['check'] == 'scd' else
+                 f'⛔ Row held' + (f' ({i["held_copies"]} copies)' if i['held_copies'] > 1 else '')
+                 if i['held'] else '⚠️ Released — check only')
+        st.markdown(f'**{i["patient_id"]} · {i["date"]}** · {badge} · `{i["rule"]}`'
+                    + (f' · {i["file"]}' if i['file'] else ''))
+        f = tracked.get(flags.key(i['patient_id'], i['date'], i['rule']))
+        if f:
+            st.caption(f'🕒 First flagged {str(f["first_flagged_at"])[:16]} · '
+                       + (f'reopened {str(f["opened_at"])[:16]} · ' if f['opened_at'] != f['first_flagged_at'] else '')
+                       + 'open for ' + flags.open_for_text(f['opened_at']))
+        saved = edited.get(i['date'])
+        if saved is not None:
+            st.info(f'✏️ {i["file"] or "This day"} was changed at {str(saved)[:16]}, after this run. The issue stays '
+                    'listed until the pipeline checks the day again; if the change fixed it, the flag is then resolved.')
+            if auth.can('pipeline.run') and st.button('Run the pipeline now to re-check', key=f'recheck_{n}',
+                                                      type='primary'):
+                auth.require('pipeline.run')
+                rerun_checks(f'{i["file"]} was corrected')
+        st.markdown(i['explanation'])
+        st.markdown(f'**To correct:** {i["correction"]}')
+        if i['values']:
+            st.caption('Values in the held row: ' + ' · '.join(
+                f'{k} {v or "(blank)"}' for k, v in i['values'][0].items()))
+        if i['rule'] == 're-added' and i['patient_id'] != 'whole day':
+            readmission_check(i, n)
+        if auth.can('daily.edit') and i['rule'] == 'duplicate_patient_id' and i['file'] and store.has_day(i['file']):
+            duplicate_fixer(i['file'], i['patient_id'], f'dupfix_{n}_{i["file"]}')
+        if auth.can('daily.edit') and i['file'] and store.has_day(i['file']) and \
+                st.toggle(f'Edit {i["file"]}', key=f'issue_edit_{n}'):
+            pid, rule = i['patient_id'], i['rule']
+            label = issues.issue_label(rule) + (' · re-check pending' if saved is not None else '')
+            day_editor(i['file'], f'issuefix_{n}_{i["file"]}', source=f'issue fixed in app ({rule})',
+                       mark=lambda row: label if row.get('patient_id') == pid else '',
+                       only=pid if pid != 'whole day' else None)
+            st.caption('Save, then run the pipeline again from **Gates & pipeline run** to re-check.')
 
 
 def run_events(run):
@@ -1082,6 +1179,11 @@ def run_events(run):
 ISSUE_FIELDS = ['Sex', 'Birth date', 'Coverage', 'Region', 'Facility', 'Admission type', 'Patient ID', 'Other']
 _FIELD_WORDS = [('sex', 'Sex'), ('birth', 'Birth date'), ('coverage', 'Coverage'), ('region', 'Region'),
                 ('facility', 'Facility'), ('admission', 'Admission type'), ('duplicate', 'Patient ID')]
+
+
+# changes.build()'s field names as the same labels, so one Change type filter covers changes and issues.
+CHANGE_TYPE = {'coverage_type': 'Coverage', 'region': 'Region', 'facility_id': 'Facility',
+               'admission_type': 'Admission type', 'sex': 'Sex', 'birth_date': 'Birth date'}
 
 
 def issue_fields(rule):
@@ -1104,21 +1206,47 @@ def audit_tab(run):
              for a in medallion if a.get('stage') == 'VALIDATION']
     found += [{'source': 'SCD', 'patient_id': a['record_key'], 'date': events.file_date(a['dataset']),
                'rule': a['rule'], 'detail': issues.short_paths(a['detail'])} for a in scd_issues]
+    issues_df = pd.DataFrame(found, columns=['source', 'patient_id', 'date', 'rule', 'detail'])
+    # Every value change over the stored days, held rows included (a held sex change is still a change to audit).
+    changed = changes.build(run, trusted_only=False)
+    changed['type'] = changed['field'].map(CHANGE_TYPE).fillna('Other')
+
+    # One set of filters for both lists below: what kind of change, whose, and when.
+    types = [f for f in ISSUE_FIELDS if f in set(changed['type'])
+             or issues_df['rule'].map(lambda r: f in issue_fields(r)).any()]
+    picked = st.pills('Change type', types, selection_mode='multi', key='audit_type',
+                      help='Show only changes and issues of these types, e.g. Coverage or Sex. Pick none to show all.')
+    c = st.columns(2)
+    patients = sorted({p for p in list(changed['patient_id']) + list(issues_df['patient_id']) if p})
+    pid = c[0].selectbox('Patient', ['All patients'] + patients, key='audit_patient')
+    dates = sorted({d for d in list(changed['changed_on']) + list(issues_df['date']) if d}, reverse=True)
+    date = c[1].selectbox('Date', ['All dates'] + dates, key='audit_date')
+
+    st.markdown('**Patient changes**')
+    shown = changed[changed['type'].map(lambda t: not picked or t in picked)]
+    if pid != 'All patients':
+        shown = shown[shown['patient_id'] == pid]
+    if date != 'All dates':
+        shown = shown[shown['changed_on'] == date]
+    if len(changed):
+        st.caption(f'Showing {len(shown)} of {len(changed)} change(s): every time a patient\'s value differed from their '
+                   'previous row, across a discharge and readmission too. *Held* rows were kept out of bronze and gold.')
+        ui.show(pd.DataFrame({
+            'Patient': shown['patient_id'], 'Change type': shown['type'], 'Old value': shown['old_value'],
+            'New value': shown['new_value'], 'Old value last seen': shown['old_value_last_seen'],
+            'Changed on': shown['changed_on'],
+            'Row': shown['row_status'].map({'checked': 'Released', 'held': 'Held'}).fillna(shown['row_status'])}),
+            hide_index=True, width='stretch')
+    else:
+        st.caption('No patient values changed over the stored days.')
+
     st.markdown('**Validation issues**')
     if found:
-        df = pd.DataFrame(found)
+        df = issues_df
         df.insert(3, 'issue about', df['rule'].map(lambda r: ', '.join(issue_fields(r))))
         df.insert(5, 'what it means', df['rule'].map(lambda r: pipeline.explain(r)[0]))
-        about = [f for f in ISSUE_FIELDS if df['rule'].map(lambda r: f in issue_fields(r)).any()]
-        picked = st.pills('Issue about', about, selection_mode='multi', key='audit_about',
-                          help='Show only issues about these fields. Pick none to show every issue.')
-        c = st.columns(3)
-        pid = c[0].selectbox('Patient', ['All patients'] + sorted(p for p in df['patient_id'].unique() if p),
-                             key='audit_patient')
-        date = c[1].selectbox('Date', ['All dates'] + sorted((d for d in df['date'].unique() if d), reverse=True),
-                              key='audit_date')
-        source = c[2].selectbox('Check', ['All checks'] + sorted(df['source'].unique()), key='audit_source',
-                                help='Medallion: the release checks. SCD: the coverage-history checks.')
+        source = st.selectbox('Check', ['All checks'] + sorted(df['source'].unique()), key='audit_source',
+                              help='Medallion: the release checks. SCD: the coverage-history checks.')
         shown = df[df['rule'].map(lambda r: not picked or bool(set(picked) & set(issue_fields(r))))]
         if pid != 'All patients':
             shown = shown[shown['patient_id'] == pid]
@@ -1127,7 +1255,7 @@ def audit_tab(run):
         if source != 'All checks':
             shown = shown[shown['source'] == source]
         st.caption(f'Showing {len(shown)} of {len(df)} issue(s).')
-        st.dataframe(shown, hide_index=True, width='stretch')
+        ui.show(shown, hide_index=True, width='stretch')
         st.caption('Intake\'s held rows are explained one by one on *Rows to review*.')
     else:
         st.success('No validation issues in the audit trail.')
@@ -1203,7 +1331,7 @@ def day_changes(run, date):
     if date not in days:
         st.caption(f'There is no day file for {date}.')
     elif len(changed):
-        st.dataframe(changed, hide_index=True, width='stretch')
+        ui.show(changed, hide_index=True, width='stretch')
     elif evs:
         st.caption('No admissions, discharges, transfers, coverage or region changes, or held rows on this date.')
     else:
@@ -1211,7 +1339,7 @@ def day_changes(run, date):
 
     if date in days:
         st.markdown(f'**All data on {date}** — {len(today)} patient(s) in hospital')
-        st.dataframe(today, hide_index=True, width='stretch')
+        ui.show(today, hide_index=True, width='stretch')
         if gone:
             st.caption(f'{", ".join(e["patient_id"] for e in gone)} left hospital the day before, so not in this day\'s data '
                        '(their last row is under Changes).')
@@ -1343,7 +1471,7 @@ def change_report(run):
              'Discharged on': 'Last day in hospital before leaving (as discharge_date in admissions)',
              'Readmitted on': 'First day back in hospital (as admit_date of the next stay)',
              'Times this field changed': 'How many times this field changed for this patient'}
-    st.dataframe(shown, hide_index=True, width='stretch',
+    ui.show(shown, hide_index=True, width='stretch',
                  column_config={c: st.column_config.Column(c, help=h) for c, h in help_.items()})
     st.download_button('Download change report (CSV)', shown.to_csv(index=False).encode('utf-8-sig'),
                        file_name=f'change_report_{run["run_id"]}{"" if pick == "All patients" else "_" + pick}.csv',
@@ -1569,7 +1697,7 @@ def coverage_form_upload(run):
                     + (f' · {c.row_status}' if c.row_status != 'checked' else '') + (f' · 📄 {n} form(s)' if n else ''))
         i = st.radio('Coverage change this form is for', list(mine.index), format_func=describe, key=f'form_change_{pid}')
         change = mine.loc[i]
-        st.dataframe(pd.DataFrame([{'patient': pid, 'old coverage': change.old_value, 'new coverage': change.new_value,
+        ui.show(pd.DataFrame([{'patient': pid, 'old coverage': change.old_value, 'new coverage': change.new_value,
                                     'last day with old coverage': change.old_value_last_seen,
                                     'date of change': change.changed_on, 'row status': change.row_status}]),
                      hide_index=True, width='stretch')
@@ -1601,7 +1729,7 @@ def coverage_form_upload(run):
         live = {coverage_forms.change_key(c) for _, c in found.iterrows()}
         gone = forms[[coverage_forms.change_key(f) not in live for _, f in forms.iterrows()]]
         with st.expander(f'All uploaded forms ({len(forms)})'):
-            st.dataframe(forms.assign(change_still_in_data=[coverage_forms.change_key(f) in live for _, f in forms.iterrows()]),
+            ui.show(forms.assign(change_still_in_data=[coverage_forms.change_key(f) in live for _, f in forms.iterrows()]),
                          hide_index=True, width='stretch')
         if len(gone):
             st.warning(f'{len(gone)} form(s) are for a coverage change that is no longer in the daily data (the days '
@@ -1647,7 +1775,7 @@ def flag_tracking():
     if open_.empty:
         st.caption('none')
     else:
-        st.dataframe(pd.DataFrame([dict(base(r), **{
+        ui.show(pd.DataFrame([dict(base(r), **{
             'what it means': pipeline.explain(r.rule)[0], 'row held': 'yes' if r.held else 'no',
             'open for': flags.open_for_text(r.opened_at), 'last seen': when(r.last_seen_at)})
             for r in open_.itertuples()]), hide_index=True, width='stretch')
@@ -1656,7 +1784,7 @@ def flag_tracking():
     if waiting.empty:
         st.caption('none')
     else:
-        st.dataframe(pd.DataFrame([dict(base(r), **{'open for': flags.open_for_text(r.opened_at), 'why': r.review_note})
+        ui.show(pd.DataFrame([dict(base(r), **{'open for': flags.open_for_text(r.opened_at), 'why': r.review_note})
                                    for r in waiting.itertuples()]), hide_index=True, width='stretch')
         if not auth.can('flags.resolve'):
             st.caption(f'Read-only: only an Admin can resolve a flag ({auth.role_label()}).')
@@ -1680,7 +1808,7 @@ def flag_tracking():
         method = {'correction': 'Correction verified', 'readmission_confirmed': 'Readmission confirmed',
                   'coverage_verified': 'Coverage verified',
                   'manual': 'Resolved by review'}
-        st.dataframe(pd.DataFrame([dict(base(r), **{
+        ui.show(pd.DataFrame([dict(base(r), **{
             'how': method.get(r.resolution_method, r.resolution_method or ''),
             'correction saved at': when(r.correction_saved_at) or '—',
             'resolution verified at': when(r.verified_at) or '—',
@@ -1700,7 +1828,7 @@ def flag_tracking():
         method = {'correction': 'Correction verified', 'readmission_confirmed': 'Readmission confirmed',
                   'coverage_verified': 'Coverage verified',
                   'manual': 'Resolved by review'}
-        st.dataframe(pd.DataFrame([{
+        ui.show(pd.DataFrame([{
             'patient': r.patient_id, 'data date': r.batch_date, 'issue': r.rule, 'status': label.get(r.status, r.status),
             'flagged at': when(r.first_flagged_at),
             'resolved at': when(r.resolved_at) if r.status == 'resolved' else '— ' + label[r.status].lower(),
@@ -1712,7 +1840,7 @@ def flag_tracking():
         st.caption('**Open for** counts from the last time the flag was opened. A flag resolved and then raised again '
                    'keeps one row: **reopened** says how many times, and **flagged at** stays the first time.')
         if st.toggle('Show every event (raw log)', key='flag_raw_log'):
-            st.dataframe(h, hide_index=True, width='stretch')
+            ui.show(h, hide_index=True, width='stretch')
 
 
 # Pipeline steps, run history, ingest log and DuckDB queries, for troubleshooting.
@@ -1727,10 +1855,10 @@ def file_changes(run):
             for part in ('added', 'removed', 'changed'):
                 if d[part]:
                     st.caption(part)
-                    st.dataframe(pd.DataFrame(d[part]), hide_index=True, width='stretch')
+                    ui.show(pd.DataFrame(d[part]), hide_index=True, width='stretch')
     if ch['values']:
         st.markdown('**Summary values that changed**')
-        st.dataframe(pd.DataFrame([dict(file=f, **v) for f, vs in ch['values'].items() for v in vs]),
+        ui.show(pd.DataFrame([dict(file=f, **v) for f, vs in ch['values'].items() for v in vs]),
                      hide_index=True, width='stretch')
 
 
@@ -1742,7 +1870,7 @@ def page_runlogs():
     with tabs[0]:
         st.caption(f'Latest run {run["run_id"]} · {STATUS_ICON.get(run["status"], "")} {run["status"]} · '
                    f'finished {run["finished_at"].replace("T", " ")}')
-        st.dataframe(pd.DataFrame([{'step': s['name'], 'result': step_result(s),
+        ui.show(pd.DataFrame([{'step': s['name'], 'result': step_result(s),
                                     'duration': '—' if s.get('skipped') else f'{s["seconds"]:.2f} s'}
                                    for s in run['steps']]), hide_index=True, width='content')
         with st.expander('Detailed logs (for troubleshooting)'):
@@ -1770,16 +1898,16 @@ def page_flags():
             flag_tracking()
     if 'Run history' in tabs:
         with tabs['Run history']:
-            st.dataframe(store.runs(), hide_index=True, width='stretch')
+            ui.show(store.runs(), hide_index=True, width='stretch')
 
 
 def page_ingest():
     tabs = st.tabs(['Ingest log', 'Day history'])
     with tabs[0]:
-        st.dataframe(store.ingest_log(), hide_index=True, width='stretch')
+        ui.show(store.ingest_log(), hide_index=True, width='stretch')
     with tabs[1]:
         st.caption('Earlier versions of each day, kept whenever a day is replaced, edited or a migration conflict is resolved.')
-        st.dataframe(store.versions(), hide_index=True, width='stretch')
+        ui.show(store.versions(), hide_index=True, width='stretch')
 
 
 def page_query():
@@ -1795,7 +1923,7 @@ def page_query():
             with store.connect() as con:
                 con.execute('BEGIN TRANSACTION')
                 try:
-                    st.dataframe(con.execute(sql).df(), hide_index=True, width='stretch')
+                    ui.show(con.execute(sql).df(), hide_index=True, width='stretch')
                 finally:
                     con.execute('ROLLBACK')
         except duckdb.Error as e:
@@ -1814,7 +1942,7 @@ DECISION_HINT = {'Verified': 'Verifying fills in section 5 of a copy of the newe
                  'Correction needed': 'Sending back needs a reason. The person who sent it sees it on their Home page '
                                       'with a button to fix it.',
                  'Unable to verify': 'Can\'t verify needs a reason. The person who sent it is told, and the rows stay held.'}
-CASE_PILL = {'awaiting_verification': 'wait', 'returned': 'fix', 'verified': 'ok'}
+CASE_PILL = {'awaiting_verification': 'wait', 'returned': 'fix', 'verified': 'ok', 'cancelled': 'off'}
 
 
 def case_forms(case, forms=None):
@@ -1956,7 +2084,7 @@ def review_tab(every, me):
         rows = rows.assign(_o=(rows['status'] != 'returned').astype(int)).sort_values(['_o', 'updated_at']).drop(columns='_o')
         mode, title, empty = 'fix', 'Your forms (sent back first)', 'None of your forms is waiting or sent back.'
     else:
-        rows, mode = every[every['status'] != 'verified'].sort_values('updated_at'), 'view'
+        rows, mode = every[~every['status'].isin(coverage_cases.CLOSED)].sort_values('updated_at'), 'view'
         title, empty = 'Open cases (view only)', 'No open cases.'
     left, right = st.columns([1, 2], gap='large')
     with left:
@@ -2010,7 +2138,7 @@ def case_detail(case, mode):
         st.markdown(f'**Forms ({len(forms)})**, newest first:')
         _form_list(forms, f'case_{cid}')
         st.markdown(f'**Case log ({len(ev)})**')
-        st.dataframe(log_table(ev), hide_index=True, width='stretch')
+        ui.show(log_table(ev), hide_index=True, width='stretch')
 
 
 def track_tab(every):
@@ -2023,14 +2151,14 @@ def track_tab(every):
     if every.empty:
         st.caption('none yet: a case is opened when someone saves a coverage change with its form.')
         return
-    st.dataframe(pd.DataFrame([{'case': r.case_id, 'patient': r.patient_id, 'change': f'{r.old_value} → {r.new_value}',
+    ui.show(pd.DataFrame([{'case': r.case_id, 'patient': r.patient_id, 'change': f'{r.old_value} → {r.new_value}',
                                 'from': r.changed_on, 'status': coverage_cases.STATUS_LABEL.get(r.status, r.status),
                                 'coverage changes': ('⚠️ ' if r.multiple_changes else '') + str(r.change_count),
                                 'submitted by': r.created_name, 'last update': str(r.updated_at)[:16]}
                                for r in every.itertuples()]), hide_index=True, width='stretch')
     st.markdown('**Verification log**')
     st.caption('Every submission, decision (with its reason), resubmission (with what was fixed) and pipeline rerun.')
-    st.dataframe(log_table(coverage_cases.log()), hide_index=True, width='stretch')
+    ui.show(log_table(coverage_cases.log()), hide_index=True, width='stretch')
 
 
 def log_table(ev):
@@ -2173,7 +2301,7 @@ def request_card(r, me):
         with st.expander('More information'):
             if diff is not None and len(diff):
                 st.caption('Full rows this change removes and adds:')
-                st.dataframe(diff, hide_index=True, width='stretch')
+                ui.show(diff, hide_index=True, width='stretch')
             st.markdown('Rows entered **today** can be added, changed and removed straight away. This changes rows entered '
                         '**before today**, so a second person must approve it: an **Admin** approves a Receptionist\'s '
                         'request, an **Audit Reviewer** approves an Admin\'s, and nobody approves their own. Approving '
@@ -2251,7 +2379,7 @@ def page_approvals():
         if every.empty:
             st.caption('none')
         else:
-            st.dataframe(pd.DataFrame([{'request': r.request_id, 'change': r.summary, 'status': r.status,
+            ui.show(pd.DataFrame([{'request': r.request_id, 'change': r.summary, 'status': r.status,
                                         'requested by': f'{r.requested_name} ({auth.role_label(r.requested_role)})',
                                         'requested at': when(r.requested_at),
                                         'decided by': f'{r.decided_name} ({auth.role_label(r.decided_role)})' if r.decided_name else '',
@@ -2407,6 +2535,9 @@ def duplicate_panel(t):
             + (f' Because {escape(i["date"])} was entered before today, your fix goes to an '
                f'{approvals.approver_label(auth.user()["role"])} for approval.' if review else ''))
     with ui.fix_panel(f'Fix needed: {pid} appears {len(rows)} times on {i["date"]}', wrong, todo, 'dup'):
+        note = duplicate_coverage_note(name, pid, rows)
+        if note:
+            st.info(note)
         c = st.container(horizontal=True)
         for n, (label, out, what) in enumerate(options):
             if c.button(label, key=f'{"uifix_" if n == 0 else ""}dupopt_{n}'):
@@ -2421,7 +2552,7 @@ def duplicate_panel(t):
                            if f else '') + '.'
                         + (f' Gold shown on Summary comes from the last released run ({last_good["run_id"][0]}, '
                            f'{str(last_good["started_at"][0])[:16]}) until this is fixed.' if len(last_good) else ''))
-            st.dataframe(rows, hide_index=True, width='stretch')
+            ui.show(rows, hide_index=True, width='stretch')
 
 
 def glance():
@@ -2465,7 +2596,7 @@ def insurance_summary():
 def my_cases():
     me, cases = auth.user(), CTX['cases']
     mine = cases[cases['created_by'] == me['username']] if len(cases) else cases
-    order = {'returned': 0, 'awaiting_verification': 1, 'verified': 2}
+    order = {'returned': 0, 'awaiting_verification': 1, 'verified': 2, 'cancelled': 3}
     if len(mine):
         mine = mine.assign(_o=mine['status'].map(order)).sort_values(['_o', 'updated_at'], ascending=[True, False])
     with st.container(border=True, key='card_mycases'):
@@ -2516,9 +2647,9 @@ MENUS = {
               'Technical tools': ['gates', 'runlogs', 'flags', 'audit', 'report', 'ingest', 'query']},
     'receptionist': {'': ['home', 'daily', 'cases', 'requests', 'issues', 'gates']},
     'verifier': {'': ['cases', 'report']},
-    'auditor': {'': ['approvals', 'audit', 'flags', 'cases']},
+    'auditor': {'': ['approvals', 'audit', 'flags']},
 }
-TITLES = {('auditor', 'flags'): 'Flags & runs', ('auditor', 'cases'): 'Insurance changes (view only)',
+TITLES = {('auditor', 'flags'): 'Flags & runs',
           ('verifier', 'report'): 'Coverage change report'}
 SUBTITLES = {
     'home': {'admin': 'Everyday work first. Logs, pipeline steps and queries are under Technical tools.',
@@ -2532,7 +2663,7 @@ SUBTITLES = {
     'gates': 'The checks that must pass before the full pipeline can run, and the run itself.',
     'runlogs': 'Each pipeline step\'s result and log, and what changed in the output files.',
     'flags': 'Every issue the pipeline has flagged, how long it was open and how it was resolved.',
-    'audit': 'Validation issues from the medallion and coverage-history checks.',
+    'audit': 'Every patient change and validation issue, filtered by type of change (coverage, sex, birth date…).',
     'report': 'Every time a patient\'s values changed across the stored days.',
     'ingest': 'Every day added, replaced, archived or restored, and earlier versions of each day.',
     'query': 'Read-only SQL on the app\'s database.',

@@ -28,23 +28,27 @@ def parse(text):
         return None
 
 
-def file_dates():
+# texts: {day name: raw CSV}, as daily_inputs.texts() gives it; read once when not passed. Every day is read over
+# one connection: opening one per day made these checks slower with every day added.
+def file_dates(texts=None):
     # {day name: date, or None if the day has no valid extract_date}
+    texts = daily_inputs.texts() if texts is None else texts
     dates = {}
-    for day in sorted(daily_inputs.days(), key=lambda d: d.name):
-        rows = csv.DictReader(io.StringIO(daily_inputs.text(day.name), newline=''))
+    for name in sorted(texts):
+        rows = csv.DictReader(io.StringIO(texts[name], newline=''))
         found = Counter(d for d in (parse(r.get('extract_date')) for r in rows) if d)
-        dates[day.name] = found.most_common(1)[0][0] if found else None
+        dates[name] = found.most_common(1)[0][0] if found else None
     return dates
 
 
 # {day name: [(row number, patient_id, extract_date)]} for rows dated another day than their day's date.
-def wrong_day_rows(dates):
+def wrong_day_rows(dates, texts=None):
+    texts = daily_inputs.texts() if texts is None else texts
     found = {}
     for name, day in dates.items():
         if day is None:
             continue
-        rows = csv.DictReader(io.StringIO(daily_inputs.text(name), newline=''))
+        rows = csv.DictReader(io.StringIO(texts[name], newline=''))
         bad = [(n, (r.get('patient_id') or '').strip(), d) for n, r in enumerate(rows, 1)
                if (d := parse(r.get('extract_date'))) and d != day]
         if bad:
@@ -52,7 +56,7 @@ def wrong_day_rows(dates):
     return found
 
 
-def problems(dates):
+def problems(dates, texts=None):
     found = []
     for name, day in dates.items():
         if day is None:
@@ -73,21 +77,30 @@ def problems(dates):
                 before, after = by_day.get(day - timedelta(days=1), ['?']), by_day.get(day + timedelta(days=1), ['?'])
                 found.append(f'MISSING    {day} (between {", ".join(before)} and {", ".join(after)})')
             day += timedelta(days=1)
-    for name, rows in wrong_day_rows(dates).items():
+    for name, rows in wrong_day_rows(dates, texts).items():
         for n, pid, d in rows:
             found.append(f'WRONG DAY  {name} ({dates[name]}) row {n} {pid or "(no patient_id)"} is dated {d}')
     return found
 
 
+# (exit code, output) of the whole check, as running this file gives them. The app's date gate calls this in its
+# own process instead of starting a new Python for the script. texts: as in file_dates().
+def report(texts=None):
+    texts = daily_inputs.texts() if texts is None else texts
+    dates = file_dates(texts)
+    if not dates:
+        return 1, 'No days in the daily inputs'
+    valid = [d for d in dates.values() if d]
+    found = problems(dates, texts)
+    lines = ([f'Checked {len(dates)} days, {min(valid)} to {max(valid)}'] if valid else []) + [f'  {l}' for l in found]
+    return (1 if found else 0), '\n'.join(lines)
+
+
 if __name__ == '__main__':
     daily_inputs.require_database()
-    dates = file_dates()
-    if not dates:
-        sys.exit('No days in the daily inputs')
-    valid = [d for d in dates.values() if d]
-    found = problems(dates)
-    if valid:
-        print(f'Checked {len(dates)} days, {min(valid)} to {max(valid)}')
-    for line in found:
-        print(f'  {line}')
-    sys.exit(1 if found else 0)
+    code, out = report()
+    if code and out == 'No days in the daily inputs':
+        sys.exit(out)
+    if out:
+        print(out)
+    sys.exit(code)

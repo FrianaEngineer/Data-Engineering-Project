@@ -62,8 +62,8 @@ ROLES = {
     'verifier': ('Insurance Verifier', {'page.cases', 'page.report', 'report.coverage', 'forms.open', 'forms.verify',
                                         'cases.view', 'cases.verify'}),
     # The Audit Reviewer changes no data, but is the second person (checker) for an Admin's change request.
-    'auditor': ('Audit Reviewer', {'page.approvals', 'page.audit', 'page.flags', 'page.cases', 'run.status',
-                                   'audit.view', 'flags.view', 'runs.view', 'changes.approve', 'cases.view'}),
+    'auditor': ('Audit Reviewer', {'page.approvals', 'page.audit', 'page.flags', 'run.status',
+                                   'audit.view', 'flags.view', 'runs.view', 'changes.approve'}),
 }
 
 

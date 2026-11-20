@@ -238,3 +238,134 @@ def test_editing_a_new_patients_kept_copy_still_needs_approval():
     df = df.drop(index=df.index[1])
     df.loc[df.index[0], 'region'] = 'West'
     assert approvals.needs_approval('write_day', {'name': name, 'raw': df.to_csv(index=False)}) is True
+
+
+# ---------------------------------------------------------------- editing one patient's rows
+def test_put_back_keeps_the_other_rows_in_place():
+    p3 = ('P003',) + P2[1:]
+    day = rows(P2, P1, p3)
+    edited = rows(P1[:3] + ('West',) + P1[4:])
+    out = tasks.put_back(day, [False, True, False], edited)
+    assert list(out['patient_id']) == ['P002', 'P001', 'P003'] and out.iloc[1]['region'] == 'West'
+    assert list(tasks.put_back(day, [False, True, False], edited.iloc[0:0])['patient_id']) == ['P002', 'P003']
+    assert list(tasks.put_back(day, [False, True, False], rows(P1, P1))['patient_id']) == ['P002', 'P001', 'P001', 'P003']
+
+
+# ---------------------------------------------------------------- request IDs say whose request it is
+RECEPTION = {'username': 'reception', 'name': 'Demo Receptionist', 'role': 'receptionist'}
+L1, L2 = ','.join(P1), ','.join(P2)
+L3 = ','.join(('P003',) + P2[1:])
+
+
+def request_for(name, edit):
+    df, _ = store.read_day(name)
+    return approvals.change('write_day', {'name': name, 'raw': edit(df).to_csv(index=False), 'source': 'test'},
+                            'test', RECEPTION)
+
+
+def test_request_id_names_the_patient_and_the_day():
+    name = locked_day('2026-01-02', [L1, L2])
+    out = request_for(name, lambda df: df.assign(region=df['region'].where(df['patient_id'] != 'P002', 'North')))
+    assert out == ('requested', 'CASE_P002_2026-01-02')
+
+
+def test_request_changing_several_patients_names_the_first_and_counts_the_rest():
+    name = locked_day('2026-01-02', [L1, L2, L3])
+    assert request_for(name, lambda df: df.assign(region='North')) == ('requested', 'CASE_P001+2_2026-01-02')
+
+
+def test_request_with_no_patient_change_is_named_for_the_day():
+    with store.connect() as con:
+        assert store.new_case_id(con, approvals.request_patients([], []), '2026-01-02') == 'CASE_DAY_2026-01-02'
+
+
+def test_requests_and_coverage_cases_share_numbering_so_ids_never_clash():
+    name = locked_day('2026-01-02', [L1, L2])
+    with store.connect() as con:
+        con.execute("INSERT INTO coverage_cases (case_id) VALUES ('CASE_P002_2026-01-02')")
+    first = request_for(name, lambda df: df.assign(region=df['region'].where(df['patient_id'] != 'P002', 'North')))
+    assert first == ('requested', 'CASE_P002_2026-01-02_2')
+    approvals.withdraw(first[1], RECEPTION)
+    second = request_for(name, lambda df: df.assign(region=df['region'].where(df['patient_id'] != 'P002', 'East')))
+    assert second == ('requested', 'CASE_P002_2026-01-02_3')
+    with store.connect() as con:
+        assert store.new_case_id(con, 'P002', '2026-01-02') == 'CASE_P002_2026-01-02_4'
+
+
+# ---------------------------------------------------------------- duplicates and coverage (Mehak's workflows)
+COV = 'P001,1950-01-01,M,South,{},F001,Emergency,{}'
+OTHER = 'P002,1960-01-01,F,West,Medicaid,F002,Elective,{}'
+
+
+def keep(name, pid, cov):
+    df, _ = store.read_day(name)
+    return df.drop(index=df.index[(df['patient_id'] == pid) & (df['coverage_type'] != cov)]).to_csv(index=False)
+
+
+def test_returning_patients_recorded_coverage_decides_which_copy_needs_a_form():
+    locked_day('2026-01-01', [COV.format('Medicare', '2026-01-01'), OTHER.format('2026-01-01')])
+    name = locked_day('2026-01-02', [COV.format('Medicare', '2026-01-02'), COV.format('Commercial', '2026-01-02'),
+                                     OTHER.format('2026-01-02')])
+    assert coverage_cases.recorded_coverage('P001', '2026-01-02') == ('Medicare', '2026-01-01')
+    assert not coverage_cases.detect([('write_day', {'name': name, 'raw': keep(name, 'P001', 'Medicare')})])
+    assert coverage_cases.detect([('write_day', {'name': name, 'raw': keep(name, 'P001', 'Commercial')})])
+
+
+def test_a_day_with_an_unresolved_duplicate_is_not_the_recorded_coverage():
+    locked_day('2026-01-01', [COV.format('Medicaid', '2026-01-01')])
+    locked_day('2026-01-02', [COV.format('Medicare', '2026-01-02'), COV.format('Commercial', '2026-01-02')])
+    assert coverage_cases.recorded_coverage('P001', '2026-01-03') == ('Medicaid', '2026-01-01')
+    assert coverage_cases.recorded_coverage('P001', '2026-01-01') is None
+
+
+def test_new_patients_extra_copy_is_removed_without_a_coverage_request():
+    name = locked_day('2026-01-05', [NEW_B, NEW_A])
+    assert coverage_cases.recorded_coverage('P014', '2026-01-05') is None
+    raw = keep(name, 'P014', 'Commercial')
+    assert not coverage_cases.detect([('write_day', {'name': name, 'raw': raw})])
+    how, _ = approvals.change('write_day', {'name': name, 'raw': raw, 'source': 'test'}, 'fix', RECEPTION)
+    assert how == 'saved'
+    assert list(store.read_day(name)[0]['coverage_type']) == ['Commercial']
+    assert coverage_cases.cases().empty and approvals.requests().empty
+
+
+def edit_coverage_request(date):
+    name = locked_day(date, [COV.format('Medicare', date)])
+    df, _ = store.read_day(name)
+    raw = df.assign(coverage_type='Commercial').to_csv(index=False)
+    items = [('write_day', {'name': name, 'raw': raw, 'source': 'test'})]
+    (_, change), = coverage_cases.detect(items)                    # needs the patient's earlier day
+    how, rid = approvals.change('write_day', items[0][1], 'edit', RECEPTION)
+    assert how == 'requested'
+    return name, rid, coverage_cases.submit(change, None, RECEPTION, rid)
+
+
+def stored_coverages(name):
+    return list(store.read_day(name)[0]['coverage_type'])
+
+
+def test_approved_edit_leaves_only_the_new_row_held_until_verified():
+    locked_day('2026-01-01', [COV.format('Medicare', '2026-01-01')])
+    name, rid, cid = edit_coverage_request('2026-01-02')
+    assert stored_coverages(name) == ['Medicare']                  # only the stored version is active while pending
+    approvals.approve(rid, ADMIN)
+    assert stored_coverages(name) == ['Commercial']
+    assert coverage_cases.get(cid)['status'] == 'awaiting_verification'
+    assert ('P001', '2026-01-02') in daily_inputs.unverified_coverage_rows()
+
+
+def test_rejected_or_withdrawn_edit_keeps_the_stored_row_and_cancels_its_coverage_case():
+    locked_day('2026-01-01', [COV.format('Medicare', '2026-01-01')])
+    name, rid, cid = edit_coverage_request('2026-01-02')
+    approvals.reject(rid, ADMIN, 'wrong coverage')
+    assert stored_coverages(name) == ['Medicare']
+    assert coverage_cases.get(cid)['status'] == 'cancelled'
+    assert not daily_inputs.unverified_coverage_rows()
+    assert coverage_cases.change_count('P001') == 0
+
+    name2, rid2, cid2 = edit_coverage_request('2026-01-03')
+    approvals.withdraw(rid2, RECEPTION)
+    assert stored_coverages(name2) == ['Medicare'] and coverage_cases.get(cid2)['status'] == 'cancelled'
+    # Saving the same change again later opens a new case rather than reusing the cancelled one.
+    assert coverage_cases.submit(coverage_cases.get(cid2) | {'old_value_last_seen': '', 'birth_date': '',
+                                                             'facility_id': ''}, None, RECEPTION) != cid2

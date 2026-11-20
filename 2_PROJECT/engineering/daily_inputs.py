@@ -144,6 +144,20 @@ def text(name, con=None):
     return row[0]
 
 
+# Every day's raw CSV as {name: text}, in day order, from one connection. Reading the days one by one with text()
+# opens a connection per day, which gets slow as days are added.
+def texts(con=None):
+    own = con is None
+    con = con or connect(read_only=True)
+    try:
+        if not _has_table(con, 'day_files'):
+            return {}
+        return dict(con.execute('SELECT file_name, raw_csv FROM day_files ORDER BY day_number').fetchall())
+    finally:
+        if own:
+            con.close()
+
+
 def read(day):
     return parse_text(text(day.name if isinstance(day, Day) else day))
 
@@ -212,7 +226,8 @@ def unverified_coverage_rows(con=None):
             return {}
         held = {}
         for case_id, pid, old, new, start in con.execute(
-                "SELECT case_id, patient_id, old_value, new_value, changed_on FROM coverage_cases WHERE status <> 'verified' "
+                "SELECT case_id, patient_id, old_value, new_value, changed_on FROM coverage_cases "
+                "WHERE status NOT IN ('verified', 'cancelled') "
                 'ORDER BY created_at').fetchall():
             rows = con.execute('SELECT batch_date, coverage_type FROM daily_patients WHERE patient_id = ? AND batch_date >= ? '
                                "AND batch_date <> 'MISSING' ORDER BY batch_date, row_num", [pid, start]).fetchall()

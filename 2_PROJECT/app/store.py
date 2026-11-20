@@ -74,11 +74,14 @@ def connect():
 
 
 # A coverage case's ID: CASE_<patient>_<date of the change>, e.g. CASE_P001_2026-11-06. A patient can have a second
-# case for the same date (the first was verified, then the change came back): it gets _2, _3 and so on.
+# case for the same date (the first was verified, then the change came back): it gets _2, _3 and so on. Change
+# requests (approvals.py) take their IDs from the same numbering, so a case and a request never share an ID: the
+# second record of either kind for that patient and date gets _2.
 def new_case_id(con, patient_id, changed_on):
     base = f'CASE_{patient_id}_{changed_on}'
-    taken = {r[0] for r in con.execute('SELECT case_id FROM coverage_cases WHERE starts_with(case_id, ?)',
-                                       [base]).fetchall()}
+    taken = {r[0] for r in con.execute('SELECT case_id FROM coverage_cases WHERE starts_with(case_id, ?) UNION '
+                                       'SELECT request_id FROM change_requests WHERE starts_with(request_id, ?)',
+                                       [base, base]).fetchall()}
     n = 1
     while (base if n == 1 else f'{base}_{n}') in taken:
         n += 1
@@ -168,6 +171,11 @@ def read_day(name):
 
 def day_text(name):
     return daily_inputs.text(name)
+
+
+# Every day's raw CSV as {name: text}, in day order, over one connection.
+def day_texts():
+    return daily_inputs.texts()
 
 
 def save_day(text, date, source, replace=False, renumber=False):

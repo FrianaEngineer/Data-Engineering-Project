@@ -8,6 +8,7 @@ import pandas as pd
 
 import store
 from store import ROOT, DAY_COLUMNS, MISSING, as_text, parse_csv
+from daily_inputs import parse_text
 
 CHECK_DATE = ROOT / 'tests/check_date.py'
 CHECK_COLUMNS = ROOT / 'tests/check_columns.py'
@@ -50,11 +51,14 @@ def gate_day_files():
                                                    if len(files) == 1 else 'each day is compared with the day before'))
 
 
-def gate_dates():
-    code, out = _run(CHECK_DATE)
+# tests/check_date.py's own checks, run in this process on every day read once (store.day_texts()): starting a new
+# Python for the script and reading each day over its own connection, several times, grew slower with every day.
+def gate_dates(texts=None):
+    texts = store.day_texts() if texts is None else texts
     mod = _check_date_module()
-    dates = mod.file_dates()
-    wrong_day = mod.wrong_day_rows(dates)
+    code, out = mod.report(texts)
+    dates = mod.file_dates(texts)
+    wrong_day = mod.wrong_day_rows(dates, texts)
     by_day = {}
     for name, d in dates.items():
         if d:
@@ -88,10 +92,11 @@ def gate_dates():
                       'wrong_day': {n: (dates[n].isoformat(), rows) for n, rows in wrong_day.items()}})
 
 
-def gate_columns():
+def gate_columns(texts=None):
+    texts = store.day_texts() if texts is None else texts
     problems, missing = [], {}
-    for name in store.list_days()['file_name']:
-        header = store.read_day(name)[0].columns
+    for name, raw in texts.items():
+        header = parse_text(raw)[0].columns
         gone = [c for c in DAY_COLUMNS if c not in header]
         if gone:
             missing[name] = gone
@@ -125,4 +130,5 @@ def run_gates():
     # Only structure is gated (files, dates, columns), and only for days already added to the database:
     # no folder is scanned for CSVs. Blank or invalid values are the pipeline's job: incremental_load.py
     # and medallion_pipeline.py quarantine them and report RED / YELLOW.
-    return [gate_day_files(), gate_dates(), gate_columns(), gate_contract()]
+    texts = store.day_texts()
+    return [gate_day_files(), gate_dates(texts), gate_columns(texts), gate_contract()]

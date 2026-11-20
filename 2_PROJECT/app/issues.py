@@ -105,6 +105,66 @@ def describe(rule, detail, pid, date, file, values):
     return (d, 'See the audit trail for details.')
 
 
+# Short names for the review table's Issue column; any other rule is shown with its underscores as spaces.
+ISSUE_LABEL = {'possible_patient_id_mixup': 'Possible patient ID mix-up', 'sex_changed': 'Sex changed',
+               'birth_date_changed': 'Birth date changed', 'duplicate_patient_id': 'Duplicate patient ID',
+               'coverage_unverified': 'Coverage change unverified', 'coverage_reverted': 'Coverage flipped back',
+               'previous_row_quarantined': 'Previous day held', 're-added': 'Back the day after discharge',
+               'batch_date_mismatch': 'Extract date mismatch', 'malformed_row': 'Malformed row',
+               'batch_rejected': 'Whole day rejected',
+               'coverage_changed_multiple_times': 'Coverage changed more than once'}
+NO_TRUSTED = 'No last trusted record'
+
+
+def issue_label(rule):
+    return ISSUE_LABEL.get(rule, str(rule).replace('_', ' ').capitalize())
+
+
+# One row per field an issue is about: (field, last trusted date, last trusted value, incoming value), read from
+# the issue's own detail and held-row values only, so another patient in the same day file never shows up here.
+# A trusted value comes from the detail; when intake compared with the day before (no other date named), the
+# trusted date is the previous day file's date. A check that looked at the row on its own gives NO_TRUSTED.
+def comparison(i, files_by_date):
+    d = short_paths(' | '.join(i['details']))
+    vals = i['values'][0] if i['values'] else {}
+    earlier = [x for x in files_by_date if x < i['date']] if i['date'] != ALL_DAYS else []
+    named = re.search(r'last trusted (?:row|record)(?: dated| on) (\d{4}-\d{2}-\d{2})', d)
+    since = named.group(1) if named else (max(earlier) if earlier else NO_TRUSTED)
+
+    def incoming(col):
+        v = vals.get(col)
+        return '(blank)' if v == '' else (v if v is not None else '—')
+
+    rule = i['rule']
+    if rule == 'possible_patient_id_mixup':
+        sex = re.search(r'Sex: (\S+) → (\S+?)\.', d)
+        birth = re.search(r'Birth date: (\S+) → (\S+?)\.', d)
+        rows = [('Sex', since, *sex.groups()) if sex else ('Sex', since, '—', incoming('sex')),
+                ('Birth date', since, *birth.groups()) if birth else ('Birth date', since, '—', incoming('birth_date'))]
+        return rows
+    if rule in ('sex_changed', 'birth_date_changed'):
+        col = 'sex' if rule == 'sex_changed' else 'birth_date'
+        old, new = _change(d, col)
+        return [(LABEL[col].capitalize(), since, old or '—', new or incoming(col))]
+    if rule == 'coverage_unverified':
+        m = re.search(r'coverage_type (\S+) -> (\S+)', d)
+        return [('Coverage', since, *(m.groups() if m else ('—', incoming('coverage_type'))))]
+    if rule == 'previous_row_quarantined':
+        m = re.search(r'match the last trusted row on (\S+)', d)
+        return [('Sex, birth date', m.group(1) if m else NO_TRUSTED, 'Same as incoming' if m else '—', 'Released')]
+    if rule == 're-added':
+        m = re.search(r'discharged on (\S+);', d)
+        return [('Patient status', m.group(1) if m else NO_TRUSTED, 'Discharged', f'Back on {i["date"]}')]
+    if rule == 'duplicate_patient_id':
+        return [('Patient ID', NO_TRUSTED, '—', f'{i["patient_id"]} × {max(i["held_copies"], 2)} rows')]
+    if rule.startswith(('missing_', 'invalid_')):
+        col = rule.split('_', 1)[1]
+        return [(LABEL.get(col, col).capitalize(), NO_TRUSTED, '—', incoming(col))]
+    if rule == 'coverage_changed_multiple_times':
+        return [('Coverage', NO_TRUSTED, '—', 'Changed more than once (all days)')]
+    return [('—', NO_TRUSTED, '—', '—')]
+
+
 def build(review, files_by_date, scd_audit=()):
     held_rows, flags = review.get('held_rows', []), review.get('human_review', [])
     issues = {}

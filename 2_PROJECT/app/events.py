@@ -22,8 +22,8 @@ def _released_rows():
     held = _read('outputs/quarantine.csv')
     held = set(zip(held.get('source_file', []), held.get('patient_id', [])))
     rows = []
-    for name in store.list_days()['file_name']:
-        df, _ = store.read_day(name)
+    for name, raw in store.day_texts().items():
+        df, _ = store.daily_inputs.parse_text(raw)
         src = store.daily_inputs.source_label(name)
         if {'patient_id', 'extract_date'} <= set(df.columns):
             rows.append(df[[(src, k) not in held for k in df['patient_id']]])

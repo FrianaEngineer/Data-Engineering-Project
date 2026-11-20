@@ -4,6 +4,8 @@
 #   awaiting_verification -> verified                       (the pipeline is rerun and the submitter told)
 #                         -> returned (Correction needed / Unable to verify, with a reason from REASONS)
 #   returned -> awaiting_verification                       (resubmitted: what was fixed, maybe a new form)
+#   awaiting_verification / returned -> cancelled           (the roster change it was for was rejected or withdrawn
+#                                                            on Approvals, so there is nothing left to verify)
 # A case is one coverage change: patient, old and new coverage, and the first day with the new coverage.
 # Its log (coverage_case_events) keeps every submission, decision with its reason, resubmission and rerun.
 # A patient whose coverage has changed more than once is marked on the case and in the verifier's notice.
@@ -34,7 +36,9 @@ REASONS = [
 ]
 DECISIONS = ['Verified', 'Correction needed', 'Unable to verify']
 STATUS_LABEL = {'awaiting_verification': 'Waiting for verification', 'verified': 'Verified',
-                'returned': 'Sent back for correction'}
+                'returned': 'Sent back for correction', 'cancelled': 'Cancelled: roster change not approved'}
+# A case in one of these is finished: nothing to verify, and it holds no rows.
+CLOSED = ('verified', 'cancelled')
 
 
 def _norm(v):
@@ -95,6 +99,44 @@ def detect(items):
     return out
 
 
+# The coverage already recorded for a patient before a date: their value on the latest earlier day where it is
+# unambiguous, as (coverage, that day), or None for a patient with no earlier day (new). A day holding the patient
+# more than once with different coverages (an unresolved duplicate) is skipped. This is the value detect()
+# compares a duplicate's kept copy with: keeping a copy that differs from it needs a coverage form.
+def recorded_coverage(pid, date):
+    df = store.query("SELECT batch_date, coverage_type FROM daily_patients WHERE trim(patient_id) = ? AND batch_date < ? "
+                     "AND batch_date <> 'MISSING'", [_norm(pid), date])
+    for d, covs in sorted(df.groupby('batch_date')['coverage_type'], key=lambda t: t[0], reverse=True):
+        found = {_norm(c) for c in covs}
+        if len(found) == 1:
+            return found.pop(), d
+    return None
+
+
+# A roster change that was rejected or withdrawn on Approvals was never saved, so the coverage cases sent with it
+# have nothing left to verify: each one still open is cancelled (it holds no rows and leaves the verifier's queue)
+# and its submitter is told. A case already verified is left as it is, with the outcome added to its log.
+# Returns the cancelled case IDs.
+def cancel_for_request(request_id, user, outcome):
+    linked = cases('WHERE request_id = ?', [request_id])
+    done = []
+    with store.connect() as con:
+        for c in linked.to_dict('records'):
+            note = f'roster change {request_id} was {outcome}, so this coverage change was never saved'
+            if c['status'] in CLOSED:
+                _event(con, c['case_id'], user, f'request {outcome}', c['status'], detail=note)
+                continue
+            con.execute("UPDATE coverage_cases SET status = 'cancelled', updated_at = ? WHERE case_id = ?",
+                        [datetime.now(), c['case_id']])
+            _event(con, c['case_id'], user, 'cancelled', 'cancelled', detail=note)
+            done.append(c['case_id'])
+    for cid in done:
+        c = linked[linked['case_id'] == cid].iloc[0]
+        notify(f'{cid} cancelled: {note}.', cid, to_user=c['created_by'])
+        notify(f'{cid} cancelled: {note}. Nothing to verify.', cid, to_role='verifier')
+    return done
+
+
 # ---------------------------------------------------------------- notifications
 def notify(message, case_id=None, to_user=None, to_role=None):
     with store.connect() as con:
@@ -139,14 +181,15 @@ def log(case_id=None):
 def change_count(pid):
     found = {key(c) for c in changes.build(None, ['coverage_type'], trusted_only=False).to_dict('records')
              if c['patient_id'] == pid}
-    found |= {key(c) for c in cases('WHERE patient_id = ?', [pid]).to_dict('records')}
+    found |= {key(c) for c in cases("WHERE patient_id = ? AND status <> 'cancelled'", [pid]).to_dict('records')}
     return len(found)
 
 
 # A coverage change with its form, sent to the verifiers. A change that already has an open case gets the new
 # form added to that case instead. request_id: the change is still waiting for maker/checker approval.
 def submit(change, form_id, user, request_id=None):
-    open_ = cases("WHERE patient_id = ? AND old_value = ? AND new_value = ? AND changed_on = ? AND status <> 'verified'",
+    open_ = cases("WHERE patient_id = ? AND old_value = ? AND new_value = ? AND changed_on = ? "
+                  "AND status NOT IN ('verified', 'cancelled')",
                   list(key(change)))
     n = change_count(change['patient_id'])
     what = f'{change["patient_id"]}: {change["old_value"]} → {change["new_value"]} on {change["changed_on"]}'
