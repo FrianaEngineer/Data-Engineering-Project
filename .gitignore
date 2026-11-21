@@ -12,3 +12,6 @@ __pycache__/
 
 # Local Streamlit secrets (demo account password hashes)
 .streamlit/secrets.toml
+
+# Local database settings (copy of 2_PROJECT/.env.example)
+2_PROJECT/.env

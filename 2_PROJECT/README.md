@@ -455,6 +455,55 @@ Each run rewrites `data/bronze/patients.csv`, `data/bronze/admissions.csv`, `dat
 `data/gold/audit_trail.csv` is written by both `scd_demo.py` and `medallion_pipeline.py`; the last one wins. The app
 keeps a copy of the SCD audit trail in the run record before medallion overwrites the file.
 
+### Core schema: DuckDB or Postgres (`db/`)
+
+A relational schema for `facilities`, `patients`, `admissions` and the daily rows. The hospital rules are
+enforced in the database and in `engineering/core_rules.py`. It lives in its own `core` schema and is **not used
+by the app or the pipeline yet**: nothing above changes.
+
+| File | Contents |
+|---|---|
+| `db/postgres_schema.sql` | Tables and constraints, plus the Postgres-only ones: one open admission per patient, no overlapping stays (`EXCLUDE`), and roles `app_admin` / `app_staff` (only the admin changes facilities) |
+| `db/duckdb_schema.sql` | The same tables and columns for DuckDB |
+| `db/views.sql` | `facility_census`, `facility_daily_census`, `pending_discharges`, `daily_prefill`, `open_reviews` |
+| `db/ingest_day.sql` | The upload rules, step by step (see the header of the file) |
+| `db/invariants.sql` | Checks run before every upload commits. On DuckDB they stand in for the Postgres-only constraints |
+
+**Switching backend.** Copy `.env.example` to `.env` and set `DB_BACKEND=duckdb` or `DB_BACKEND=postgres`. An
+environment variable of the same name overrides the file. `engineering/db.py` gives both backends the same calls.
+
+**Local Postgres setup** (once):
+
+```bash
+brew install postgresql@17 && brew services start postgresql@17
+createdb de_project && createdb de_project_test     # psql/createdb live in /opt/homebrew/opt/postgresql@17/bin
+uv run python 2_PROJECT/engineering/db_init.py --backend postgres --seed   # tables + views + data/bronze CSVs
+```
+
+**Rules for a daily upload** (`core_rules.ingest_day`, one transaction):
+
+- **Unknown facility.** A `facility_id` that isn't in `facilities` is an error in the daily csv. The row is held
+  for review and the rest of the file loads.
+- **New patient.** Added to `patients`, and an admission is opened.
+- **Transfer.** P004 in F001 on day 1 and in F002 on day 2: the F001 admission closes on day 1 and a new F002
+  admission opens on day 2, so F001's count drops by 1 and F002's rises by 1.
+- **Duplicates.** The same patient twice in a file, or a day uploaded again with different values. Identical
+  copies change nothing. When 1 field differs, it's treated as a likely entry error (`entry_error`). When 2 or
+  more differ, a person decides (`human_review`). Either way the stored row is kept.
+- **Same day uploaded again.** The same file changes nothing. A re-upload with an extra patient (for example,
+  the admin's day 1 after the receptionist's) is checked against `admissions`, and only patients not already
+  admitted on that day are added.
+- **Changed patient details.** If a known patient's details differ from `patients` on a later day, the row still
+  loads, but `patients` is only updated when a reviewer accepts the change.
+- **Missing patient.** Nobody is discharged automatically. A patient missing from the latest day appears in
+  `pending_discharges` for the app to ask about. `confirm_discharge` closes the admission on the last day seen.
+  `decline_discharge` keeps it open and logs a `missing_from_day` review.
+- **Prefill.** `daily_prefill` is the next day's file: one row per open admission with its `admission_id` filled
+  in. Anyone discharged has no open admission, so they drop out.
+
+Tests: `uv run pytest 2_PROJECT/tests/test_core_schema.py` runs every rule on both backends. The Postgres tests
+are skipped if `de_project_test` can't be reached.
+
 ---
 
 ## How patient events are detected
