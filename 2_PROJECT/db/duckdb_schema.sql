@@ -3,6 +3,9 @@
 --   one open admission per patient, no overlapping stays  -> checked by invariants.sql after every ingest
 --   a referenced facility can't be deleted                -> DuckDB's FKs already refuse the delete
 --   admin-only facility changes                           -> enforced by engineering/core_rules.py
+--   admissions.facility_id in facilities                   -> invariants.sql + core_rules.remove_facility. DuckDB
+--                                                            can't update a FK column of a referenced row, and an
+--                                                            accepted review may correct an admission's facility
 --   admission IDs                                         -> next A### from the highest existing ID (core_rules.py)
 -- Apply with:  uv run python 2_PROJECT/engineering/db_init.py   (DB_BACKEND=duckdb)
 CREATE SCHEMA IF NOT EXISTS core;
@@ -20,18 +23,18 @@ CREATE TABLE IF NOT EXISTS core.patients (
     patient_id     VARCHAR PRIMARY KEY CHECK (regexp_full_match(patient_id, 'P[0-9]{3,}')),
     birth_date     DATE    NOT NULL,   -- not in the future: checked by core_rules.py (DuckDB CHECKs can't use CURRENT_DATE)
     sex            TEXT    NOT NULL CHECK (sex IN ('M', 'F')),
-    region         TEXT    NOT NULL CHECK (trim(region) <> ''),
-    coverage_type  TEXT    NOT NULL CHECK (trim(coverage_type) <> ''),
+    region         TEXT    NOT NULL CHECK (region IN ('Northeast', 'South', 'Midwest', 'West')),
+    coverage_type  TEXT    NOT NULL CHECK (coverage_type IN ('Medicare', 'Medicaid', 'Commercial')),
     source_run_id  VARCHAR NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS core.admissions (
     admission_id    VARCHAR PRIMARY KEY CHECK (regexp_full_match(admission_id, 'A[0-9]{3,}')),
     patient_id      VARCHAR NOT NULL REFERENCES core.patients (patient_id),
-    facility_id     VARCHAR NOT NULL REFERENCES core.facilities (facility_id),
+    facility_id     VARCHAR NOT NULL,   -- must be in facilities: invariants.sql (no FK, see header)
     admit_date      DATE    NOT NULL,
     discharge_date  DATE,
-    admission_type  TEXT    NOT NULL CHECK (trim(admission_type) <> ''),
+    admission_type  TEXT    NOT NULL CHECK (admission_type IN ('Elective', 'Emergency', 'Urgent')),
     length_of_stay  INTEGER,
     source_run_id   VARCHAR NOT NULL,
     CONSTRAINT discharge_after_admit CHECK (discharge_date IS NULL OR discharge_date >= admit_date),
@@ -73,10 +76,10 @@ CREATE TABLE IF NOT EXISTS core.daily_rows (
     admission_id    VARCHAR NOT NULL REFERENCES core.admissions (admission_id),
     birth_date      DATE    NOT NULL,
     sex             TEXT    NOT NULL CHECK (sex IN ('M', 'F')),
-    region          TEXT    NOT NULL,
-    coverage_type   TEXT    NOT NULL,
+    region          TEXT    NOT NULL CHECK (region IN ('Northeast', 'South', 'Midwest', 'West')),
+    coverage_type   TEXT    NOT NULL CHECK (coverage_type IN ('Medicare', 'Medicaid', 'Commercial')),
     facility_id     VARCHAR NOT NULL REFERENCES core.facilities (facility_id),
-    admission_type  TEXT    NOT NULL,
+    admission_type  TEXT    NOT NULL CHECK (admission_type IN ('Elective', 'Emergency', 'Urgent')),
     extract_date    DATE    NOT NULL,
     upload_id       INTEGER NOT NULL REFERENCES core.day_uploads (upload_id),
     PRIMARY KEY (extract_date, patient_id)
@@ -111,4 +114,25 @@ CREATE TABLE IF NOT EXISTS core.review_items (
     created_at       TIMESTAMP NOT NULL,
     decided_by       VARCHAR,
     decided_at       TIMESTAMP
+);
+
+-- Decisions on review items, kept by what the review was about (not its id), so a rebuild from the stored days
+-- (db_init.build) re-applies them: signature = extract_date|patient_id|kind|stage|fields_differ|incoming_values.
+-- chosen_values: for a duplicate, the copy that was used; for a rejected same-day change, the values kept.
+CREATE TABLE IF NOT EXISTS core.review_decisions (
+    signature      VARCHAR   PRIMARY KEY,
+    decision       VARCHAR   NOT NULL CHECK (decision IN ('accepted', 'rejected')),
+    chosen_values  VARCHAR,
+    decided_by     VARCHAR   NOT NULL,
+    decided_at     TIMESTAMP NOT NULL
+);
+
+-- Answers to "were these patients discharged?", which rebuilds use instead of discharging automatically.
+CREATE TABLE IF NOT EXISTS core.discharge_answers (
+    patient_id   VARCHAR   NOT NULL,
+    missing_on   DATE      NOT NULL,
+    answer       VARCHAR   NOT NULL CHECK (answer IN ('discharged', 'still_admitted')),
+    answered_by  VARCHAR   NOT NULL,
+    answered_at  TIMESTAMP NOT NULL,
+    PRIMARY KEY (patient_id, missing_on)
 );

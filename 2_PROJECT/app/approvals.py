@@ -212,6 +212,8 @@ def change(kind, payload, summary, user):
     return 'requested', rid
 
 
+# Saves the change. The pipeline runs straight after (streamlit_app.changed), and the core takes the rows it lets
+# through (core_sync.after_run), so nothing here writes to the core.
 def _apply(kind, p, note):
     di = store.daily_inputs
     if kind == 'write_day':

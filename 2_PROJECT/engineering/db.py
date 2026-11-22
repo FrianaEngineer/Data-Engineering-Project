@@ -1,11 +1,17 @@
-# Connection switch for the core schema (db/*.sql): DuckDB or Postgres, chosen by DB_BACKEND.
+# The one database connection for the whole project: DuckDB or Postgres, chosen by DB_BACKEND.
 # Settings come from 2_PROJECT/.env (see .env.example), then the environment, which wins:
-#   DB_BACKEND    duckdb (default) or postgres
-#   DATABASE_URL  postgresql://localhost:5432/de_project   (postgres only)
-#   DUCKDB_PATH   data/warehouse.duckdb                    (duckdb only; relative to 2_PROJECT)
-# SQL is written once with ? or :name placeholders; the adapter rewrites them for psycopg (%s / %(name)s)
-# or DuckDB ($name).
-# Only the core schema goes through this module. The app's own DuckDB tables still use daily_inputs.connect().
+#   DB_BACKEND         duckdb (default) or postgres
+#   DATABASE_URL       postgresql://localhost:5432/de_project         (postgres)
+#   DUCKDB_PATH        data/warehouse.duckdb, relative to 2_PROJECT    (duckdb)
+#   TEST_DATABASE_URL  the Postgres database the tests may wipe
+# On Postgres the app's tables live in schema `app` and the core schema in `core`, in one database; every
+# connection searches app, core, public, so the app's SQL names tables without a schema. On DuckDB the app's
+# tables are in `main` and the core in `core`, in one file.
+# A Db behaves like a DuckDB connection on both backends, so the app's code doesn't depend on the backend:
+#   con.execute(sql, params) -> Result with fetchone(), fetchall(), df(), description
+#   (for INSERT / UPDATE / DELETE, fetchone() gives (rows affected,), as DuckDB does)
+#   with connect() as con: ...    closes the connection afterwards
+# SQL uses ? (positional) or :name (with a dict) placeholders; numpy and pandas values are converted first.
 from contextlib import contextmanager
 from pathlib import Path
 import os, re
@@ -13,7 +19,9 @@ import os, re
 ROOT = Path(__file__).resolve().parents[1]
 SQL_DIR = ROOT / 'db'
 BACKENDS = ('duckdb', 'postgres')
-_NAMED = re.compile(r'(?<![:\w]):([A-Za-z_]\w*)')   # :name, but not Postgres ::casts (not used in db/*.sql)
+APP_SCHEMA = 'app'
+_NAMED = re.compile(r'(?<![:\w]):([A-Za-z_]\w*)')   # :name, but not Postgres ::casts
+_SCHEMA_MADE = set()                                 # Postgres URLs whose app schema exists (this process)
 
 
 def _read_env_file(path=ROOT / '.env'):
@@ -39,39 +47,106 @@ def settings():
     return merged
 
 
-class Db:
-    """Same few calls on both backends: execute, executemany, rows, one, df, script, transaction."""
+def backend():
+    return settings()['DB_BACKEND']
 
-    def __init__(self, backend, raw):
-        self.backend, self.raw = backend, raw
+
+def _errors():
+    out = []
+    for module in ('duckdb', 'psycopg'):
+        try:
+            out.append(__import__(module).Error)
+        except ImportError:
+            pass
+    return tuple(out)
+
+
+Error = _errors()   # catch database errors from either backend: except db.Error
+
+
+def _value(v):
+    """A parameter both drivers can send: numpy scalars and pandas timestamps become plain Python values."""
+    module = type(v).__module__
+    if module == 'numpy' and hasattr(v, 'item'):
+        return v.item()
+    if module.startswith('pandas'):
+        import pandas as pd
+        if v is pd.NaT:
+            return None
+        if isinstance(v, pd.Timestamp):
+            return v.to_pydatetime()
+    return v
+
+
+class Result:
+    def __init__(self, cur, backend):
+        self._cur, self._backend = cur, backend
+
+    @property
+    def description(self):
+        return self._cur.description
+
+    def _affected(self):
+        return self._backend == 'postgres' and self._cur.description is None
+
+    def fetchone(self):
+        return (self._cur.rowcount,) if self._affected() else self._cur.fetchone()
+
+    def fetchall(self):
+        return [(self._cur.rowcount,)] if self._affected() else self._cur.fetchall()
+
+    def df(self):
+        import pandas as pd
+        if self._backend == 'duckdb':
+            return self._cur.df()
+        return pd.DataFrame(self._cur.fetchall(), columns=[d[0] for d in self._cur.description])
+
+
+class Db:
+    """A connection with the same calls on both backends (see the top of the file)."""
+
+    def __init__(self, backend, raw, target=''):
+        self.backend, self.raw, self.target = backend, raw, target
         self._in_tx = False
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
     def _sql(self, sql, params):
-        """Positional ? or named :name placeholders, rewritten for the backend."""
         if isinstance(params, dict):
             names = set(_NAMED.findall(sql))
-            params = {k: v for k, v in params.items() if k in names}
-            sql = _NAMED.sub(r'%(\1)s' if self.backend == 'postgres' else r'$\1', sql)
+            params = {k: _value(v) for k, v in params.items() if k in names}
+            if self.backend == 'postgres':
+                sql = _NAMED.sub(r'%(\1)s', sql.replace('%', '%%'))
+            else:
+                sql = _NAMED.sub(r'$\1', sql)
             return sql, params
-        if self.backend == 'postgres':
-            sql = sql.replace('?', '%s')
-        return sql, list(params)
+        params = [_value(v) for v in (params or [])]
+        if self.backend == 'postgres' and params:
+            sql = sql.replace('%', '%%').replace('?', '%s')
+        return sql, params
+
+    def ddl(self, text):
+        """Schema text written for DuckDB, in this backend's types."""
+        return text.replace(' BLOB', ' BYTEA') if self.backend == 'postgres' else text
 
     def execute(self, sql, params=()):
         sql, params = self._sql(sql, params)
         if self.backend == 'postgres':
             cur = self.raw.cursor()
             cur.execute(sql, params or None)
-            return cur
-        return self.raw.execute(sql, params)
+            return Result(cur, 'postgres')
+        return Result(self.raw.execute(sql, params), 'duckdb')
 
     def executemany(self, sql, seq):
-        seq = [list(p) for p in seq]
+        seq = [[_value(v) for v in p] for p in seq]
         if not seq:
             return
-        sql, _ = self._sql(sql, ())
         if self.backend == 'postgres':
-            self.raw.cursor().executemany(sql, seq)
+            self.raw.cursor().executemany(sql.replace('%', '%%').replace('?', '%s'), seq)
         else:
             self.raw.executemany(sql, seq)
 
@@ -83,9 +158,7 @@ class Db:
         return row[0] if row else None
 
     def df(self, sql, params=()):
-        import pandas as pd
-        cur = self.execute(sql, params)
-        return pd.DataFrame(cur.fetchall(), columns=[d[0] for d in cur.description])
+        return self.execute(sql, params).df()
 
     def script(self, path):
         """Run a .sql file of several statements (no parameters)."""
@@ -94,6 +167,45 @@ class Db:
             self.raw.cursor().execute(text)
         else:
             self.raw.execute(text)
+
+    def columns(self, table):
+        """A table's column names, in order."""
+        return [d[0] for d in self.execute(f'SELECT * FROM {table} LIMIT 0').description]
+
+    def has_table(self, table, schema=None):
+        """Whether the table exists (in the app's schema unless another is named)."""
+        return bool(self.one('SELECT count(*) FROM information_schema.tables WHERE table_name = ? AND table_schema = '
+                             + ('?' if schema else 'current_schema()'), [table, schema] if schema else [table]))
+
+    def has_column(self, table, column):
+        return bool(self.one('SELECT count(*) FROM information_schema.columns WHERE table_name = ? AND column_name = ? '
+                             'AND table_schema = current_schema()', [table, column]))
+
+    def insert_frame(self, table, df):
+        """Append a DataFrame's rows (its columns in the table's order). Missing values become NULL."""
+        if len(df):
+            marks = ', '.join('?' * len(df.columns))
+            rows = df.astype(object).where(df.notna(), None).itertuples(index=False, name=None)
+            self.executemany(f'INSERT INTO {table} VALUES ({marks})', rows)
+
+    def write_frame(self, table, df):
+        """Replace a table with a DataFrame: the same columns, typed from the DataFrame's dtypes."""
+        import pandas as pd
+        def sql_type(s):
+            if pd.api.types.is_bool_dtype(s):
+                return 'BOOLEAN'
+            if pd.api.types.is_integer_dtype(s):
+                return 'BIGINT'
+            if pd.api.types.is_float_dtype(s):
+                return 'DOUBLE PRECISION' if self.backend == 'postgres' else 'DOUBLE'
+            if pd.api.types.is_datetime64_any_dtype(s):
+                return 'TIMESTAMP'
+            return 'VARCHAR'
+        cols = ', '.join(f'"{c}" {sql_type(df[c])}' for c in df.columns)
+        with self.transaction():
+            self.execute(f'DROP TABLE IF EXISTS {table}')
+            self.execute(f'CREATE TABLE {table} ({cols})')
+            self.insert_frame(table, df)
 
     @contextmanager
     def transaction(self):
@@ -120,21 +232,47 @@ class Db:
         self.raw.close()
 
 
-def connect(backend=None, url=None, duckdb_path=None):
-    """Open the configured backend. Arguments override .env / environment (handy in tests)."""
+def connect(backend=None, url=None, duckdb_path=None, read_only=False):
+    """Open the configured backend. Arguments override .env / environment (handy in tests).
+    read_only only matters on DuckDB (a file has one writer); Postgres connections are always read-write."""
     cfg = settings()
     backend = (backend or cfg['DB_BACKEND']).lower()
     if backend == 'postgres':
         import psycopg
-        return Db('postgres', psycopg.connect(url or cfg['DATABASE_URL'], autocommit=True))
+        url = url or cfg['DATABASE_URL']
+        raw = psycopg.connect(url, autocommit=True, options=f'-c search_path={APP_SCHEMA},core,public')
+        db = Db('postgres', raw, url)
+        if url not in _SCHEMA_MADE:
+            db.execute(f'CREATE SCHEMA IF NOT EXISTS {APP_SCHEMA}')
+            _SCHEMA_MADE.add(url)
+        return db
     if backend == 'duckdb':
         import duckdb
         path = Path(duckdb_path or cfg['DUCKDB_PATH'])
         path = path if path.is_absolute() else ROOT / path
         if path.stem == 'core':   # DuckDB names the catalog after the file, which would clash with the core schema
             raise ValueError('DUCKDB_PATH must not be named core.duckdb (clashes with the core schema)')
-        return Db('duckdb', duckdb.connect(str(path)))
+        return Db('duckdb', duckdb.connect(str(path), read_only=read_only), str(path))
     raise ValueError(f'unknown backend {backend!r}')
+
+
+_FIRST = set()
+
+
+def first_time(con, key):
+    """True the first time this process asks for (database, key): table creation and upgrades run once, not on
+    every connection."""
+    k = (con.backend, con.target, key)
+    if k in _FIRST:
+        return False
+    _FIRST.add(k)
+    return True
+
+
+def forget_schemas():
+    """Tests drop and recreate schemas: make the next connections create the tables again."""
+    _SCHEMA_MADE.clear()
+    _FIRST.clear()
 
 
 def schema_file(backend):

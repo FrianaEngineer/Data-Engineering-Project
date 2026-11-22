@@ -206,6 +206,9 @@ def run(on_step=None):
     save_run(record)
     # Keep every issue this run raised in the persistent flags (a failed or incomplete run never resolves one).
     flags.sync(record)
+    # Then the core takes what this run let through (nothing, unless it is GREEN or YELLOW).
+    import core_sync
+    core_sync.after_run(record)
     return record
 
 

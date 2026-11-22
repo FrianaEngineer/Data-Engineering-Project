@@ -1,4 +1,4 @@
-# DuckDB store for the Streamlit app (data/warehouse.duckdb).
+# The Streamlit app's store, in the database engineering/db.py connects to (Postgres, or DuckDB data/warehouse.duckdb).
 # Daily patient inputs live in the database only; the shared engineering/daily_inputs.py reads and writes
 # them (the pipeline scripts use the same module). This file adds the app's own tables:
 #   pipeline_runs   one row per full pipeline run, with the run record (steps, status, rows to review, changes)
@@ -11,8 +11,7 @@
 #                   whether the form was filled in on the page ('filled') or uploaded as a PDF ('uploaded')
 from pathlib import Path
 from datetime import datetime
-import importlib, json, sys
-import duckdb
+import importlib, json, re, sys
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +26,11 @@ from patient_checks import MISSING, as_text, batch_date, parse_text as parse_csv
 
 # The app writes, so every connection it opens is read-write (see daily_inputs.READ_ONLY).
 daily_inputs.READ_ONLY = False
+DbError = daily_inputs.dbmod.Error   # a database error from either backend
+
+
+def backend_label():
+    return 'Postgres' if daily_inputs.dbmod.backend() == 'postgres' else 'DuckDB'
 
 APP_SCHEMA = """
 CREATE TABLE IF NOT EXISTS coverage_cases(
@@ -66,10 +70,11 @@ CREATE TABLE IF NOT EXISTS flag_syncs(
 
 def connect():
     con = daily_inputs.connect()
-    con.execute(APP_SCHEMA)
-    _upgrade_flags(con)
-    _upgrade_forms(con)
-    _upgrade_case_ids(con)
+    if daily_inputs.dbmod.first_time(con, 'app'):
+        con.execute(con.ddl(APP_SCHEMA))
+        _upgrade_flags(con)
+        _upgrade_forms(con)
+        _upgrade_case_ids(con)
     return con
 
 
@@ -91,11 +96,12 @@ def new_case_id(con, patient_id, changed_on):
 # Cases opened before IDs said whose they were (CASE_<timestamp>) are renamed once, oldest first, and the new ID
 # replaces the old one wherever it was kept: the case log, notifications, form notes, flags and run records.
 def _upgrade_case_ids(con):
-    old = con.execute(r"""SELECT case_id, patient_id, changed_on FROM coverage_cases
-                          WHERE regexp_matches(case_id, '^CASE_\d{8}_\d{6}_\d+$') ORDER BY created_at""").fetchall()
+    old = [r for r in con.execute('SELECT case_id, patient_id, changed_on FROM coverage_cases ORDER BY created_at')
+           .fetchall() if re.fullmatch(r'CASE_\d{8}_\d{6}_\d+', r[0])]
+    rest = ', '.join(c for c in con.columns('coverage_cases') if c != 'case_id')
     for case_id, pid, changed_on in old:
         new = new_case_id(con, pid, changed_on)
-        con.execute('INSERT INTO coverage_cases SELECT ?, * EXCLUDE (case_id) FROM coverage_cases WHERE case_id = ?',
+        con.execute(f'INSERT INTO coverage_cases (case_id, {rest}) SELECT ?, {rest} FROM coverage_cases WHERE case_id = ?',
                     [new, case_id])
         con.execute('DELETE FROM coverage_cases WHERE case_id = ?', [case_id])
         for table, id_col, text_cols in [('coverage_case_events', 'case_id', ['detail']),
@@ -105,7 +111,7 @@ def _upgrade_case_ids(con):
             if id_col:
                 con.execute(f'UPDATE {table} SET {id_col} = ? WHERE {id_col} = ?', [new, case_id])
             for col in text_cols:
-                con.execute(f'UPDATE {table} SET {col} = replace({col}, ?, ?) WHERE contains({col}, ?)',
+                con.execute(f'UPDATE {table} SET {col} = replace({col}, ?, ?) WHERE strpos({col}, ?) > 0',
                             [case_id, new, case_id])
 
 
@@ -122,8 +128,7 @@ def _upgrade_forms(con):
 # flag that version resolved without evidence of a fix (its day archived or re-dated, other days changed, or
 # no change found) is unresolved again as needs_review, with an event saying why.
 def _upgrade_flags(con):
-    if not con.execute("SELECT count(*) FROM information_schema.columns WHERE table_name = 'flags' "
-                       "AND column_name = 'fixed_at'").fetchone()[0]:
+    if not con.has_column('flags', 'fixed_at'):
         return
     con.execute('ALTER TABLE flags RENAME COLUMN fixed_at TO correction_saved_at')
     for col, kind in [('source', 'VARCHAR'), ('verified_at', 'TIMESTAMP'), ('resolution_method', 'VARCHAR'),
@@ -194,7 +199,9 @@ def write_day(name, df, source):
 # ---------------------------------------------------------------- pipeline runs and releases
 def save_run(record):
     with connect() as con:
-        con.execute('INSERT OR REPLACE INTO pipeline_runs VALUES (?, ?, ?, ?, ?)',
+        con.execute('INSERT INTO pipeline_runs VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET '
+                    'started_at = excluded.started_at, status = excluded.status, released = excluded.released, '
+                    'record = excluded.record',
                     [record['run_id'], record['started_at'], record['status'], record['released'],
                      json.dumps(record, default=str)])
 
@@ -218,11 +225,9 @@ def previous_run(run_id):
     return json.loads(row[0]) if row else None
 
 
-# Copy this run's gold tables into DuckDB as the released version.
+# Copy this run's gold tables into the database as the released version.
 def publish(run_id, tables):
     with connect() as con:
         for name, df in tables.items():
-            con.register('release_df', df.assign(run_id=run_id))
-            con.execute(f'CREATE OR REPLACE TABLE gold_{name} AS SELECT * FROM release_df')
-            con.unregister('release_df')
+            con.write_frame(f'gold_{name}', df.assign(run_id=run_id))
         _log(con, 'released gold', '', f'{run_id}: {", ".join(tables)}')

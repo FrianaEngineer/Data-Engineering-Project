@@ -242,6 +242,9 @@ def decide(case_id, user, decision, reason='', notes='', form_id=None):
         _event(con, case_id, user, decision.lower(), status, reason if decision != 'Verified' else '',
                (notes or '').strip(), form_id)
     what = f'{c["patient_id"]}: {c["old_value"]} → {c["new_value"]} on {c["changed_on"]}'
+    if decision == 'Verified':   # the core schema's matching patient-details review is accepted (core_sync.py)
+        import core_sync
+        core_sync.coverage_verified(c['patient_id'], c['new_value'])
     if decision != 'Verified':
         notify(f'↩️ Not approved ({case_id}, {decision}): {what}. Reason: {reason}.'
                + (f' Notes: {notes.strip()}.' if (notes or '').strip() else '')

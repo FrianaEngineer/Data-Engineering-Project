@@ -50,7 +50,7 @@ PERMISSIONS = {
     'flags.view': 'see flag history',
     'flags.resolve': 'resolve a flag',
     'runs.view': 'see run history',
-    'admin.tools': 'pipeline step logs, file changes, ingest log, day history and DuckDB queries',
+    'admin.tools': 'pipeline step logs, file changes, ingest log, day history and database queries',
 }
 
 # Only the Insurance Verifier records coverage decisions; the Admin submits and tracks forms like reception.

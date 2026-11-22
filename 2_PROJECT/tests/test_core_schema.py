@@ -127,12 +127,12 @@ def test_same_file_twice_changes_nothing(db):
 # 5. same day, different info: 1 field -> entry error, 2+ -> human review; the stored row is kept
 def test_same_day_with_different_info(db):
     upload(db, row('P001'), row('P004'))
-    res = upload(db, row('P001', region='North'), row('P004', sex='F', region='West'), name='day1_patients.csv',
+    res = upload(db, row('P001', region='Midwest'), row('P004', sex='F', region='West'), name='day1_patients.csv',
                  actor='admin1', role='admin')
     assert res.counts == {'held': 2}
     assert sorted(reviews(db)) == [('P001', 'entry_error', 'same_day'), ('P004', 'human_review', 'same_day')]
     assert db.rows("SELECT fields_differ, stored_values, incoming_values FROM core.review_items "
-                   "WHERE patient_id = 'P001'") == [('region', 'region=South', 'region=North')]
+                   "WHERE patient_id = 'P001'") == [('region', 'region=South', 'region=Midwest')]
     assert db.one("SELECT region FROM core.daily_rows WHERE patient_id = 'P001'") == 'South'
 
 
@@ -247,3 +247,170 @@ def test_facility_rules(db):
     with pytest.raises(Exception):
         cr.remove_facility(db, 'F001', role='admin')                 # used by A001
     assert db.one("SELECT count(*) FROM core.facilities WHERE facility_id = 'F001'") == 1
+
+
+# ---- accepting a review applies it ---------------------------------------------------------------------------
+def review_id(db, stage):
+    return db.one('SELECT review_id FROM core.review_items WHERE stage = ? ORDER BY review_id DESC', (stage,))
+
+
+def test_accepted_same_day_change_is_applied(db):
+    upload(db, row('P001'))
+    upload(db, row('P001', region='Midwest'), actor='admin1', role='admin')     # 1 field: entry error, held
+    assert db.one("SELECT region FROM core.daily_rows") == 'South'
+    cr.resolve_review(db, review_id(db, 'same_day'), accept=True, actor='admin1')
+    assert db.one("SELECT region FROM core.daily_rows") == 'Midwest'
+    assert db.one("SELECT region FROM core.patients") == 'Midwest'              # latest day: the record follows
+    assert db.one('SELECT status FROM core.review_items') == 'accepted'
+
+
+def test_accepted_facility_fix_on_the_first_day_corrects_the_admission(db):
+    upload(db, row('P004', fac='F001'))
+    upload(db, row('P004', fac='F002', adm='Urgent'))                          # 2 fields: human review
+    cr.resolve_review(db, review_id(db, 'same_day'), accept=True, actor='admin1')
+    assert admissions(db) == [('A001', 'P004', 'F002', '2026-11-01', None, None)]
+    assert census(db) == {'F001': 0, 'F002': 1, 'F003': 0}
+    assert db.one("SELECT admission_type FROM core.admissions") == 'Urgent'
+
+
+def test_accepted_facility_fix_mid_stay_becomes_a_transfer(db):
+    upload(db, row('P004', fac='F001'))
+    upload(db, row('P004', fac='F001', on=D2), name='day2_patients.csv')
+    upload(db, row('P004', fac='F002', on=D2), name='day2_patients.csv')     # re-upload: 1 field differs
+    cr.resolve_review(db, review_id(db, 'same_day'), accept=True, actor='admin1')
+    assert admissions(db) == [('A001', 'P004', 'F001', '2026-11-01', '2026-11-01', 0),
+                              ('A002', 'P004', 'F002', '2026-11-02', None, None)]
+    assert db.one("SELECT admission_id FROM core.daily_rows WHERE extract_date = ?", (D2,)) == 'A002'
+    assert census(db) == {'F001': 0, 'F002': 1, 'F003': 0}
+
+
+def test_accept_is_refused_when_later_days_contradict_it(db):
+    upload(db, row('P004', fac='F001'))
+    upload(db, row('P004', fac='F001', on=D2), name='day2_patients.csv')
+    upload(db, row('P004', fac='F002'), name='day1_patients.csv')            # day 1 again, F002
+    with pytest.raises(ValueError, match='later days'):
+        cr.resolve_review(db, review_id(db, 'same_day'), accept=True, actor='admin1')
+    assert db.one("SELECT status FROM core.review_items") == 'open'           # rolled back, still to decide
+    assert census(db) == {'F001': 1, 'F002': 0, 'F003': 0}
+
+
+def test_accepted_duplicate_uses_the_chosen_copy(db):
+    upload(db, row('P004'), row('P004', region='West'))
+    rid = review_id(db, 'in_file')
+    with pytest.raises(ValueError, match='Choose which row'):
+        cr.resolve_review(db, rid, accept=True, actor='admin1')
+    cr.resolve_review(db, rid, accept=True, actor='admin1', use_row=2)
+    assert db.one("SELECT region FROM core.daily_rows") == 'West'
+    assert admissions(db) == [('A001', 'P004', 'F001', '2026-11-01', None, None)]
+
+
+def test_unknown_facility_can_be_accepted_once_the_admin_adds_it(db):
+    upload(db, row('P010', fac='F009'))
+    rid = review_id(db, 'row_check')
+    with pytest.raises(ValueError, match='admin has to add it'):
+        cr.resolve_review(db, rid, accept=True, actor='admin1')
+    cr.add_facility(db, 'F009', 'West Annex', 'RUN_D1', role='admin')
+    cr.resolve_review(db, rid, accept=True, actor='admin1')
+    assert admissions(db) == [('A001', 'P010', 'F009', '2026-11-01', None, None)]
+
+
+def test_unreadable_row_cannot_be_accepted(db):
+    upload(db, row('P001', sex='X'))
+    with pytest.raises(ValueError, match='nothing to apply'):
+        cr.resolve_review(db, review_id(db, 'row_check'), accept=True, actor='admin1')
+    cr.resolve_review(db, review_id(db, 'row_check'), accept=False, actor='admin1')
+
+
+def test_patient_detail_change_is_raised_once_and_verified_coverage_settles_it(db):
+    upload(db, row('P004'))
+    upload(db, row('P004', on=D2, coverage_type='Medicaid'), name='day2_patients.csv')
+    upload(db, row('P004', on=D3, coverage_type='Medicaid'), name='day3_patients.csv')
+    assert reviews(db) == [('P004', 'entry_error', 'identity')]               # not again on day 3
+    assert cr.accept_coverage_change(db, 'P004', 'Medicaid', 'verifier1') == [review_id(db, 'identity')]
+    assert db.one("SELECT coverage_type FROM core.patients") == 'Medicaid'
+
+
+# ---- building the core from stored days ----------------------------------------------------------------------
+def test_build_replays_every_day_and_discharges_history(db):
+    from db_init import build
+    days = [('day1_patients.csv', HEADER + row('P001') + row('P004')),
+            ('day2_patients.csv', HEADER + row('P001', on=D2) + row('P004', fac='F002', on=D2)),
+            ('day3_patients.csv', HEADER + row('P004', fac='F002', on=D3) + row('P010', on=D3)),
+            ('day4_patients.csv', HEADER + row('P010', on=D3 + timedelta(days=1)))]
+    build(db, days, reset=True)
+    assert db.one('SELECT count(*) FROM core.patients') == 3
+    assert admissions(db) == [('A001', 'P001', 'F001', '2026-11-01', '2026-11-02', 1),   # gone on day 3
+                              ('A002', 'P004', 'F001', '2026-11-01', '2026-11-01', 0),   # transfer
+                              ('A003', 'P004', 'F002', '2026-11-02', None, None),        # missing on the last day
+                              ('A004', 'P010', 'F001', '2026-11-03', None, None)]
+    assert list(cr.pending_discharges(db)['admission_id']) == ['A003']                  # left for the pop-up
+    assert db.one('SELECT count(*) FROM core.facilities') == 3                          # from data/bronze
+
+
+def test_coded_values_must_be_allowed(db):
+    upload(db, row('P001', region='Central'), row('P004', coverage_type='Medicare Advantage'), row('P002', adm='Walk-in'))
+    assert [(p, k) for p, k, _ in reviews(db)] == [('P001', 'invalid_row'), ('P004', 'invalid_row'),
+                                                   ('P002', 'invalid_row')]
+    assert db.one("SELECT detail FROM core.review_items WHERE patient_id = 'P001'").endswith(
+        "region 'Central' must be one of Northeast, South, Midwest, West")
+    with pytest.raises(Exception):                       # the table refuses it too
+        db.execute("INSERT INTO core.patients VALUES ('P099', '1950-01-01', 'M', 'Central', 'Medicare', 'X')")
+
+
+def test_accepted_detail_change_follows_the_latest_day(db):
+    upload(db, row('P001'))
+    upload(db, row('P001', on=D2, coverage_type='Commercial'), name='day2_patients.csv')   # changed
+    upload(db, row('P001', on=D3), name='day3_patients.csv')                               # changed back
+    cr.resolve_review(db, review_id(db, 'identity'), accept=True, actor='verifier1')
+    assert db.one("SELECT coverage_type FROM core.patients") == 'Medicare'
+
+
+# ---- the check before Save, and decisions that survive a rebuild ----------------------------------------------
+TABLES = ('patients', 'admissions', 'daily_rows', 'day_uploads', 'daily_staging', 'review_items', 'admission_events')
+
+
+def counts(db):
+    return {t: db.one(f'SELECT count(*) FROM core.{t}') for t in TABLES}
+
+
+def test_preview_shows_what_would_happen_and_keeps_nothing(db):
+    upload(db, row('P001'), row('P004'))
+    before = counts(db)
+    pv = cr.preview(db, HEADER + row('P001', on=D2) + row('P010', on=D2, region='Central') + row('P002', on=D2),
+                    'day2_patients.csv', 'rec', 'receptionist')
+    assert pv['result'].counts == {'loaded': 2} and pv['new_patients'] == ['P002']
+    assert list(pv['reviews']['kind']) == ['invalid_row'] and list(pv['missing']['patient_id']) == ['P004']
+    assert counts(db) == before
+
+
+def build_days(db, days):
+    from db_init import build
+    return build(db, [(f'day{i + 1}_patients.csv', HEADER + ''.join(rows)) for i, rows in enumerate(days)], reset=True)
+
+
+def test_duplicate_choice_survives_a_rebuild(db):
+    days = [[row('P004'), row('P004', region='West')]]
+    build_days(db, days)
+    cr.resolve_review(db, review_id(db, 'in_file'), accept=True, actor='admin1', use_row=2)
+    build_days(db, days)                                                      # replay
+    assert db.one('SELECT region FROM core.daily_rows') == 'West'
+    assert db.rows('SELECT status, decided_by FROM core.review_items') == [('accepted', 'admin1')]
+
+
+def test_rejected_same_day_change_survives_a_rebuild(db):
+    build_days(db, [[row('P001')]])
+    upload(db, row('P001', region='Midwest'), actor='admin1', role='admin')   # day 1 again, 1 field differs
+    cr.resolve_review(db, review_id(db, 'same_day'), accept=False, actor='admin1')
+    build_days(db, [[row('P001', region='Midwest')]])                         # the app stored the re-upload
+    assert db.one('SELECT region FROM core.daily_rows') == 'South'            # the value the reviewer kept
+
+
+def test_discharge_answer_and_facilities_survive_a_rebuild(db):
+    days = [[row('P001'), row('P004')], [row('P001', on=D2)]]
+    build_days(db, days)
+    cr.add_facility(db, 'F009', 'West Annex', 'RUN_D2', role='admin')
+    cr.answer_discharge(db, 'A002', discharged=False, actor='rec')            # P004 still admitted
+    build_days(db, days)
+    assert cr.pending_discharges(db).empty and admissions(db)[1][4] is None
+    assert db.one("SELECT count(*) FROM core.facilities WHERE facility_id = 'F009'") == 1
+    assert cr.audit(db) == {}

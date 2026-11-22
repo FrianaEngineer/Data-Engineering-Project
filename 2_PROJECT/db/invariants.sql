@@ -23,3 +23,8 @@ WHERE r.patient_id <> a.patient_id
    OR r.facility_id <> a.facility_id
    OR r.extract_date < a.admit_date
    OR r.extract_date > COALESCE(a.discharge_date, DATE '9999-12-31');
+
+-- name: admission_facility_unknown
+SELECT a.admission_id, a.facility_id
+FROM core.admissions a
+WHERE NOT EXISTS (SELECT 1 FROM core.facilities f WHERE f.facility_id = a.facility_id);

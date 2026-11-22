@@ -1,0 +1,6 @@
+patient_id,birth_date,sex,region,coverage_type,facility_id,admission_type,extract_date,admission_id
+P004,1952-08-14,F,Midwest,Medicare,F003,Emergency,2026-11-21,A999
+P001,1958-04-02,F,South,Medicare,F002,Elective,2026-11-21,A123
+P017,2001-04-18,F,Midwest,Commercial,F003,Urgent,2026-11-21,
+P044,1987-12-01,M,West,Medicaid,F001,Elective,2026-11-21,A001
+P045,1987-12-02,F,South,Commercial,F002,Urgent,2026-11-21,ADM-77

@@ -31,11 +31,22 @@ args = parser.parse_args()
 
 # Patients back the day after a discharge whom a person confirmed as a real readmission (in the app),
 # as {(patient_id, date)}. None for test folders, which aren't in the daily inputs.
-confirmed = set() if args.folder or not daily_inputs.DB_PATH.exists() else daily_inputs.confirmed_readmissions()
+confirmed = set() if args.folder or not daily_inputs.database_exists() else daily_inputs.confirmed_readmissions()
 
 # Coverage changes waiting for the Insurance Verifier (the app's coverage_cases), as {(patient_id, date): case}.
 # Those rows are held (coverage_unverified) until the change is verified. None for test folders.
-unverified = {} if args.folder or not daily_inputs.DB_PATH.exists() else daily_inputs.unverified_coverage_rows()
+unverified = {} if args.folder or not daily_inputs.database_exists() else daily_inputs.unverified_coverage_rows()
+
+# Held rows a reviewer accepted as they are (in the app), as {(patient_id, date, rule): row fingerprint}. Such a row
+# is released instead of held while its values are unchanged. None for test folders.
+accepted = {} if args.folder or not daily_inputs.database_exists() else daily_inputs.accepted_rows()
+
+
+def not_accepted(k, date, row, held):
+    """The holds in held that a reviewer hasn't accepted for this exact row."""
+    values = {c: as_text(row.get(c)) if c != 'patient_id' else k for c in daily_inputs.ROW_KEY_COLUMNS}
+    values = {c: ('' if v == MISSING else v) for c, v in values.items()}
+    return [(r, d) for r, d in held if accepted.get((k, date, r)) != daily_inputs.row_sha(values)]
 
 # Every daily file needs these columns. A file missing any of them is held whole.
 required_columns = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'extract_date']
@@ -260,8 +271,8 @@ def load_day(previous, incoming):
                 # facility and admission type may legitimately differ on a return and aren't compared.
                 base = trusted_identity.get(k)
                 identity = {c: (base[c], as_text(row[c])) for c in identity_columns if base and base[c] != as_text(row[c])}
-                for rule, detail in identity_holds(k, identity, base and base['date'],
-                                                   f' (vs the last trusted row on {base["date"]}; back after an absence)' if base else ''):
+                for rule, detail in not_accepted(k, new_date, row, identity_holds(k, identity, base and base['date'],
+                                                   f' (vs the last trusted row on {base["date"]}; back after an absence)' if base else '')):
                     rs.append((rule, detail))
                     review.append([k, rule, detail, new_date, dup_flag(k)])
                 inserts.append(k)
@@ -282,8 +293,8 @@ def load_day(previous, incoming):
             if k not in d1.index:
                 base = trusted_identity.get(k)
                 identity = {c: (base[c], as_text(row[c])) for c in identity_columns if base and base[c] != as_text(row[c])}
-                held = identity_holds(k, identity, base and base['date'],
-                                      f' (vs the last trusted row on {base["date"]}; the {previous} row was quarantined)' if base else '')
+                held = not_accepted(k, new_date, row, identity_holds(k, identity, base and base['date'],
+                                      f' (vs the last trusted row on {base["date"]}; the {previous} row was quarantined)' if base else ''))
                 for rule, detail in held:
                     rs.append((rule, detail))
                     review.append([k, rule, detail, new_date, dup_flag(k)])
@@ -317,6 +328,7 @@ def load_day(previous, incoming):
                 if len(flipped):
                     held.append(('coverage_reverted', f'coverage_type {val} -> {old} on {prev_date}, then back to {val} on {new_date} for {k}'))
 
+            held = not_accepted(k, new_date, row, held)
             for rule, detail in held:
                 rs.append((rule, detail))
                 review.append([k, rule, detail, new_date, dup_flag(k)])

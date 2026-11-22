@@ -1,4 +1,5 @@
-# Daily patient inputs, stored in DuckDB (data/warehouse.duckdb). This is the one authoritative copy:
+# Daily patient inputs, stored in the database (engineering/db.py: Postgres, or DuckDB data/warehouse.duckdb, by
+# DB_BACKEND). This is the one authoritative copy:
 # the pipeline scripts, the gates and the app all read days from here, and no daily CSV is kept on disk.
 #   day_files          one row per current day: name (dayN_patients.csv), day number, batch date, row count,
 #                      sha256 and raw_csv, the exact text that was ingested
@@ -20,8 +21,11 @@ import hashlib, re, shutil, sys, time
 import duckdb
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import db as dbmod
+
 ROOT = Path(__file__).resolve().parents[1]
-DB_PATH = ROOT / 'data/warehouse.duckdb'
+DB_PATH = (lambda p: p if p.is_absolute() else ROOT / p)(Path(dbmod.settings()['DUCKDB_PATH']))  # DuckDB only
 LEGACY_FIXTURES = ROOT / 'data/fixtures'      # where daily CSVs used to live (baseline_admissions.csv stays)
 LEGACY_ARCHIVE = ROOT / 'data/app_archive'    # where the app used to move archived day files
 SOURCE_PREFIX = 'data/fixtures/'
@@ -53,6 +57,9 @@ CREATE TABLE IF NOT EXISTS archived_days(
 CREATE TABLE IF NOT EXISTS ingest_log(logged_at TIMESTAMP, action VARCHAR, file_name VARCHAR, detail VARCHAR);
 CREATE TABLE IF NOT EXISTS confirmed_readmissions(
     patient_id VARCHAR, batch_date VARCHAR, confirmed_at TIMESTAMP, PRIMARY KEY (patient_id, batch_date));
+CREATE TABLE IF NOT EXISTS accepted_rows(
+    patient_id VARCHAR, batch_date VARCHAR, rule VARCHAR, row_sha VARCHAR, accepted_by VARCHAR, accepted_name VARCHAR,
+    accepted_at TIMESTAMP, note VARCHAR, PRIMARY KEY (patient_id, batch_date, rule));
 """
 
 Day = namedtuple('Day', 'name number source batch_date sha256')
@@ -62,19 +69,25 @@ Day = namedtuple('Day', 'name number source batch_date sha256')
 READ_ONLY = True
 
 
-# Read-write for the app (creates the tables); read-only for the pipeline scripts. Another process
+# A connection (engineering/db.py: DuckDB or Postgres, from DB_BACKEND), with the daily-input tables created.
+# On DuckDB: read-write for the app (creates the tables); read-only for the pipeline scripts. Another process
 # writing at the same moment holds the file briefly, so an open retries for a few seconds (read-only for 5,
 # read-write for 10, since the app waits on a pipeline script or a second app process reading the file).
+# On Postgres there is no file lock: every connection is read-write and the tables are created on first use.
 def connect(read_only=False):
+    if dbmod.backend() == 'postgres':
+        con = dbmod.connect('postgres')
+        _make_schema(con)
+        return con
     if read_only and not READ_ONLY:
         read_only = False
     if read_only:
         if not DB_PATH.exists():
-            raise SystemExit(f'{DB_PATH.relative_to(ROOT)} not found: no daily inputs yet. '
+            raise SystemExit(f'{_shown(DB_PATH)} not found: no daily inputs yet. '
                              'Add days in the app, or import CSVs with python engineering/migrate_daily_inputs.py')
         for attempt in range(20):
             try:
-                return duckdb.connect(str(DB_PATH), read_only=True)
+                return dbmod.connect('duckdb', duckdb_path=DB_PATH, read_only=True)
             except duckdb.IOException:
                 if attempt == 19:
                     raise
@@ -82,19 +95,39 @@ def connect(read_only=False):
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(40):
         try:
-            con = duckdb.connect(str(DB_PATH))
+            con = dbmod.connect('duckdb', duckdb_path=DB_PATH)
             break
         except duckdb.IOException:
             if attempt == 39:
                 raise
             time.sleep(0.25)
-    con.execute(SCHEMA)
+    _make_schema(con)
+    return con
+
+
+def _make_schema(con):
+    if not dbmod.first_time(con, 'daily_inputs'):
+        return
+    con.execute(con.ddl(SCHEMA))
     # Databases from before run_date: rows already stored count as entered on their own date.
-    if not con.execute("SELECT count(*) FROM information_schema.columns WHERE table_name = 'daily_patients' "
-                       "AND column_name = ?", [RUN_DATE]).fetchone()[0]:
+    if not con.has_column('daily_patients', RUN_DATE):
         con.execute(f'ALTER TABLE daily_patients ADD COLUMN {RUN_DATE} VARCHAR')
         con.execute(f'UPDATE daily_patients SET {RUN_DATE} = extract_date')
-    return con
+
+
+# Whether there is a database to read days from: the DuckDB file, or a reachable Postgres database.
+def database_exists():
+    if dbmod.backend() == 'postgres':
+        try:
+            dbmod.connect('postgres').close()
+            return True
+        except Exception:
+            return False
+    return DB_PATH.exists()
+
+
+def _shown(path):
+    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
 
 
 def sha(text):
@@ -110,7 +143,7 @@ def source_label(name):
 
 
 def _has_table(con, name):
-    return bool(con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?", [name]).fetchone()[0])
+    return con.has_table(name)
 
 
 def _log(con, action, name, detail=''):
@@ -256,6 +289,44 @@ def verified_coverage_changes(con=None):
             con.close()
 
 
+# Held rows a reviewer accepted as they are (Rows to review), as {(patient_id, batch_date, rule): row_sha}.
+# incremental_load.py releases such a row instead of holding it, while its values still match row_sha: an edit to
+# the row needs a fresh accept. Only rules for values that are valid but suspicious can be accepted.
+ACCEPTABLE_RULES = ('sex_changed', 'birth_date_changed', 'possible_patient_id_mixup', 'coverage_reverted')
+ROW_KEY_COLUMNS = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'extract_date']
+
+
+def row_sha(values):
+    """A held row's fingerprint: its patient, identity, coverage and date values."""
+    text = '|'.join(str(values.get(c) if values.get(c) is not None else '').strip() for c in ROW_KEY_COLUMNS)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def accepted_rows(con=None):
+    own = con is None
+    con = con or connect(read_only=True)
+    try:
+        if not _has_table(con, 'accepted_rows'):
+            return {}
+        return {(p, d, r): h for p, d, r, h in con.execute('SELECT patient_id, batch_date, rule, row_sha FROM accepted_rows')
+                .fetchall()}
+    finally:
+        if own:
+            con.close()
+
+
+def accept_row(patient_id, date, rule, values, user, note):
+    if rule not in ACCEPTABLE_RULES:
+        raise ValueError(f'{rule} can\'t be accepted as is: correct the row instead')
+    if not (note or '').strip():
+        raise ValueError('Say why the row is right as it is.')
+    with connect() as con:
+        con.execute('DELETE FROM accepted_rows WHERE patient_id = ? AND batch_date = ? AND rule = ?', [patient_id, date, rule])
+        con.execute('INSERT INTO accepted_rows VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                    [patient_id, date, rule, row_sha(values), user['username'], user['name'], datetime.now(), note.strip()])
+        _log(con, 'row accepted as is', '', f'{patient_id} on {date} ({rule}) by {user["name"]}: {note.strip()}')
+
+
 def confirm_readmission(patient_id, date, confirmed=True):
     with connect() as con:
         con.execute('DELETE FROM confirmed_readmissions WHERE patient_id = ? AND batch_date = ?', [patient_id, date])
@@ -275,7 +346,7 @@ def _file_text(path):
 # old archive files: 'archive-new' or 'archive-same'.
 def legacy_files():
     out = []
-    con = connect(read_only=True) if DB_PATH.exists() or not READ_ONLY else None
+    con = connect(read_only=True) if database_exists() or not READ_ONLY else None
     try:
         current = dict(con.execute('SELECT file_name, sha256 FROM day_files').fetchall()) \
             if con and _has_table(con, 'day_files') else {}
@@ -299,8 +370,10 @@ def pending():
 
 # Called by every script before it reads days. Only the database is checked; CSVs on disk are ignored.
 def require_database():
-    if not DB_PATH.exists():
-        raise SystemExit(f'{DB_PATH.relative_to(ROOT)} not found: no daily inputs yet. Add days in the app.')
+    if not database_exists():
+        where = (f'Postgres ({dbmod.settings()["DATABASE_URL"]})' if dbmod.backend() == 'postgres'
+                 else str(_shown(DB_PATH)))
+        raise SystemExit(f'{where} not found: no daily inputs yet. Add days in the app.')
 
 
 # run_date for each row of a day being saved. A run_date already in the file is kept. A row that was
@@ -357,9 +430,7 @@ def _put(con, name, raw, source, action, keep_dates=False):
     rows.insert(0, 'batch_date', date)
     rows.insert(0, 'day_number', day_number(name))
     rows.insert(0, 'file_name', name)
-    con.register('incoming_rows', rows)
-    con.execute('INSERT INTO daily_patients SELECT * FROM incoming_rows')
-    con.unregister('incoming_rows')
+    con.insert_frame('daily_patients', rows)
 
 
 # Import legacy CSVs. keep maps a conflicting day's name to 'file' or 'database'; a conflict without a

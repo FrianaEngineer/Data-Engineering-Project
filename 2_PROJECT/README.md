@@ -57,11 +57,20 @@ All data in this repository is synthetic.
   |---|---|
   | pandas | >= 2.2 |
   | duckdb | >= 1.1 |
+  | psycopg[binary] | >= 3.2 |
   | pytest | >= 8 |
   | streamlit | >= 1.66.1 |
   | plotly | >= 7.1.0 |
 
-No database server is needed: DuckDB is an embedded file.
+- **A database:** **Postgres** (the default once migrated; see below), or **DuckDB**, an embedded file that needs
+  no server. `DB_BACKEND` in `2_PROJECT/.env` picks one (copy `.env.example`).
+
+  ```bash
+  brew install postgresql@17 && brew services start postgresql@17
+  createdb de_project && createdb de_project_test      # the app's database, and one the tests may wipe
+  uv run python 2_PROJECT/engineering/migrate_to_postgres.py --dry-run   # an existing DuckDB warehouse...
+  uv run python 2_PROJECT/engineering/migrate_to_postgres.py             # ...copied to Postgres, core built
+  ```
 
 Optional, **not** in `pyproject.toml`:
 
@@ -396,9 +405,19 @@ Sample day files: `data/fixtures/day24_patients.csv`, `data/fixtures/day25_patie
 
 ## How data is stored
 
-### DuckDB (`data/warehouse.duckdb`)
+### The database: Postgres or DuckDB (`engineering/db.py`)
 
-The database is the **only** source of daily inputs. The app, the gates and every pipeline script read days from it.
+The database is the **only** source of daily inputs. The app, the gates and every pipeline script read days from it,
+through `engineering/db.py`, on whichever backend `DB_BACKEND` names:
+
+- **Postgres** (`DATABASE_URL`, default `postgresql://localhost:5432/de_project`): the app's tables below are in
+  schema `app`, the core schema in `core`. The app and the pipeline steps can use it at the same time.
+- **DuckDB** (`DUCKDB_PATH`, default `data/warehouse.duckdb`): the same tables in one file. After a migration the
+  file is left as it was, so switching back gives the database as it was then.
+
+`engineering/migrate_to_postgres.py` copies every table from DuckDB to Postgres in one transaction, checks row
+counts and checksums (each day's text, each form's PDF) before committing, and builds the core schema from the
+copied days.
 
 | Table | Contents |
 |---|---|
@@ -418,11 +437,11 @@ Each day is stored as its exact CSV text and parsed the same way a file would be
 they would see the CSV. Day names follow the date: `dayN` is day 1's date + (N − 1) days.
 
 In outputs such as `outputs/quarantine.csv`, a day is labelled `data/fixtures/dayN_patients.csv`. This is a label
-only; the data comes from DuckDB, not from a file at that path.
+only; the data comes from the database, not from a file at that path.
 
 ### Uploaded inputs, fixture files and database records
 
-- **Uploads and manual entries** go straight into DuckDB. No CSV copy is written to disk.
+- **Uploads and manual entries** go straight into the database. No CSV copy is written to disk.
 - **CSV files in `data/fixtures/` are never read by the pipeline** and never block it. They only enter the
   database if you import them on purpose with `engineering/migrate_daily_inputs.py`, or upload them in the app.
 - `data/fixtures/baseline_admissions.csv` is different: it is a reference file read by `medallion_pipeline.py`
@@ -455,11 +474,46 @@ Each run rewrites `data/bronze/patients.csv`, `data/bronze/admissions.csv`, `dat
 `data/gold/audit_trail.csv` is written by both `scd_demo.py` and `medallion_pipeline.py`; the last one wins. The app
 keeps a copy of the SCD audit trail in the run record before medallion overwrites the file.
 
-### Core schema: DuckDB or Postgres (`db/`)
+### Core schema (`db/`)
 
-A relational schema for `facilities`, `patients`, `admissions` and the daily rows. The hospital rules are
-enforced in the database and in `engineering/core_rules.py`. It lives in its own `core` schema and is **not used
-by the app or the pipeline yet**: nothing above changes.
+A relational schema for `facilities`, `patients`, `admissions` and the daily rows, in the same database as the
+app's tables. The hospital rules are enforced in the database and in `engineering/core_rules.py`.
+
+**The order data goes through:**
+
+1. **Saved as submitted.** An upload, rows entered on the page, or an approved change is saved as the raw day.
+   Nothing reaches the core yet.
+2. **The pipeline checks it first.** It runs straight after the save. Rows it holds (invalid or blank values,
+   duplicates, sex or birth-date changes, possible ID mix-ups, unverified coverage, wrong-day rows) go to
+   **Rows to review**.
+3. **A person reviews.** They either fix the day (the pipeline reruns and no longer holds the row), or, for a value
+   that is valid but suspicious (`sex_changed`, `birth_date_changed`, `possible_patient_id_mixup`,
+   `coverage_reverted`), an Admin accepts the row as it is with a note (`accepted_rows`). The pipeline then
+   releases it, and its flag resolves as *accepted*.
+4. **The core takes what a GREEN or YELLOW run let through** (`core_sync.after_run`, called by `pipeline.run()`).
+   That means the days that run checked, without the rows it held. A RED or FAILED run leaves the core as it was.
+5. **The core's own checks are the second gate.** Facilities, allowed values, admissions, transfers and patient
+   details are checked again, and anything held there is listed on Rows to review under *Caught by the core
+   database*. Accepted rows never hold bad data: *Technical tools → Ingest → Core integrity* checks the core tables.
+
+The core is rebuilt from the released rows after each released run. Review decisions, discharge answers and the
+facilities list are kept and re-applied. Before Save, **Checks before saving** shows what the checks would hold
+in the file. It keeps nothing.
+
+On **Daily patients → Add a day**, the *Core database* panel shows:
+
+- Patients now per facility.
+- **Download prefilled CSV** for the next day, with `admission_id` filled in. Upload it back as it is: the app's
+  day file leaves `admission_id` out (its columns are fixed), and the core database uses it.
+- The **Were these patients discharged?** pop-up for patients still admitted but missing from the latest day.
+- Rows to review, with Accept / Reject. For a duplicate in one file, you pick which copy to use.
+- **Build the core database** (Admin, first time). It loads the facilities from `data/bronze/facilities.csv`,
+  then replays every stored day in order through the same rules as an upload. Patients who stop appearing are
+  discharged on the last day they were seen; only the latest day's missing patients are left for the pop-up.
+  Coverage changes already verified in the app are then accepted. **Rebuild from the stored days** does the
+  same from scratch (use it after days were edited, archived or restored); review decisions are lost.
+
+On DuckDB the core tables are in the app's own `data/warehouse.duckdb`.
 
 | File | Contents |
 |---|---|
@@ -477,7 +531,7 @@ environment variable of the same name overrides the file. `engineering/db.py` gi
 ```bash
 brew install postgresql@17 && brew services start postgresql@17
 createdb de_project && createdb de_project_test     # psql/createdb live in /opt/homebrew/opt/postgresql@17/bin
-uv run python 2_PROJECT/engineering/db_init.py --backend postgres --seed   # tables + views + data/bronze CSVs
+uv run python 2_PROJECT/engineering/db_init.py --backend postgres --seed   # tables + views, then replay every stored day
 ```
 
 **Rules for a daily upload** (`core_rules.ingest_day`, one transaction):
@@ -498,6 +552,15 @@ uv run python 2_PROJECT/engineering/db_init.py --backend postgres --seed   # tab
 - **Missing patient.** Nobody is discharged automatically. A patient missing from the latest day appears in
   `pending_discharges` for the app to ask about. `confirm_discharge` closes the admission on the last day seen.
   `decline_discharge` keeps it open and logs a `missing_from_day` review.
+- **Coded values.** `sex` must be M/F, `region` one of Northeast, South, Midwest, West, `coverage_type` one of
+  Medicare, Medicaid, Commercial, and `admission_type` one of Elective, Emergency, Urgent. These are the same
+  lists the pipeline and the app use. A row with any other value is an `invalid_row` review, and the tables
+  refuse such values too.
+- **Accepting a review applies it.** The held row becomes that day's row. If its facility changed, the
+  admission is corrected (on its first day) or split into a transfer (later in the stay). For a
+  patient-details review, the reviewed fields take the patient's latest day's values. An accept that later
+  days contradict is refused and nothing changes. A row that couldn't be read can only be rejected and
+  re-uploaded fixed. Verifying a coverage change on Insurance changes accepts the matching review.
 - **Prefill.** `daily_prefill` is the next day's file: one row per open admission with its `admission_id` filled
   in. Anyone discharged has no open admission, so they drop out.
 

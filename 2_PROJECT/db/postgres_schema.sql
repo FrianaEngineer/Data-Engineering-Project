@@ -22,8 +22,8 @@ CREATE TABLE IF NOT EXISTS core.patients (
     patient_id     VARCHAR PRIMARY KEY CHECK (patient_id ~ '^P[0-9]{3,}$'),
     birth_date     DATE    NOT NULL CHECK (birth_date <= CURRENT_DATE),
     sex            TEXT    NOT NULL CHECK (sex IN ('M', 'F')),
-    region         TEXT    NOT NULL CHECK (btrim(region) <> ''),
-    coverage_type  TEXT    NOT NULL CHECK (btrim(coverage_type) <> ''),
+    region         TEXT    NOT NULL CHECK (region IN ('Northeast', 'South', 'Midwest', 'West')),
+    coverage_type  TEXT    NOT NULL CHECK (coverage_type IN ('Medicare', 'Medicaid', 'Commercial')),
     source_run_id  VARCHAR NOT NULL
 );
 
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS core.admissions (
     facility_id     VARCHAR NOT NULL REFERENCES core.facilities (facility_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     admit_date      DATE    NOT NULL,
     discharge_date  DATE,
-    admission_type  TEXT    NOT NULL CHECK (btrim(admission_type) <> ''),
+    admission_type  TEXT    NOT NULL CHECK (admission_type IN ('Elective', 'Emergency', 'Urgent')),
     length_of_stay  INTEGER,
     source_run_id   VARCHAR NOT NULL,
     CONSTRAINT discharge_after_admit CHECK (discharge_date IS NULL OR discharge_date >= admit_date),
@@ -85,10 +85,10 @@ CREATE TABLE IF NOT EXISTS core.daily_rows (
     admission_id    VARCHAR NOT NULL REFERENCES core.admissions (admission_id) DEFERRABLE INITIALLY DEFERRED,
     birth_date      DATE    NOT NULL,
     sex             TEXT    NOT NULL CHECK (sex IN ('M', 'F')),
-    region          TEXT    NOT NULL,
-    coverage_type   TEXT    NOT NULL,
+    region          TEXT    NOT NULL CHECK (region IN ('Northeast', 'South', 'Midwest', 'West')),
+    coverage_type   TEXT    NOT NULL CHECK (coverage_type IN ('Medicare', 'Medicaid', 'Commercial')),
     facility_id     VARCHAR NOT NULL REFERENCES core.facilities (facility_id) ON DELETE RESTRICT,
-    admission_type  TEXT    NOT NULL,
+    admission_type  TEXT    NOT NULL CHECK (admission_type IN ('Elective', 'Emergency', 'Urgent')),
     extract_date    DATE    NOT NULL,
     upload_id       INTEGER NOT NULL REFERENCES core.day_uploads (upload_id),
     PRIMARY KEY (extract_date, patient_id)
@@ -128,6 +128,27 @@ CREATE TABLE IF NOT EXISTS core.review_items (
 );
 CREATE INDEX IF NOT EXISTS review_open ON core.review_items (extract_date, patient_id) WHERE status = 'open';
 
+-- Decisions on review items, kept by what the review was about (not its id), so a rebuild from the stored days
+-- (db_init.build) re-applies them: signature = extract_date|patient_id|kind|stage|fields_differ|incoming_values.
+-- chosen_values: for a duplicate, the copy that was used; for a rejected same-day change, the values kept.
+CREATE TABLE IF NOT EXISTS core.review_decisions (
+    signature      VARCHAR   PRIMARY KEY,
+    decision       VARCHAR   NOT NULL CHECK (decision IN ('accepted', 'rejected')),
+    chosen_values  VARCHAR,
+    decided_by     VARCHAR   NOT NULL,
+    decided_at     TIMESTAMP NOT NULL
+);
+
+-- Answers to "were these patients discharged?", which rebuilds use instead of discharging automatically.
+CREATE TABLE IF NOT EXISTS core.discharge_answers (
+    patient_id   VARCHAR   NOT NULL,
+    missing_on   DATE      NOT NULL,
+    answer       VARCHAR   NOT NULL CHECK (answer IN ('discharged', 'still_admitted')),
+    answered_by  VARCHAR   NOT NULL,
+    answered_at  TIMESTAMP NOT NULL,
+    PRIMARY KEY (patient_id, missing_on)
+);
+
 -- Roles: only app_admin may change facilities. Staff (receptionists) upload days and read everything.
 DO $$
 BEGIN
@@ -137,6 +158,6 @@ END $$;
 GRANT USAGE ON SCHEMA core TO app_admin, app_staff;
 GRANT SELECT ON ALL TABLES IN SCHEMA core TO app_staff;
 GRANT INSERT, UPDATE ON core.patients, core.admissions, core.day_uploads, core.daily_staging, core.daily_rows,
-    core.admission_events, core.review_items TO app_staff;
+    core.admission_events, core.review_items, core.review_decisions, core.discharge_answers TO app_staff;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA core TO app_admin, app_staff;
 GRANT ALL ON ALL TABLES IN SCHEMA core TO app_admin;

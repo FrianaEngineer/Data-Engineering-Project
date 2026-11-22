@@ -4,6 +4,7 @@
 # Streamlit gives a widget or container with a key the class st-key-<key>, so the stylesheet styles them by key
 # prefix: a button whose key starts with uifix_ is red, uiok_ green, uino_ a red outline; a container whose key
 # starts with card_ is a white card, cardfix_ a card with a red edge, alert_ the red panel, caseon_ the chosen case.
+from datetime import datetime
 from html import escape
 import re
 
@@ -265,3 +266,43 @@ def checks(items):
     st.html('<span class="pp-lbl">Automatic checks</span>' + ''.join(
         f'<div class="pp-check">{pill(k, {"ok": "Pass", "fix": "Fail", "wait": "Check"}[k])}<span>{md(t)}</span></div>'
         for k, t in items))
+
+
+# ---------------------------------------------------------------- dates typed in tables
+# Dates are typed as month/day/year (MM/DD/YYYY; 3/22/1949 works too) and nothing else: a table cell refuses any
+# other format (MDY_PATTERN, for st.column_config.TextColumn(validate=...)). Days are stored, and read by the
+# pipeline, as YYYY-MM-DD, so tables show stored dates as MM/DD/YYYY (to_entry) and from_entry turns them back
+# on save. A stored value that isn't a real date is shown as it is, so nothing is changed silently.
+DATE_COLUMNS = ('birth_date', 'extract_date')
+MDY_PATTERN = r'^$|^(0?[1-9]|1[0-2])/(0?[1-9]|[12][0-9]|3[01])/[0-9]{4}$'
+
+
+def to_entry(df):
+    df = df.copy()
+    for c in DATE_COLUMNS:
+        if c in df.columns:
+            iso = pd.to_datetime(df[c], format='%Y-%m-%d', errors='coerce')
+            df[c] = iso.dt.strftime('%m/%d/%Y').where(iso.notna(), df[c])
+    return df
+
+
+def _from_mdy(v):
+    try:
+        return datetime.strptime(str(v).strip(), '%m/%d/%Y').date().isoformat()
+    except ValueError:
+        return v
+
+
+def from_entry(df):
+    df = df.copy()
+    for c in DATE_COLUMNS:
+        if c in df.columns:
+            df[c] = df[c].map(_from_mdy)
+    return df
+
+
+# Month/day/year values that aren't real dates (02/30/1949), after from_entry, as 'column row N: value'.
+# Saving is blocked while there are any.
+def bad_dates(df):
+    return [f'{c} row {i + 1}: {v}' for c in DATE_COLUMNS if c in df.columns
+            for i, v in enumerate(df[c]) if re.fullmatch(r'\d{1,2}/\d{1,2}/\d{4}', str(v).strip())]

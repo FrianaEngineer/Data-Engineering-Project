@@ -161,7 +161,11 @@ SELECT nextval('core.review_seq'), v.upload_id, v.extract_date, v.patient_id,
        'Patient ' || v.patient_id || ' differs from the patients table',
        :now
 FROM core.v_staging_vs_patient v
-WHERE v.upload_id = :u AND v.n > 0;
+WHERE v.upload_id = :u AND v.n > 0
+  -- raised once per difference: not again while it is open, nor after it was rejected
+  AND NOT EXISTS (SELECT 1 FROM core.review_items o
+                  WHERE o.stage = 'identity' AND o.status IN ('open', 'rejected')
+                    AND o.patient_id = v.patient_id AND o.incoming_values = v.incoming_values);
 
 -- 8 ------------------------------------------------------------------------------------------------------
 -- name: insert_new_patients
@@ -243,14 +247,109 @@ WHERE admission_id = :a AND discharge_date IS NULL;
 SELECT max(extract_date) FROM core.daily_rows;
 
 -- name: get_review
-SELECT review_id, upload_id, patient_id, stage, status FROM core.review_items WHERE review_id = :id;
+SELECT review_id, upload_id, patient_id, stage, status, kind, extract_date, fields_differ, incoming_values,
+       stored_values
+FROM core.review_items WHERE review_id = :id;
 
 -- name: decide_review
 UPDATE core.review_items SET status = :status, decided_by = :actor, decided_at = :now WHERE review_id = :id;
 
--- name: accept_identity
+-- ---- applying an accepted review (core_rules.apply_held_row) ----------------------------------------------
+-- name: held_rows
+SELECT row_num FROM core.daily_staging
+WHERE upload_id = :u AND patient_id = :patient_id AND disposition = 'held' ORDER BY row_num;
+
+-- name: staged_row
+SELECT s.patient_id, s.facility_id, s.admission_type, s.extract_date, s.disposition, u.file_name
+FROM core.daily_staging s JOIN core.day_uploads u ON u.upload_id = s.upload_id
+WHERE s.upload_id = :u AND s.row_num = :row;
+
+-- name: insert_patient_row
+INSERT INTO core.patients (patient_id, birth_date, sex, region, coverage_type, source_run_id)
+SELECT s.patient_id, s.birth_date, s.sex, s.region, s.coverage_type, :run
+FROM core.daily_staging s
+WHERE s.upload_id = :u AND s.row_num = :row
+  AND NOT EXISTS (SELECT 1 FROM core.patients p WHERE p.patient_id = s.patient_id);
+
+-- name: patient_from_row
 UPDATE core.patients
 SET birth_date = s.birth_date, sex = s.sex, region = s.region, coverage_type = s.coverage_type
 FROM core.daily_staging s
-WHERE s.upload_id = :u AND s.patient_id = :patient_id AND s.disposition = 'loaded'
-  AND core.patients.patient_id = s.patient_id;
+WHERE s.upload_id = :u AND s.row_num = :row AND core.patients.patient_id = s.patient_id;
+
+-- The admission that covers a date for a patient (open or discharged).
+-- name: admission_covering
+SELECT admission_id, facility_id, admit_date, discharge_date FROM core.admissions
+WHERE patient_id = :patient_id AND admit_date <= :d AND (discharge_date IS NULL OR discharge_date >= :d);
+
+-- name: open_admission_for
+SELECT admission_id, facility_id, admit_date FROM core.admissions
+WHERE patient_id = :patient_id AND discharge_date IS NULL;
+
+-- name: rows_after
+SELECT count(*) FROM core.daily_rows WHERE admission_id = :a AND extract_date > :d;
+
+-- name: set_discharge
+UPDATE core.admissions
+SET discharge_date = :discharge_date, length_of_stay = :discharge_date - admit_date
+WHERE admission_id = :a;
+
+-- name: insert_admission
+INSERT INTO core.admissions (admission_id, patient_id, facility_id, admit_date, discharge_date, admission_type,
+                             length_of_stay, source_run_id)
+VALUES (:a, :patient_id, :facility_id, :d, :discharge_date, :admission_type, :los, :run);
+
+-- name: correct_admission
+UPDATE core.admissions SET facility_id = :facility_id, admission_type = :admission_type WHERE admission_id = :a;
+
+-- name: daily_row_exists
+SELECT count(*) FROM core.daily_rows WHERE extract_date = :d AND patient_id = :patient_id;
+
+-- name: replace_daily_row
+UPDATE core.daily_rows
+SET admission_id = :a, birth_date = s.birth_date, sex = s.sex, region = s.region, coverage_type = s.coverage_type,
+    facility_id = s.facility_id, admission_type = s.admission_type, upload_id = s.upload_id
+FROM core.daily_staging s
+WHERE s.upload_id = :u AND s.row_num = :row
+  AND core.daily_rows.extract_date = s.extract_date AND core.daily_rows.patient_id = s.patient_id;
+
+-- name: patient_latest_day
+SELECT max(extract_date) FROM core.daily_rows WHERE patient_id = :patient_id;
+
+-- Open identity reviews a verified coverage change settles (only coverage_type differs, to the verified value).
+-- name: coverage_reviews
+SELECT review_id FROM core.review_items
+WHERE status = 'open' AND stage = 'identity' AND patient_id = :patient_id
+  AND fields_differ = 'coverage_type' AND incoming_values = :incoming;
+
+-- ---- decisions that survive a rebuild ----------------------------------------------------------------------
+-- name: record_decision
+INSERT INTO core.review_decisions (signature, decision, chosen_values, decided_by, decided_at)
+VALUES (:signature, :decision, :chosen, :actor, :now)
+ON CONFLICT (signature) DO UPDATE SET decision = excluded.decision, chosen_values = excluded.chosen_values,
+    decided_by = excluded.decided_by, decided_at = excluded.decided_at;
+
+-- name: get_decision
+SELECT decision, chosen_values, decided_by FROM core.review_decisions WHERE signature = :signature;
+
+-- name: upload_reviews
+SELECT review_id, extract_date, patient_id, kind, stage, fields_differ, incoming_values
+FROM core.review_items WHERE upload_id = :u AND status = 'open' ORDER BY review_id;
+
+-- Same-day changes a reviewer rejected for this day: the values they kept.
+-- name: rejected_same_day
+SELECT signature, chosen_values FROM core.review_decisions
+WHERE decision = 'rejected' AND chosen_values IS NOT NULL AND signature LIKE :prefix;
+
+-- name: staged_values
+SELECT row_num, birth_date, sex, region, coverage_type, facility_id, admission_type
+FROM core.daily_staging WHERE upload_id = :u AND patient_id = :patient_id ORDER BY row_num;
+
+-- name: record_discharge_answer
+INSERT INTO core.discharge_answers (patient_id, missing_on, answer, answered_by, answered_at)
+VALUES (:patient_id, :missing_on, :answer, :actor, :now)
+ON CONFLICT (patient_id, missing_on) DO UPDATE SET answer = excluded.answer, answered_by = excluded.answered_by,
+    answered_at = excluded.answered_at;
+
+-- name: discharge_answer
+SELECT answer FROM core.discharge_answers WHERE patient_id = :patient_id AND missing_on = :missing_on;

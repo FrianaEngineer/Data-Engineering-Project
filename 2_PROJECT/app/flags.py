@@ -106,6 +106,10 @@ def _outcome(con, flag, now_days, run_id):
                           [pid, date]).fetchone()
         if row:
             return 'resolved', 'readmission_confirmed', 'Confirmed as a real readmission', row[0]
+    row = con.execute('SELECT accepted_name, accepted_at, note FROM accepted_rows WHERE patient_id = ? AND batch_date = ? '
+                      'AND rule = ?', [pid, date, rule]).fetchone() if con.has_table('accepted_rows') else None
+    if row:
+        return 'resolved', 'accepted', f'Accepted as is by {row[0]}: {row[2]}', row[1]
     if date != ALL_DAYS and date not in now_days:
         return ('needs_review', None, f'No longer raised by {run_id} because the day {date} was archived or re-dated, so '
                 'the issue could not be re-checked. Nothing shows it was corrected: review it and resolve it here if '

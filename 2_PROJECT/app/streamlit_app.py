@@ -2,8 +2,8 @@
 # Run from the repo root:  uv run streamlit run 2_PROJECT/app/streamlit_app.py
 # Each role gets its own menu (MENUS at the bottom), laid out after the mockups in sample_screens/:
 #   Home               your tasks, most urgent first, with the fix for the most urgent one (Admin, Receptionist)
-#   Summary            hero cards from the latest run (or the last released gold in DuckDB)
-#   Daily patients     the day files stored in DuckDB; add a day, ingest history, view / edit a day and what changed
+#   Summary            hero cards from the latest run (or the last released gold in the database)
+#   Daily patients     the day files stored in the database; add a day, ingest history, view / edit a day and what changed
 #   Insurance changes  1 Submit a form · 2 Review (verify, or fix what was sent back) · 3 Track status
 #   Approvals          change requests for roster rows entered before today; My requests for the Receptionist
 #   Rows to review     release status and every patient issue of the latest run, with fixes on the page
@@ -13,20 +13,19 @@ from pathlib import Path
 import io, sys
 from html import escape
 
-import duckdb
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import store, gates, pipeline, issues, events, snapshot, flags, changes, coverage_forms, change_form, auth, approvals
-import coverage_cases, tasks, ui
+import coverage_cases, tasks, ui, core_sync
 # A running app keeps modules imported before an edit to them (an old store.py without a new table, or an
 # old build() signature, then fails here), so reload every app module on each run, each after the modules
 # it uses. store.py creates any new table on its next connection.
 import importlib
 for module in (store, issues, snapshot, events, changes, coverage_forms, change_form, flags, gates, pipeline, auth,
-               approvals, coverage_cases, tasks, ui):
+               core_sync, approvals, coverage_cases, tasks, ui):
     importlib.reload(module)
 from store import ROOT, DAY_COLUMNS, MISSING, as_text
 
@@ -218,14 +217,14 @@ def column_config(df):
         if c in df.columns:
             extra = sorted({v for v in df[c].dropna() if v and v not in opts})
             cfg[c] = st.column_config.SelectboxColumn(c, options=opts + extra)
-    for c in ('birth_date', 'extract_date'):
+    for c in ui.DATE_COLUMNS:
         if c in df.columns:
-            cfg[c] = st.column_config.TextColumn(c, help='YYYY-MM-DD')
+            cfg[c] = st.column_config.TextColumn(c, help='Month/day/year, e.g. 03/22/1949', validate=ui.MDY_PATTERN)
     return cfg
 
 
 def clean(df, drop=()):
-    return df.drop(columns=list(drop), errors='ignore').fillna('').astype(str)
+    return ui.from_entry(df.drop(columns=list(drop), errors='ignore').fillna('').astype(str))
 
 
 # Editable table of one day file. Change a value in its cell: the row is changed in place, never copied. Tick
@@ -249,6 +248,7 @@ def day_editor(name, key, add_columns=(), mark=None, source='edited in app', onl
     if malformed:
         st.warning(f'{len(malformed)} malformed row(s) in {name} can\'t be shown as columns and will be dropped on save: '
                    + ' | '.join(','.join(f) for f in malformed))
+    df = ui.to_entry(df)
     cfg = column_config(df)
     cfg[drop] = st.column_config.CheckboxColumn('delete', default=False, width='small',
                                                 help='Tick to remove this row when you save.')
@@ -265,6 +265,9 @@ def day_editor(name, key, add_columns=(), mark=None, source='edited in app', onl
     if mine is not None:
         edited = tasks.put_back(clean(full), mine.to_numpy(), edited)
     raw = edited.to_csv(index=False)
+    wrong = ui.bad_dates(edited)
+    if wrong:
+        st.error('Not real dates, so this can\'t be saved yet: ' + '; '.join(wrong))
     diff = approvals.field_diff(approvals.edit_preview(name, raw))
     if diff:
         st.markdown(f'**Changes to save** ({len(diff)})')
@@ -278,7 +281,7 @@ def day_editor(name, key, add_columns=(), mark=None, source='edited in app', onl
         st.caption(f'{approvals.locked_rows(name)} row(s) here were entered before today ({approvals.today()}) and are '
                    'locked: changing or removing one sends the change for approval (Receptionist → Admin, Admin → '
                    'Audit Reviewer). Rows entered today, and new rows, are saved straight away.')
-    if st.button(f'Save {name}', key=f'{key}_save', type='primary', disabled=bool(waiting)):
+    if st.button(f'Save {name}', key=f'{key}_save', type='primary', disabled=bool(waiting or wrong)):
         auth.require('daily.edit')
         roster_change('write_day', f'Edit {name}', f'Saved {name}. The previous version is kept in its history.',
                       name=name, raw=raw, source=source)
@@ -404,10 +407,15 @@ def day_table(date, key, prev=None, prev_label='', default_prefill=True):
     else:
         base = pd.DataFrame(columns=DAY_COLUMNS)
     base['extract_date'] = pd.Timestamp(date).date().isoformat()
+    base = ui.to_entry(base)
     edited = st.data_editor(base, key=f'{key}_{date}_{pick[:4]}', num_rows='dynamic', width='stretch',
                             hide_index=True, column_config=ui.fit_editor(base, column_config(base)))
     df = clean(edited)
     df['extract_date'] = pd.Timestamp(date).date().isoformat()
+    wrong = ui.bad_dates(df)
+    if wrong:
+        st.error('Not real dates, so this day can\'t be saved yet: ' + '; '.join(wrong))
+    df.attrs['bad_dates'] = wrong
     return df
 
 
@@ -421,7 +429,10 @@ def entry_form(date, key, default_prefill=True):
     prev, label = stored_day_before(date)
     df = day_table(date, key, prev, label, default_prefill)
     opts = plan_note(store.plan_day(date), key)
-    if st.button(f'Save {pd.Timestamp(date).date()}', key=f'{key}_save', type='primary', disabled=opts is None):
+    if len(df):
+        core_check(df.to_csv(index=False), pd.Timestamp(date).date().isoformat())
+    if st.button(f'Save {pd.Timestamp(date).date()}', key=f'{key}_save', type='primary',
+                 disabled=opts is None or bool(df.attrs.get('bad_dates'))):
         save_text(df.to_csv(index=False), date, 'entered in app', opts)
 
 
@@ -448,7 +459,7 @@ def multi_entry_form(dates, key):
             tables[day] = day_table(d, f'{key}_{day}', prev, label)
             opts[day] = plan_note(store.plan_day(d), f'{key}_{day}')
         prev, label = tables[day], f'{day}, entered above'
-    blocked = [d for d, o in opts.items() if o is None]
+    blocked = [d for d, o in opts.items() if o is None] + [d for d, t in tables.items() if t.attrs.get('bad_dates')]
     if blocked:
         st.caption('Confirm or fix ' + ', '.join(blocked) + ' above to save.')
     if st.button(f'Save {len(dates)} days', key=f'{key}_save', type='primary', disabled=bool(blocked)):
@@ -498,7 +509,7 @@ def date_picker():
 
     def pick():
         st.session_state['app_date_picked'] = st.session_state['app_date']
-    st.date_input('Date', min_value=first, max_value=last, key='app_date', on_change=pick,
+    st.date_input('Date', min_value=first, max_value=last, key='app_date', on_change=pick, format='MM/DD/YYYY',
                   help=f'Any date from {first} to {last}. Every page shows the data and changes as of this date.')
     if st.session_state.get('app_date_picked') and st.session_state['app_date'] != last:
         st.button(f'Go to the latest day ({last})', key='app_date_latest',
@@ -542,7 +553,7 @@ SUMMARY_CARD_HEIGHT = 270  # every Summary card, number or chart, is this tall
 
 def page_summary():
     run = store.latest_run()
-    source = st.radio('Show', ['Latest pipeline run', 'Last released gold (DuckDB)'], horizontal=True, key='summary_src')
+    source = st.radio('Show', ['Latest pipeline run', 'Last released gold (database)'], horizontal=True, key='summary_src')
     if source.startswith('Latest'):
         adm = pipeline.read_csv('data/gold/decision_ready_admissions.csv')
         pat = pipeline.read_csv('data/silver/patients.csv')
@@ -556,8 +567,8 @@ def page_summary():
             fac = store.query('SELECT * FROM gold_facilities')
             info = store.query("SELECT run_id, started_at, status FROM pipeline_runs WHERE released ORDER BY started_at DESC LIMIT 1")
             status, when = info['status'][0], str(info['started_at'][0])
-        except duckdb.Error:
-            st.info('Nothing has been released yet. A GREEN or YELLOW run releases gold into DuckDB.')
+        except store.DbError:
+            st.info('Nothing has been released yet. A GREEN or YELLOW run releases gold into the database.')
             return
     if run is None and source.startswith('Latest'):
         st.info('No pipeline run from the app yet; the cards show the gold files currently on disk. '
@@ -698,6 +709,190 @@ def jump_to(name, label):
     st.session_state[f'{name}_jump'] = st.session_state.get(f'{name}_jump', 0) + 1
 
 
+# ---------------------------------------------------------------- core database (app/core_sync.py)
+def day_text(v):
+    return '' if v is None or pd.isna(v) else str(v)[:10]
+
+
+# Saved days are applied to the core schema too. This panel shows its census, the prefilled next-day CSV, the
+# "were they discharged?" question and its rows to review.
+def core_panel(days):
+    s = core_sync.status()
+    with st.container(border=True, key='card_core'):
+        st.markdown(f'**Core database** · {s["backend"]}')
+        if 'error' in s:
+            st.warning('The core database can\'t be reached, so saved days only go to the app for now: ' + s['error'])
+            return
+        if not s['ready']:
+            st.info('The core database isn\'t built yet. Building it loads the facilities from '
+                    '`data/bronze/facilities.csv`, then takes the days the latest GREEN or YELLOW pipeline run checked, '
+                    'without the rows that run held (those wait on **Rows to review**). After that it follows every '
+                    'pipeline run by itself.')
+            if ME['role'] == 'admin' and st.button('Build the core database', key='core_setup', type='primary'):
+                core_build()
+            return
+        census = s['census']
+        cols = st.columns(max(len(census), 1))
+        for col, r in zip(cols, census.itertuples()):
+            col.metric(f'{r.facility_id} · {r.facility_name}', int(r.patients_now), help='Patients admitted now')
+        last = pd.to_datetime(days['batch_date'], errors='coerce').max() if len(days) else None
+        nxt = (last + timedelta(days=1)).date() if last is not None and not pd.isna(last) else None
+        if nxt and len(s['prefill']):
+            st.download_button(f'Download prefilled CSV for {nxt}', core_sync.prefill_csv(s['prefill'], nxt),
+                               file_name=f'prefilled_{nxt}.csv', mime='text/csv', key='core_prefill',
+                               help='One row per patient still admitted, with admission_id filled in. Take out anyone '
+                                    'who left, add new arrivals, then upload it below.')
+        pending = s['pending']
+        if len(pending) and auth.can('daily.edit'):
+            c = st.columns([4, 1], vertical_alignment='center')
+            c[0].warning(f'{len(pending)} patient(s) still admitted but missing from {day_text(pending["missing_on"].iloc[0])}.')
+            if c[1].button('Answer', key='core_answer'):
+                st.session_state['core_ask_discharge'] = True
+                st.rerun()
+        if ME['role'] == 'admin':
+            with st.popover('Rebuild from the last released run'):
+                st.write('The core follows every pipeline run by itself: after a GREEN or YELLOW run it takes the rows '
+                         'that run let through. Use this if it looks out of step. Review decisions, discharge answers '
+                         'and the facilities list are kept.')
+                if st.button('Rebuild', key='core_rebuild'):
+                    core_build()
+        if len(s['reviews']):
+            c = st.columns([4, 1], vertical_alignment='center')
+            c[0].info(f'{len(s["reviews"])} row(s) the pipeline let through were held by the core\'s own checks.')
+            if c[1].button('Review', key='core_to_review'):
+                open_page('issues')
+
+
+# Rows the pipeline let through but the core's own checks held (core.review_items), on Rows to review after the
+# pipeline's issues. Accept applies the change (the row becomes that day's row, moving the admission if the
+# facility changed, or the details go into the patient record); Reject keeps what is stored.
+def core_reviews():
+    s = core_sync.status()
+    if not s.get('ready') or not len(s['reviews']):
+        return
+    reviews = s['reviews']
+    with st.container(border=True, key='card_core_reviews'):
+        st.markdown(f'### Caught by the core database ({len(reviews)})')
+        st.caption('The pipeline let these rows through, but the core database\'s own checks held them, so they are '
+                   'not in the core tables yet.')
+        ui.show(reviews[['review_id', 'extract_date', 'patient_id', 'kind', 'fields_differ', 'stored_values',
+                         'incoming_values', 'suggested_fix', 'detail']], hide_index=True, width='stretch')
+        if not auth.can('daily.edit'):
+            return
+        st.caption('**Accept** applies the change. **Reject** keeps what is stored. The decision is kept when the core '
+                   'is rebuilt after the next pipeline run.')
+        labels = {r.review_id: f'#{r.review_id} · {r.patient_id or "—"} · {r.kind} ({r.stage})'
+                  for r in reviews.itertuples()}
+        pick = st.selectbox('Review', list(labels), format_func=labels.get, key='core_review_pick')
+        chosen = reviews[reviews['review_id'] == pick].iloc[0]
+        use_row = None
+        if chosen['stage'] == 'in_file':
+            copies = core_sync.held_copies(int(chosen['upload_id']), chosen['patient_id'])
+            ui.show(copies, hide_index=True, width='stretch')
+            if len(copies):
+                use_row = st.radio('Use row', copies['row_num'].tolist(), horizontal=True, key=f'core_use_row_{pick}')
+        c = st.columns(2)
+        for col, accept, text in ((c[0], True, 'Accept'), (c[1], False, 'Reject')):
+            if col.button(text, key=f'core_review_{text}', width='stretch'):
+                try:
+                    done = core_sync.resolve(int(pick), accept, None if use_row is None else int(use_row))
+                except ValueError as e:
+                    st.error(str(e))
+                else:
+                    flash(f'Review #{pick} {text.lower()}ed: {done}.')
+                    st.rerun()
+
+
+def core_build():
+    with st.spinner('Replaying the released days…'):
+        try:
+            msg = core_sync.build_from_app_days()
+        except (ValueError, PermissionError) as e:
+            st.error(str(e))
+            return
+    flash(f'Core database built: {msg}.')
+    st.rerun()
+
+
+# What the core database will do with a day, shown before Save (core_rules.preview: nothing is kept). Bad values
+# and duplicates are held for review and never loaded into the core tables.
+def core_check(text, date):
+    stored = [d for d in store.files_by_date() if d != MISSING]
+    with st.container(border=True):
+        if stored and date < max(stored):
+            st.caption(f'**Checks before saving** · {date} is before the latest day ({max(stored)}). After you save, the '
+                       'pipeline checks every day again and the core follows its verdict.')
+            return
+        pv = core_sync.preview_day(text, store.plan_day(date)['file_name'])
+        if pv is None:
+            st.caption('**Checks before saving** · the core database isn\'t built yet.')
+            return
+        if 'error' in pv:
+            st.error(f'**Checks before saving** · the core database can\'t read this file: {pv["error"]}')
+            return
+        res, reviews = pv['result'], pv['reviews']
+        if res.status == 'no_change':
+            st.caption('**Checks before saving** · this exact file is already loaded for this day: nothing will change.')
+            return
+        c = res.counts
+        st.markdown('**Checks before saving** · after you save, the pipeline checks the day first: rows it holds wait on '
+                    '**Rows to review**; the rest go through the core database\'s own checks.')
+        cols = st.columns(4)
+        cols[0].metric('Rows that load', c.get('loaded', 0) + c.get('unchanged', 0))
+        cols[1].metric('Held for review', c.get('held', 0) + len(reviews[reviews['kind'] == 'invalid_row']))
+        cols[2].metric('New patients', len(pv['new_patients']))
+        cols[3].metric('Transfers', len(res.transferred))
+        if len(reviews):
+            st.warning(f'{len(reviews)} problem(s) in this file. Those rows will wait for a person and are **not** '
+                       'loaded into the core tables until a fix is accepted.')
+            ui.show(reviews[['patient_id', 'kind', 'fields_differ', 'stored_values', 'incoming_values', 'detail']],
+                    hide_index=True, width='stretch')
+        if len(pv['missing']):
+            st.caption('Missing from this day (you\'ll be asked whether they were discharged): '
+                       + ', '.join(f'{r.patient_id} ({r.admission_id})' for r in pv['missing'].itertuples()))
+
+
+@st.dialog('Were these patients discharged?', width='large')
+def discharge_dialog(pending):
+    st.write(f'These patients are still admitted but are not in the file for '
+             f'**{day_text(pending["missing_on"].iloc[0])}**. **Discharged** closes the admission on the last day they '
+             'were seen. **Still admitted** keeps it open and logs that they were missing from the day.')
+    answers = {}
+    for r in pending.itertuples():
+        seen = day_text(r.last_seen) or f'admitted {day_text(r.admit_date)}'
+        answers[r.admission_id] = st.radio(f'{r.patient_id} · {r.admission_id} at {r.facility_id} · last seen {seen}',
+                                           ['Discharged', 'Still admitted'], index=None, horizontal=True,
+                                           key=f'core_dis_{r.admission_id}')
+    c = st.columns(2)
+    if c[0].button('Save answers', type='primary', disabled=not any(answers.values()), key='core_dis_save'):
+        done = []
+        for aid, answer in answers.items():
+            if answer:
+                try:
+                    core_sync.answer_discharge(aid, answer == 'Discharged')
+                    done.append(f'{aid} {answer.lower()}')
+                except ValueError as e:
+                    done.append(f'{aid} not saved ({e})')
+        st.session_state.pop('core_ask_discharge', None)
+        flash('Core database: ' + ', '.join(done) + '.')
+        st.rerun()
+    if c[1].button('Ask me later', key='core_dis_later'):
+        st.session_state.pop('core_ask_discharge', None)
+        st.rerun()
+
+
+# Opens the pop-up after the core was updated and left admitted patients out (core_sync sets the flag), or when
+# Answer is clicked on the core panel.
+def discharge_prompt():
+    if not st.session_state.get('core_ask_discharge') or not auth.can('daily.edit'):
+        return
+    s = core_sync.status()
+    if s.get('ready') and len(s['pending']):
+        discharge_dialog(s['pending'])
+    else:
+        st.session_state.pop('core_ask_discharge', None)
+
+
 def page_daily():
     days = store.list_days()
     c = st.columns(4)
@@ -711,6 +906,7 @@ def page_daily():
     with tabs[1]:
         st.caption(f'Days are stored in the database (`{store.DB_PATH.relative_to(ROOT)}`), which every pipeline step '
                    'reads. No CSV copy is kept; a replaced day\'s earlier version stays in its history (Admin).')
+        core_panel(days)
         how = st.radio('How', ['Upload CSVs', 'Enter rows on the page'], horizontal=True, key='add_how')
         if how.startswith('Upload'):
             ups = st.file_uploader('Day files, one per day (CSV with ' + ', '.join(DAY_COLUMNS) + '; run_date optional, '
@@ -718,7 +914,8 @@ def page_daily():
                                    type='csv', accept_multiple_files=True, key='add_upload')
             texts, source, opts, dates = {}, {}, {}, {}
             for n, up in enumerate(ups or []):
-                text = up.getvalue().decode('utf-8-sig')
+                uploaded = up.getvalue().decode('utf-8-sig')
+                text = core_sync.without_admission_id(uploaded)
                 df, malformed = store.parse_csv(text)
                 date = store.batch_date(df)
                 with st.container(border=True):
@@ -734,6 +931,9 @@ def page_daily():
                         st.error(f'{date} is also in {dates[date]}; only that file is used. Remove one of them.')
                         continue
                     texts[date], source[date], dates[date] = text, f'upload {up.name}', up.name
+                    if uploaded != text:
+                        st.caption('admission_id is left out of the saved day: day files keep their usual columns.')
+                    core_check(uploaded, date)
                     opts[date] = plan_note(store.plan_day(date), f'add_up_{n}')
             if texts:
                 blocked = [d for d, o in opts.items() if o is None]
@@ -744,7 +944,7 @@ def page_daily():
         else:
             last = pd.to_datetime(days['batch_date'], errors='coerce').max() if len(days) else pd.Timestamp.today()
             nxt = (last + timedelta(days=1)).date()
-            picked = st.date_input('Dates', value=(nxt, nxt), key='add_dates',
+            picked = st.date_input('Dates', value=(nxt, nxt), key='add_dates', format='MM/DD/YYYY',
                                    help='Pick one date, or click a start and an end date to enter several days at once.')
             picked = [d for d in (picked if isinstance(picked, (tuple, list)) else [picked]) if d]
             if picked:
@@ -788,7 +988,7 @@ def page_daily():
 
 # Several past days at once: many day files, or one file holding many extract_dates.
 def page_historical():
-    st.write('Load past days in one go. Each day is saved as its own `dayN_patients.csv` (N counted from day 1) and in DuckDB.')
+    st.write('Load past days in one go. Each day is saved as its own `dayN_patients.csv` (N counted from day 1) and in the database.')
     mode = st.radio('Files are', ['One day per file', 'One file with many days (split by extract_date)'], key='hist_mode')
     ups = st.file_uploader('CSV files', type='csv', accept_multiple_files=True, key='hist_up')
     if not ups:
@@ -861,7 +1061,7 @@ def fix_dates(g):
     for n in g.data['no_date']:
         st.markdown(f'**{n} has no valid extract_date.** Set it for every row, or edit the cells below.')
         c1, c2 = st.columns([2, 1])
-        date = c1.date_input('extract_date for every row', key=f'nodate_{n}')
+        date = c1.date_input('extract_date for every row', key=f'nodate_{n}', format='MM/DD/YYYY')
         if c2.button('Apply to all rows', key=f'nodate_go_{n}'):
             auth.require('daily.edit')
             df = store.read_day(n)[0]
@@ -973,6 +1173,31 @@ def readmission_check(i, n):
         st.session_state['readmit_pending'] = (pid, date)
     st.checkbox(f'✅ This is a real readmission ({pid} on {date}): confirm and run the full pipeline again',
                 key=key, on_change=confirm)
+
+
+# A held row whose values are valid but suspicious (a sex or birth-date change, a possible ID mix-up, coverage that
+# changed back) can be accepted as it is. The pipeline then releases it (incremental_load.py reads accepted_rows),
+# so it reaches bronze, gold and, through the core's own checks, the core. Invalid or blank values, duplicates and
+# wrong-day rows have to be corrected instead. Editing the row afterwards needs a fresh accept.
+def accept_check(i, n):
+    if not auth.can('readmission.confirm'):
+        st.caption('An Admin can accept this row as it is if it is right.')
+        return
+    pid, date, rule = i['patient_id'], i['date'], i['rule']
+    with st.popover('✅ The row is right: accept it as is'):
+        st.write(f'{pid} on {date}: the pipeline will release this row instead of holding it ({issues.issue_label(rule)}), '
+                 'and the core database takes it after the run, through its own checks.')
+        note = st.text_input('Why is it right? (required)', key=f'accept_note_{n}',
+                             placeholder='e.g. checked the ID card at the front desk')
+        if st.button('Accept and run the pipeline again', key=f'accept_go_{n}', type='primary', disabled=not note.strip()):
+            auth.require('readmission.confirm')
+            values = dict(i['values'][0] if i['values'] else {}, patient_id=pid)
+            try:
+                store.daily_inputs.accept_row(pid, date, rule, values, auth.user(), note)
+            except ValueError as e:
+                st.error(str(e))
+                return
+            changed(f'Accepted {pid} on {date} as is ({issues.issue_label(rule)}).')
 
 
 def run_confirmed_readmission():
@@ -1156,6 +1381,8 @@ def fix_panel(mine, tracked, edited):
                 f'{k} {v or "(blank)"}' for k, v in i['values'][0].items()))
         if i['rule'] == 're-added' and i['patient_id'] != 'whole day':
             readmission_check(i, n)
+        if i['held'] and i['rule'] in store.daily_inputs.ACCEPTABLE_RULES and i['patient_id'] != 'whole day':
+            accept_check(i, n)
         if auth.can('daily.edit') and i['rule'] == 'duplicate_patient_id' and i['file'] and store.has_day(i['file']):
             duplicate_fixer(i['file'], i['patient_id'], f'dupfix_{n}_{i["file"]}')
         if auth.can('daily.edit') and i['file'] and store.has_day(i['file']) and \
@@ -1358,6 +1585,7 @@ def page_issues():
         if auth.can('run.status'):
             run_status(run)
         rows_to_review(run)
+    core_reviews()
 
 
 def page_audit():
@@ -1399,7 +1627,7 @@ def run_status_details(run):
     status = run['status']
     head = f'{STATUS_ICON[status]} **{status}** · {run["run_id"]} · finished {run["finished_at"]}'
     if status == 'GREEN':
-        st.markdown(head + '\n\nThe medallion release gate passed. Gold rows were written and **released** to DuckDB. '
+        st.markdown(head + '\n\nThe medallion release gate passed. Gold rows were written and **released** to the database. '
                     'Any changes compared with the previous run are listed under *What changed* on Daily patients.')
     elif status == 'YELLOW':
         st.markdown(head + '\n\nOnly MEDIUM issues (things a person should look at, nothing held). Gold rows were built and '
@@ -1409,7 +1637,7 @@ def run_status_details(run):
     elif status == 'RED':
         st.markdown(head + '\n\nThe medallion release gate found at least one HIGH issue, so **no gold rows were written**: '
                     'data/gold/decision_ready_admissions.csv still holds the last GREEN/YELLOW release and nothing was released '
-                    'to DuckDB. The review queue, audit trail and rows to review below are from this run. Fix the source and run again.')
+                    'to the database. The review queue, audit trail and rows to review below are from this run. Fix the source and run again.')
     else:
         st.markdown(head + f'\n\n**{run["stopped_at"]}** did not succeed, so gold was not rebuilt and nothing was released. '
                     'Every step that didn\'t depend on it still ran: its results are below and each step\'s log is on '
@@ -1843,7 +2071,7 @@ def flag_tracking():
             ui.show(h, hide_index=True, width='stretch')
 
 
-# Pipeline steps, run history, ingest log and DuckDB queries, for troubleshooting.
+# Pipeline steps, run history, ingest log and database queries, for troubleshooting.
 # Row and summary-value differences in the output files, for troubleshooting (Admin only).
 def file_changes(run):
     ch = run['changes']
@@ -1902,7 +2130,18 @@ def page_flags():
 
 
 def page_ingest():
-    tabs = st.tabs(['Ingest log', 'Day history'])
+    tabs = st.tabs(['Ingest log', 'Day history', 'Core integrity'])
+    with tabs[2]:
+        st.caption('Checks that nothing bad reached the core tables: one open admission per patient, no overlapping '
+                   'stays, daily rows inside their admission, known facilities, and only allowed values.')
+        found = core_sync.audit()
+        if found is None:
+            st.info('The core database isn\'t built yet.')
+        elif not found:
+            st.success('All checks pass: no bad values or duplicates in the core tables.')
+        else:
+            for check, rows in found.items():
+                st.error(f'{check}: {rows[:10]}')
     with tabs[0]:
         ui.show(store.ingest_log(), hide_index=True, width='stretch')
     with tabs[1]:
@@ -1913,7 +2152,7 @@ def page_ingest():
 def page_query():
     sql = st.text_area('SQL (read-only)', 'SELECT batch_date, count(*) AS patients, count(DISTINCT facility_id) AS facilities\n'
                        'FROM daily_patients GROUP BY 1 ORDER BY 1', height=110)
-    st.caption('Tables: day_files, daily_patients, day_file_versions, archived_days, ingest_log, pipeline_runs, '
+    st.caption(f'{store.backend_label()} SQL. Tables: day_files, daily_patients, day_file_versions, archived_days, ingest_log, pipeline_runs, '
                'flags, flag_events, flag_syncs, and gold_* once a run is released.')
     if st.button('Run query'):
         auth.require('admin.tools')
@@ -1922,11 +2161,13 @@ def page_query():
             # (a separate read-only connection would clash with the app's read-write ones).
             with store.connect() as con:
                 con.execute('BEGIN TRANSACTION')
+                if con.backend == 'postgres':
+                    con.execute('SET TRANSACTION READ ONLY')
                 try:
                     ui.show(con.execute(sql).df(), hide_index=True, width='stretch')
                 finally:
                     con.execute('ROLLBACK')
-        except duckdb.Error as e:
+        except store.DbError as e:
             st.error(str(e))
 
 
@@ -2416,7 +2657,9 @@ def context():
     days = store.list_days()['batch_date'].tolist()
     todo = tasks.home_tasks(me, auth.can, run['status'] if run else None, found, flags_df, reqs, decidable, cases, days,
                             approvals.today())
-    return {'run': run, 'found': found, 'flags': flags_df, 'decidable': decidable, 'cases': cases, 'tasks': todo}
+    core = core_sync.status()
+    return {'run': run, 'found': found, 'flags': flags_df, 'decidable': decidable, 'cases': cases, 'tasks': todo,
+            'core_reviews': len(core['reviews']) if core.get('ready') else 0}
 
 
 # Open another page; state preselects what it shows (a tab: daily_tab, cases_tab, approvals_tab; or an item).
@@ -2720,7 +2963,8 @@ if not auth.user():
     st.stop()
 ME = auth.user()
 CTX = context()
-COUNTS = {'home': len(CTX['tasks']), 'approvals': len(CTX['decidable']), 'issues': len(CTX['found'])}
+COUNTS = {'home': len(CTX['tasks']), 'approvals': len(CTX['decidable']),
+          'issues': len(CTX['found']) + CTX['core_reviews']}
 if len(CTX['cases']):
     COUNTS['cases'] = (int((CTX['cases']['status'] == 'awaiting_verification').sum()) if auth.can('cases.verify') else
                        int(((CTX['cases']['status'] == 'returned') & (CTX['cases']['created_by'] == ME['username'])).sum())
@@ -2753,5 +2997,6 @@ page_header(key, TITLES.get((ME['role'], key), PAGE_DEFS[key][2]))
 auto_run()
 show_flash()
 coverage_gate()
+discharge_prompt()
 auth.require(PAGE_DEFS[key][1])
 page.run()

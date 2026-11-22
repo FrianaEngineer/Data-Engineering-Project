@@ -1,4 +1,4 @@
-# Persistent flag tracking (app/flags.py) against a temporary DuckDB. Run records are built by hand, so no
+# Persistent flag tracking (app/flags.py) against a temporary DuckDB and the Postgres test database. Run records are built by hand, so no
 # pipeline script runs and the project's own data/warehouse.duckdb is never opened.
 # Usage:  uv run pytest 2_PROJECT/tests/test_flags.py   (from the repo root)
 from pathlib import Path
@@ -15,8 +15,8 @@ HEADER = 'patient_id,birth_date,sex,region,coverage_type,facility_id,admission_t
 
 
 @pytest.fixture(autouse=True)
-def temp_db(tmp_path, monkeypatch):
-    monkeypatch.setattr(daily_inputs, 'DB_PATH', tmp_path / 'warehouse.duckdb')
+def temp_db(app_db):     # every test runs on DuckDB and on Postgres (tests/conftest.py)
+    pass
 
 
 def day(date, p1_sex='M', p2_region='South', p1_coverage='Medicare'):
@@ -192,7 +192,9 @@ def test_scd_coverage_issue_is_tracked_and_needs_its_own_check():
     assert f['status'] == 'resolved' and f['resolution_method'] == 'correction'
 
 
-def test_upgrade_from_first_flag_schema():
+def test_upgrade_from_first_flag_schema(app_db):
+    if app_db == 'postgres':
+        pytest.skip('databases from the first flag schema are DuckDB files')
     con = duckdb.connect(str(daily_inputs.DB_PATH))
     con.execute('''CREATE TABLE flags(
         flag_id VARCHAR PRIMARY KEY, patient_id VARCHAR, batch_date VARCHAR, rule VARCHAR, file_name VARCHAR,

@@ -1,6 +1,6 @@
 # The logic behind the redesigned screens (sample_screens/): role permissions, the before/after diff that shows an
 # edited row once, Home tasks, one-click duplicate fixes, and whether a coverage form was filled in or uploaded.
-# Uses a temporary DuckDB, so the project's own data/warehouse.duckdb is never opened.
+# Runs on a temporary DuckDB and on the Postgres test database (tests/conftest.py), never the project's own.
 # Usage:  uv run pytest 2_PROJECT/tests/test_ui_redesign.py   (from the repo root)
 from pathlib import Path
 import sys
@@ -18,8 +18,8 @@ PDF = b'%PDF-1.4\n%test\n'
 
 
 @pytest.fixture(autouse=True)
-def temp_db(tmp_path, monkeypatch):
-    monkeypatch.setattr(daily_inputs, 'DB_PATH', tmp_path / 'warehouse.duckdb')
+def temp_db(app_db):     # every test runs on DuckDB and on Postgres (tests/conftest.py)
+    pass
 
 
 def rows(*values):
@@ -146,7 +146,9 @@ def test_form_source_is_stored():
         coverage_forms.save(CHANGE, 'c.pdf', PDF + b'3', source='scanned')
 
 
-def test_forms_stored_before_the_source_column_get_one():
+def test_forms_stored_before_the_source_column_get_one(app_db):
+    if app_db == 'postgres':
+        pytest.skip('databases from before the source column are DuckDB files')
     path = daily_inputs.DB_PATH
     con = duckdb.connect(str(path))
     con.execute('''CREATE TABLE coverage_forms(form_id VARCHAR PRIMARY KEY, patient_id VARCHAR, old_value VARCHAR,
@@ -183,6 +185,7 @@ def test_old_timestamp_case_ids_are_renamed_everywhere():
         con.execute('UPDATE coverage_cases SET case_id = ?', [old])
         con.execute('UPDATE coverage_case_events SET case_id = ?, detail = ?', [old, f'about {old}'])
         con.execute('UPDATE notifications SET case_id = ?, message = ?', [old, f'Coverage change to verify ({old})'])
+    daily_inputs.dbmod.forget_schemas()   # a new app process: upgrades run on its first connection
     with store.connect() as con:   # the rename runs on connect
         assert con.execute('SELECT case_id FROM coverage_cases').fetchall() == [('CASE_P001_2026-01-02',)]
         assert con.execute('SELECT DISTINCT case_id, detail FROM coverage_case_events').fetchall() == \
@@ -369,3 +372,21 @@ def test_rejected_or_withdrawn_edit_keeps_the_stored_row_and_cancels_its_coverag
     # Saving the same change again later opens a new case rather than reusing the cancelled one.
     assert coverage_cases.submit(coverage_cases.get(cid2) | {'old_value_last_seen': '', 'birth_date': '',
                                                              'facility_id': ''}, None, RECEPTION) != cid2
+
+
+# ---------------------------------------------------------------- dates typed as month/day/year
+import re
+import ui
+
+
+def test_tables_show_and_take_dates_as_month_day_year():
+    stored = pd.DataFrame({'birth_date': ['1949-03-22', '1949-02-30', ''], 'extract_date': ['2026-11-16'] * 3})
+    shown = ui.to_entry(stored)
+    assert list(shown['birth_date']) == ['03/22/1949', '1949-02-30', '']      # a bad stored value is left as it is
+    typed = shown.assign(birth_date=['3/22/1949', '1949-02-30', '02/30/1950'])
+    saved = ui.from_entry(typed)
+    assert list(saved['birth_date']) == ['1949-03-22', '1949-02-30', '02/30/1950']
+    assert list(saved['extract_date']) == ['2026-11-16'] * 3
+    assert ui.bad_dates(saved) == ['birth_date row 3: 02/30/1950']
+    ok = lambda v: re.fullmatch(ui.MDY_PATTERN.replace('^$|', ''), v) is not None
+    assert ok('03/22/1949') and ok('3/2/1949') and not ok('1949-03-22') and not ok('22/03/1949') and not ok('13/01/1949')
