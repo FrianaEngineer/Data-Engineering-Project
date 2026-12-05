@@ -1,9 +1,9 @@
 {
-  "total_patients": 15,
+  "total_patients": 18,
   "patients_by_current_coverage": {
     "Commercial": 5,
-    "Medicaid": 6,
-    "Medicare": 4
+    "Medicaid": 7,
+    "Medicare": 6
   },
   "patients_who_changed_coverage": 2,
   "coverage_changes": {

@@ -1,116 +1,17 @@
 {
-  "incremental_days_not_green": {
-    "day39_patients.csv": {
-      "release_status": "RED",
-      "high_issues": 1,
-      "medium_issues": 0,
-      "issue_count": 1,
-      "human_review_required": true,
-      "gold_rows": 3
-    },
-    "day41_patients.csv": {
-      "release_status": "RED",
-      "high_issues": 1,
-      "medium_issues": 0,
-      "issue_count": 1,
-      "human_review_required": true,
-      "gold_rows": 3
-    },
-    "day42_patients.csv": {
-      "release_status": "RED",
-      "high_issues": 1,
-      "medium_issues": 0,
-      "issue_count": 1,
-      "human_review_required": true,
-      "gold_rows": 3
-    },
-    "day45_patients.csv": {
-      "release_status": "RED",
-      "high_issues": 1,
-      "medium_issues": 0,
-      "issue_count": 1,
-      "human_review_required": true,
-      "gold_rows": 2
-    },
-    "day46_patients.csv": {
-      "release_status": "RED",
-      "high_issues": 1,
-      "medium_issues": 0,
-      "issue_count": 1,
-      "human_review_required": true,
-      "gold_rows": 2
-    }
-  },
+  "incremental_days_not_green": {},
   "summary": {
-    "release_status": "RED",
-    "days_checked": 46,
-    "up_to": "2026-11-15",
-    "held_rows": [
-      {
-        "file": "day39_patients.csv",
-        "patient_id": "P012",
-        "reason": "sex_changed",
-        "detail": "sex M -> F for P012; possible correction or identity conflict"
-      },
-      {
-        "file": "day41_patients.csv",
-        "patient_id": "P015",
-        "reason": "missing_birth_date",
-        "detail": "birth_date is MISSING in data/fixtures/day41_patients.csv"
-      },
-      {
-        "file": "day42_patients.csv",
-        "patient_id": "P016",
-        "reason": "invalid_region",
-        "detail": "region is 'Central', expected one of Midwest, Northeast, South, West, in data/fixtures/day42_patients.csv"
-      },
-      {
-        "file": "day45_patients.csv",
-        "patient_id": "P013",
-        "reason": "birth_date_changed",
-        "detail": "birth_date 1980-03-01 -> 1980-03-11 for P013; possible correction, entry error, or wrong patient_id"
-      },
-      {
-        "file": "day46_patients.csv",
-        "patient_id": "P004",
-        "reason": "possible_patient_id_mixup",
-        "detail": "Patient P004\u2019s sex and birth date both differ from their last trusted record dated 2026-11-14. Sex: M \u2192 F. Birth date: 1949-03-22 \u2192 1952-08-14. Check whether this is the correct patient ID or a data-entry error."
-      }
-    ],
-    "held_stays": [
-      {
-        "patient_id": "P015",
-        "from": "2026-11-10",
-        "to": "2026-11-10"
-      },
-      {
-        "patient_id": "P016",
-        "from": "2026-11-11",
-        "to": "2026-11-11"
-      }
-    ],
-    "human_review": [
-      {
-        "patient_id": "P012",
-        "event": "sex_changed",
-        "extract_date": "2026-11-08"
-      },
-      {
-        "patient_id": "P013",
-        "event": "birth_date_changed",
-        "extract_date": "2026-11-14"
-      },
-      {
-        "patient_id": "P004",
-        "event": "possible_patient_id_mixup",
-        "extract_date": "2026-11-15"
-      }
-    ],
-    "decision_ready_rows": 104,
+    "release_status": "GREEN",
+    "days_checked": 48,
+    "up_to": "2026-11-17",
+    "held_rows": [],
+    "held_stays": [],
+    "human_review": [],
+    "decision_ready_rows": 119,
     "bronze": {
-      "patients": 14,
-      "admissions": 20,
-      "still_in_hospital": 3
+      "patients": 18,
+      "admissions": 24,
+      "still_in_hospital": 6
     }
   }
 }

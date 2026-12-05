@@ -116,6 +116,22 @@ def records(df):
     return df.to_dict('records')
 
 
+# Rows intake held, one per day and patient (a row held for two reasons counts once).
+def held_count(held_rows):
+    return len({(r.get('batch_date'), r.get('patient_id'), r.get('source_file')) for r in held_rows})
+
+
+# The run's status. GREEN only when every row passed: nothing held, medallion GREEN and every step ran.
+# YELLOW: some rows were held (gold is released without them), medallion found only MEDIUM issues, or an
+# extra step failed. RED: medallion found a HIGH issue (no gold rows are written), or every row was held.
+def run_status(gold_status, extra_failed, held, total):
+    if gold_status == 'RED' or (total and held >= total):
+        return 'RED'
+    if gold_status == 'YELLOW' or extra_failed or held:
+        return 'YELLOW'
+    return 'GREEN'
+
+
 # Run every step in order (skipping the ones whose needed step failed). on_step(i, name, step) is
 # called after each step so the page can show progress. Only files written during this run are read
 # into the record, so a step that failed early never shows an older run's results as this run's.
@@ -180,16 +196,13 @@ def run(on_step=None):
         'scd_quarantine': this_run_csv('data/gold/scd2_coverage_history_quarantine.csv'),
     }
 
-    # The status is medallion's release gate: it decides whether gold rows are written. Intake's own
-    # status (held rows from the day files) is kept for review, but those rows are already left out
-    # of bronze, so it doesn't hold gold.
+    # The run's status: medallion's release gate, made stricter by the rows intake held (see run_status).
     if record['stopped_at']:
         status = 'FAILED'
     else:
-        status = record['gold'].get('release_status', 'RED')
-        # Gold is fine but an extra output (features, diagnostics, coverage) failed: at least YELLOW.
-        if record['failed'] and status == 'GREEN':
-            status = 'YELLOW'
+        total = int(store.query("SELECT count(*) AS n FROM daily_patients WHERE batch_date <> 'MISSING'")['n'].iloc[0])
+        status = run_status(record['gold'].get('release_status', 'RED'), bool(record['failed']),
+                            held_count(record['review']['held_rows']), total)
     record['status'] = status
     # medallion_pipeline.py writes no gold rows on RED, and only a GREEN or YELLOW run is copied into
     # DuckDB as the released gold.
@@ -232,8 +245,8 @@ RULES = {
     'invalid_region': ('region is not Northeast, South, Midwest or West.', 'Correct the value.'),
     'missing_coverage_type': ('coverage_type is blank.', 'Fill in Medicare, Medicaid or Commercial.'),
     'invalid_coverage_type': ('coverage_type is not Medicare, Medicaid or Commercial.', 'Correct the value.'),
-    'missing_birth_date': ('birth_date is blank.', 'Fill in a YYYY-MM-DD date.'),
-    'invalid_birth_date': ('birth_date is not a YYYY-MM-DD date, or is after the extract_date.', 'Correct the date.'),
+    'missing_birth_date': ('birth_date is blank.', 'Fill in a month/day/year (MM/DD/YYYY) date.'),
+    'invalid_birth_date': ('birth_date is not a real month/day/year date, or is after the extract_date.', 'Correct the date.'),
     'missing_sex': ('sex is blank.', 'Fill in M or F.'),
     'invalid_sex': ('sex is not M or F.', 'Correct the value.'),
     'missing_extract_date': ('extract_date is blank.', "Set it to the file's batch date."),

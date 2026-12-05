@@ -12,5 +12,8 @@ P011,Northeast,Medicaid
 P012,West,Commercial
 P013,Northeast,Medicaid
 P014,South,Medicaid
-P016,Central,Commercial
+P025,South,Medicare
 P017,Midwest,Commercial
+P021,Northeast,Commercial
+P022,Midwest,Medicaid
+P023,West,Medicare

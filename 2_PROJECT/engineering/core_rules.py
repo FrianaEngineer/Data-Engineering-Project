@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta
 import csv, hashlib, io, re
 
 import db as dbmod
+import dates
 
 QUERIES = dbmod.named_queries(dbmod.SQL_DIR / 'ingest_day.sql')
 INVARIANTS = dbmod.named_queries(dbmod.SQL_DIR / 'invariants.sql')
@@ -46,11 +47,9 @@ def q(db, name, **params):
     return db.execute(QUERIES[name], params)
 
 
+# Any readable way of writing a date (see engineering/dates.py); MM/DD/YYYY is the standard.
 def _parse_date(text):
-    try:
-        return date.fromisoformat(text.strip())
-    except (ValueError, AttributeError):
-        return None
+    return dates.parse(text)
 
 
 def _run_id(file_name, upload_id):
@@ -58,7 +57,7 @@ def _run_id(file_name, upload_id):
     return f'RUN_D{m.group(1)}' if m else f'RUN_U{upload_id}'
 
 
-def _check_row(row, today):
+def check_row(row, today):
     """Problems with one raw CSV row, as a list of strings (empty = fine)."""
     problems = [f'{c} is blank' for c in REQUIRED if not (row.get(c) or '').strip()]
     pid = (row.get('patient_id') or '').strip()
@@ -66,10 +65,10 @@ def _check_row(row, today):
         problems.append(f'patient_id {pid!r} is not P followed by digits')
     for c in ('birth_date', 'extract_date'):
         if (row.get(c) or '').strip() and _parse_date(row[c]) is None:
-            problems.append(f'{c} {row[c]!r} is not a YYYY-MM-DD date')
+            problems.append(dates.problem(c, row[c]))
     birth = _parse_date(row.get('birth_date'))
     if birth and birth > today:
-        problems.append(f'birth_date {birth} is in the future')
+        problems.append(f'birth_date {dates.shown(birth)} is in the future')
     sex = (row.get('sex') or '').strip()
     if sex and sex not in ('M', 'F'):
         problems.append(f'sex {sex!r} must be M or F')
@@ -88,6 +87,8 @@ def ingest_day(db, csv_text, file_name, actor, role, now=None):
     if missing:
         raise ValueError(f'{file_name}: missing columns {missing}')
     raw = [{k: (v or '').strip() for k, v in r.items() if k} for r in reader]
+    # A row added but left empty (only extract_date / run_date, which the app fills in) isn't a patient: ignore it.
+    raw = [r for r in raw if any(v for k, v in r.items() if k not in ('extract_date', 'run_date'))]
     dates = Counter(d for d in (_parse_date(r.get('extract_date')) for r in raw) if d)
     if not dates:
         raise ValueError(f'{file_name}: no row has a valid extract_date')
@@ -111,9 +112,9 @@ def ingest_day(db, csv_text, file_name, actor, role, now=None):
         # Row checks, then stage the rows that can be typed.
         today = now.date()
         for i, r in enumerate(raw, start=1):
-            problems = _check_row(r, today)
+            problems = check_row(r, today)
             if not problems and _parse_date(r['extract_date']) != day:
-                problems.append(f"extract_date {r['extract_date']} is not this file's date {day}")
+                problems.append(f"extract_date {dates.shown(r['extract_date'])} is not this file's date {dates.shown(day)}")
             if problems:
                 q(db, 'review_row', **base, patient_id=r.get('patient_id') or None, kind='invalid_row',
                   stage='row_check', fields=None, stored=None, incoming=None,

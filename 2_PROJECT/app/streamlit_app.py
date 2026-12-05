@@ -19,13 +19,14 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import store, gates, pipeline, issues, events, snapshot, flags, changes, coverage_forms, change_form, auth, approvals
-import coverage_cases, tasks, ui, core_sync
+import coverage_cases, tasks, ui, core_sync, entry_checks
+import dates
 # A running app keeps modules imported before an edit to them (an old store.py without a new table, or an
 # old build() signature, then fails here), so reload every app module on each run, each after the modules
 # it uses. store.py creates any new table on its next connection.
 import importlib
 for module in (store, issues, snapshot, events, changes, coverage_forms, change_form, flags, gates, pipeline, auth,
-               core_sync, approvals, coverage_cases, tasks, ui):
+               core_sync, approvals, coverage_cases, tasks, ui, entry_checks):
     importlib.reload(module)
 from store import ROOT, DAY_COLUMNS, MISSING, as_text
 
@@ -268,6 +269,14 @@ def day_editor(name, key, add_columns=(), mark=None, source='edited in app', onl
     wrong = ui.bad_dates(edited)
     if wrong:
         st.error('Not real dates, so this can\'t be saved yet: ' + '; '.join(wrong))
+    day = store.query('SELECT batch_date FROM day_files WHERE file_name = ?', [name])['batch_date']
+    if len(day) and day.iloc[0] != MISSING:
+        mixups = entry_checks.identity_conflicts(edited, entry_checks.patient_records(day.iloc[0]))
+        if mixups:
+            st.error('**Possible patient ID mix-up**, so this can\'t be saved yet. Give each of these rows a new '
+                     'patient ID (a different patient) or the record\'s birth date and sex:\n\n'
+                     + '\n'.join(f'- {entry_checks.conflict_text(c)}' for c in mixups))
+            wrong = wrong + [c['patient_id'] for c in mixups]
     diff = approvals.field_diff(approvals.edit_preview(name, raw))
     if diff:
         st.markdown(f'**Changes to save** ({len(diff)})')
@@ -396,27 +405,159 @@ def save_text(text, date, source, opts):
 
 # One day's rows entered on the page, prefilled from the day before when there is one: a stored day,
 # or (when several days are entered together) the table entered just above. extract_date is set to the
-# date for every row. Returns the rows as they will be saved.
+# date for every row. Typing a known patient ID fills the row with that patient's details from their last
+# visit (entry_checks.patient_records), which can then be edited. A row left empty is ignored. A row whose birth
+# date or sex doesn't match its patient ID's record blocks Save until it is reassigned to a new patient ID or
+# given the record's details (identity_gate). Returns the rows as they will be saved; attrs['blocked'] lists
+# what stops Save.
 def day_table(date, key, prev=None, prev_label='', default_prefill=True):
     choices = ([f'Copy patients from the day before ({prev_label})'] if prev is not None else []) + ['Start empty']
     pick = st.radio('Start from', choices, key=f'{key}_start', horizontal=True, index=0 if default_prefill else len(choices) - 1)
+    skey = f'{key}_{date}_{pick[:4]}'
+    if f'{skey}_base' not in st.session_state:
+        if prev is not None and pick.startswith('Copy'):
+            base = prev.reindex(columns=DAY_COLUMNS).fillna('')
+        else:
+            base = pd.DataFrame(columns=DAY_COLUMNS)
+        base['extract_date'] = pd.Timestamp(date).date().isoformat()
+        st.session_state[f'{skey}_base'] = ui.to_entry(base).reset_index(drop=True)
     if prev is not None and pick.startswith('Copy'):
-        base = prev.reindex(columns=DAY_COLUMNS).fillna('')
         st.caption('Prefilled from the day before — edit it to match the real census for this day '
                    '(remove discharged patients, add admissions).')
-    else:
-        base = pd.DataFrame(columns=DAY_COLUMNS)
-    base['extract_date'] = pd.Timestamp(date).date().isoformat()
-    base = ui.to_entry(base)
-    edited = st.data_editor(base, key=f'{key}_{date}_{pick[:4]}', num_rows='dynamic', width='stretch',
-                            hide_index=True, column_config=ui.fit_editor(base, column_config(base)))
+    st.caption('Type a returning patient\'s ID and the rest of the row fills in from their last visit; change anything '
+               'that is different today. A row left empty is ignored.')
+    records = entry_checks.patient_records(date)
+    base, ekey = st.session_state[f'{skey}_base'], f'{skey}_v{st.session_state.get(f"{skey}_ver", 0)}'
+    edited = st.data_editor(base, key=ekey, num_rows='dynamic', width='stretch', hide_index=True,
+                            column_config=ui.fit_editor(base, column_config(base)),
+                            on_change=_prefill_rows, args=(skey, ekey, records))
     df = clean(edited)
     df['extract_date'] = pd.Timestamp(date).date().isoformat()
+    filled = df.drop(columns=['extract_date', 'run_date'], errors='ignore')
+    keep = [any(str(v).strip() for v in r) for r in filled.itertuples(index=False)]
+    positions = [i for i, k in enumerate(keep) if k]
+    df = df[keep] if len(df) else df
     wrong = ui.bad_dates(df)
     if wrong:
         st.error('Not real dates, so this day can\'t be saved yet: ' + '; '.join(wrong))
+    conflicts = entry_checks.identity_conflicts(df, records)
+    for c in conflicts:
+        c['pos'] = positions[c['pos']]      # back to the row's place in the table
+    identity_gate(conflicts, f'{skey}_gate', lambda ids: _fix_entry_row(skey, ekey, ids), df['patient_id'])
     df.attrs['bad_dates'] = wrong
+    df.attrs['blocked'] = wrong + [c['patient_id'] for c in conflicts]
     return df
+
+
+# The table as the person sees it now: the stored base plus the edits the editor holds (st.data_editor state).
+def _current_rows(skey, ekey):
+    base = st.session_state[f'{skey}_base']
+    state = st.session_state.get(ekey) or {}
+    rows = base.to_dict('records')
+    for i, ch in state.get('edited_rows', {}).items():
+        rows[int(i)].update(ch)
+    touched = {int(i) for i, ch in state.get('edited_rows', {}).items() if 'patient_id' in ch}
+    for r in state.get('added_rows', []):
+        if r.get('patient_id'):
+            touched.add(len(rows))
+        rows.append({c: r.get(c, '') for c in base.columns})
+    edited = {int(i): set(ch) for i, ch in state.get('edited_rows', {}).items()}
+    edited |= {len(base) + j: set(r) for j, r in enumerate(state.get('added_rows', []))}
+    gone = {int(i) for i in state.get('deleted_rows', [])}
+    return rows, touched, edited, gone
+
+
+def _store_rows(skey, rows, gone):
+    base = st.session_state[f'{skey}_base']
+    st.session_state[f'{skey}_base'] = pd.DataFrame([r for i, r in enumerate(rows) if i not in gone],
+                                                     columns=base.columns).fillna('').reset_index(drop=True)
+    st.session_state[f'{skey}_ver'] = st.session_state.get(f'{skey}_ver', 0) + 1
+
+
+def _record_values(rec):
+    return {c: (dates.shown(rec[c]) if c == 'birth_date' else rec[c]) for c in entry_checks.DETAIL_COLUMNS}
+
+
+# on_change of the entry table: a row whose patient ID was just typed gets that patient's last-visit details, in
+# every cell the person hasn't typed in themselves.
+def _prefill_rows(skey, ekey, records):
+    rows, touched, edited, gone = _current_rows(skey, ekey)
+    filled = False
+    for i in touched - gone:
+        rec = records.get(str(rows[i].get('patient_id') or '').strip())
+        if not rec:
+            continue
+        for c, v in _record_values(rec).items():
+            if c not in edited.get(i, set()) - {'patient_id'} and v and rows[i].get(c) != v:
+                rows[i][c], filled = v, True
+    if filled:
+        _store_rows(skey, rows, gone)
+
+
+# Give rows new patient IDs ({row position: patient_id}); everything else in the rows stays as entered.
+def _fix_entry_row(skey, ekey, ids):
+    rows, _, _, gone = _current_rows(skey, ekey)
+    live = [r for i, r in enumerate(rows) if i not in gone]
+    for pos, pid in ids.items():
+        live[pos]['patient_id'] = pid
+    _store_rows(skey, live, set())
+
+
+_DIALOG_OPEN = []    # one pop-up per page run (Streamlit allows only one open at a time)
+
+
+# Rows whose birth date or sex don't match their patient ID's record block Save. A pop-up asks what each one is: a
+# different patient (gets a new patient ID; the details entered are kept), the wrong ID typed (another existing
+# patient ID, checked again against that patient's record), or left to fix by hand. The entered details are never
+# replaced with the record's. fix({row position: new patient_id}) applies the answers.
+def identity_gate(conflicts, key, fix, taken=()):
+    if not conflicts:
+        return
+    sig = '|'.join(f'{c["pos"]}:{c["patient_id"]}:{c["entered"]}' for c in conflicts)
+    with st.container(border=True):
+        st.error(f'**Possible patient ID mix-up** · {len(conflicts)} row(s) don\'t match the patient on record. '
+                 'This day can\'t be saved (and the pipeline won\'t run) until each one is sorted out.')
+        for c in conflicts:
+            st.markdown('- ' + entry_checks.conflict_text(c))
+        reopen = st.button('Choose what to do', key=f'{key}_open', type='primary')
+    if reopen or st.session_state.get(f'{key}_seen') != sig:
+        st.session_state[f'{key}_seen'], st.session_state[f'{key}_ask'] = sig, True
+    if st.session_state.get(f'{key}_ask') and not _DIALOG_OPEN:     # stays open until Apply or Close
+        _DIALOG_OPEN.append(key)
+        mixup_dialog(conflicts, key, fix, set(taken))
+
+
+@st.dialog('Possible patient ID mix-up', width='large', dismissible=False)
+def mixup_dialog(conflicts, key, fix, taken):
+    st.write('These rows were entered under a patient ID whose record has a different birth date or sex. Choose what '
+             'each one is. The details entered are kept as they are.')
+    ids, fresh = {}, entry_checks.new_patient_ids(len(conflicts), taken)
+    for n, c in enumerate(conflicts):
+        with st.container(border=True):
+            st.markdown(entry_checks.conflict_text(c))
+            new, other, later = (f'A different patient: give this row a new patient ID ({fresh[n]})',
+                                 'The wrong patient ID was typed: use another existing patient ID',
+                                 'Leave it: I\'ll fix the row myself')
+            pick = st.radio('This row is', [new, other, later], key=f'{key}_pick_{n}', label_visibility='collapsed')
+            if pick == new:
+                ids[c['pos']] = fresh[n]
+            elif pick == other:
+                pid = st.text_input('Patient ID', key=f'{key}_pid_{n}', placeholder='e.g. P012').strip().upper()
+                if pid and not entry_checks.PATIENT_ID.fullmatch(pid):
+                    st.error(f'{pid} is not P followed by digits.')
+                elif pid == c['patient_id']:
+                    st.error(f'That is the ID already on the row.')
+                elif pid:
+                    ids[c['pos']] = pid
+    b = st.columns(2)
+    if b[0].button('Apply', type='primary', key=f'{key}_apply'):
+        st.session_state.pop(f'{key}_ask', None)
+        if ids:
+            fix(ids)
+        st.rerun()
+    if b[1].button('Close: I\'ll fix the rows myself', key=f'{key}_later'):
+        st.session_state.pop(f'{key}_ask', None)
+        st.rerun()
 
 
 def stored_day_before(date):
@@ -432,7 +573,7 @@ def entry_form(date, key, default_prefill=True):
     if len(df):
         core_check(df.to_csv(index=False), pd.Timestamp(date).date().isoformat())
     if st.button(f'Save {pd.Timestamp(date).date()}', key=f'{key}_save', type='primary',
-                 disabled=opts is None or bool(df.attrs.get('bad_dates'))):
+                 disabled=opts is None or bool(df.attrs.get('blocked'))):
         save_text(df.to_csv(index=False), date, 'entered in app', opts)
 
 
@@ -459,7 +600,7 @@ def multi_entry_form(dates, key):
             tables[day] = day_table(d, f'{key}_{day}', prev, label)
             opts[day] = plan_note(store.plan_day(d), f'{key}_{day}')
         prev, label = tables[day], f'{day}, entered above'
-    blocked = [d for d, o in opts.items() if o is None] + [d for d, t in tables.items() if t.attrs.get('bad_dates')]
+    blocked = [d for d, o in opts.items() if o is None] + [d for d, t in tables.items() if t.attrs.get('blocked')]
     if blocked:
         st.caption('Confirm or fix ' + ', '.join(blocked) + ' above to save.')
     if st.button(f'Save {len(dates)} days', key=f'{key}_save', type='primary', disabled=bool(blocked)):
@@ -907,40 +1048,11 @@ def page_daily():
         st.caption(f'Days are stored in the database (`{store.DB_PATH.relative_to(ROOT)}`), which every pipeline step '
                    'reads. No CSV copy is kept; a replaced day\'s earlier version stays in its history (Admin).')
         core_panel(days)
-        how = st.radio('How', ['Upload CSVs', 'Enter rows on the page'], horizontal=True, key='add_how')
+        csv_on = csv_backup_switch()
+        ways = ['Enter rows on the page'] + (['Upload CSVs (backup)'] if csv_on else [])
+        how = st.radio('How', ways, horizontal=True, key='add_way') if len(ways) > 1 else ways[0]
         if how.startswith('Upload'):
-            ups = st.file_uploader('Day files, one per day (CSV with ' + ', '.join(DAY_COLUMNS) + '; run_date optional, '
-                                   'today if left out). Pick several files to add several days at once.',
-                                   type='csv', accept_multiple_files=True, key='add_upload')
-            texts, source, opts, dates = {}, {}, {}, {}
-            for n, up in enumerate(ups or []):
-                uploaded = up.getvalue().decode('utf-8-sig')
-                text = core_sync.without_admission_id(uploaded)
-                df, malformed = store.parse_csv(text)
-                date = store.batch_date(df)
-                with st.container(border=True):
-                    st.markdown(f'**{up.name}**')
-                    ui.show(df, hide_index=True, width='stretch')
-                    if date == MISSING:
-                        st.error('No valid extract_date in this file, so it can\'t be placed on a day. Add extract_date '
-                                 'and upload again. The other files can still be saved.')
-                        continue
-                    st.write(f'Batch date (most common extract_date): **{date}** · {len(df)} rows'
-                             + (f' · {len(malformed)} malformed' if malformed else ''))
-                    if date in texts:
-                        st.error(f'{date} is also in {dates[date]}; only that file is used. Remove one of them.')
-                        continue
-                    texts[date], source[date], dates[date] = text, f'upload {up.name}', up.name
-                    if uploaded != text:
-                        st.caption('admission_id is left out of the saved day: day files keep their usual columns.')
-                    core_check(uploaded, date)
-                    opts[date] = plan_note(store.plan_day(date), f'add_up_{n}')
-            if texts:
-                blocked = [d for d, o in opts.items() if o is None]
-                if blocked:
-                    st.caption('Confirm or fix ' + ', '.join(blocked) + ' above to save.')
-                if st.button(f'Save {len(texts)} day(s)', type='primary', disabled=bool(blocked), key='add_up_btn'):
-                    save_days(texts, source, opts)
+            csv_upload()
         else:
             last = pd.to_datetime(days['batch_date'], errors='coerce').max() if len(days) else pd.Timestamp.today()
             nxt = (last + timedelta(days=1)).date()
@@ -987,15 +1099,94 @@ def page_daily():
 
 
 # Several past days at once: many day files, or one file holding many extract_dates.
+# Entering rows on the page is the way days are added. CSV upload is a backup for when that isn't working: it is
+# off until an admin switches it on, and then only admins can upload. Returns whether this user may upload now.
+def csv_backup_switch():
+    on = store.setting('csv_upload') == 'on'
+    if (auth.user() or {}).get('role') != 'admin':
+        return False
+    want = st.toggle('Backup CSV upload', value=on, key='csv_backup',
+                     help='Turn on only while entering rows on the page isn\'t working. Only admins can upload, and a '
+                          'file with any error can\'t be saved.')
+    if want != on:
+        store.set_setting('csv_upload', 'on' if want else 'off', auth.user()['username'])
+        st.rerun()
+    return on
+
+
+def _fix_csv_row(fkey, ids):
+    df, malformed = store.parse_csv(st.session_state[fkey])
+    for pos, pid in ids.items():
+        df.loc[df.index[pos], 'patient_id'] = pid
+    st.session_state[fkey] = df.to_csv(index=False) + ''.join(','.join(f) + '\n' for f in malformed)
+
+
+# Backup CSV upload (admins, while csv_backup_switch is on). Dates in any readable format are converted. A file
+# with any error, or a row whose details don't match its patient ID's record, can't be saved, so the pipeline
+# can't run on it; a mismatch can be fixed here (new patient ID, or the record's details).
+def csv_upload():
+    ups = st.file_uploader('Day files, one per day (CSV with ' + ', '.join(DAY_COLUMNS) + '; run_date optional, '
+                           'today if left out). Pick several files to add several days at once.',
+                           type='csv', accept_multiple_files=True, key='add_upload')
+    texts, source, opts, names, blocked = {}, {}, {}, {}, []
+    for n, up in enumerate(ups or []):
+        fkey = f'csv_text_{up.file_id}'
+        if fkey not in st.session_state:
+            st.session_state[fkey] = store.normalize_dates(up.getvalue().decode('utf-8-sig'))
+        uploaded = st.session_state[fkey]
+        text = core_sync.without_admission_id(uploaded)
+        df, malformed = store.parse_csv(text)
+        date = store.batch_date(df)
+        with st.container(border=True):
+            st.markdown(f'**{up.name}**')
+            ui.show(df, hide_index=True, width='stretch')
+            if date == MISSING:
+                st.error('No valid extract_date in this file, so it can\'t be placed on a day. Add extract_date '
+                         'and upload again. The other files can still be saved.')
+                blocked.append(up.name)
+                continue
+            st.write(f'Batch date (most common extract_date): **{date}** · {len(df)} rows'
+                     + (f' · {len(malformed)} malformed' if malformed else ''))
+            if date in texts:
+                st.error(f'{date} is also in {names[date]}; only that file is used. Remove one of them.')
+                continue
+            conflicts = entry_checks.identity_conflicts(df, entry_checks.patient_records(date))
+            identity_gate(conflicts, f'csv_gate_{n}', lambda ids, fkey=fkey: _fix_csv_row(fkey, ids), df['patient_id'])
+            errors = entry_checks.row_errors(df, malformed)
+            if errors:
+                st.error(f'**{len(errors)} error(s) in this file**, so it can\'t be saved and the pipeline won\'t run '
+                         'on it. Fix them in the file and upload it again:\n\n' + '\n'.join(f'- {e}' for e in errors))
+            if errors or conflicts:
+                blocked.append(up.name)
+                continue
+            texts[date], source[date], names[date] = text, f'upload {up.name}', up.name
+            if uploaded != text:
+                st.caption('admission_id is left out of the saved day: day files keep their usual columns.')
+            core_check(uploaded, date)
+            opts[date] = plan_note(store.plan_day(date), f'add_up_{n}')
+    if blocked:
+        st.caption('Not saved until fixed: ' + ', '.join(blocked) + '.')
+    if texts:
+        waiting = [d for d, o in opts.items() if o is None]
+        if waiting:
+            st.caption('Confirm or fix ' + ', '.join(waiting) + ' above to save.')
+        if st.button(f'Save {len(texts)} day(s)', type='primary', disabled=bool(waiting or blocked), key='add_up_btn'):
+            save_days(texts, source, opts)
+
+
 def page_historical():
     st.write('Load past days in one go. Each day is saved as its own `dayN_patients.csv` (N counted from day 1) and in the database.')
     mode = st.radio('Files are', ['One day per file', 'One file with many days (split by extract_date)'], key='hist_mode')
+    if not csv_backup_switch():
+        st.info('Uploading CSVs is a backup for when entering rows on the page isn\'t working. It is off; an admin can '
+                'switch on **Backup CSV upload** here or under **Add a day**.')
+        return
     ups = st.file_uploader('CSV files', type='csv', accept_multiple_files=True, key='hist_up')
     if not ups:
         return
     batches, problems = [], []
     for up in ups:
-        text = up.getvalue().decode('utf-8-sig')
+        text = store.normalize_dates(up.getvalue().decode('utf-8-sig'))
         df, malformed = store.parse_csv(text)
         if mode.startswith('One day'):
             date = store.batch_date(df)
@@ -1023,6 +1214,16 @@ def page_historical():
     batches = sorted({b[0]: b for b in reversed(batches)}.values())
     for p in problems:
         st.warning(p)
+    errors = []
+    for date, text, name, _ in batches:
+        df, malformed = store.parse_csv(text)
+        errors += [f'{name} · {date} · {e}' for e in entry_checks.row_errors(df, malformed)]
+        errors += [f'{name} · {date} · possible patient ID mix-up: ' + entry_checks.conflict_text(c).replace('**', '')
+                   for c in entry_checks.identity_conflicts(df, entry_checks.patient_records(date))]
+    if errors:
+        st.error(f'**{len(errors)} error(s)**, so nothing can be ingested and the pipeline won\'t run on these files. '
+                 'Fix them in the files (a mix-up row needs a new patient ID, or the record\'s birth date and sex) and '
+                 'upload again:\n\n' + '\n'.join(f'- {e}' for e in errors))
     plan = []
     for date, _, name, n in batches:
         p = store.plan_day(date)
@@ -1032,7 +1233,7 @@ def page_historical():
     ui.show(pd.DataFrame(plan), hide_index=True, width='stretch')
     replace = st.checkbox('Replace days that already exist', key='hist_replace')
     renumber = st.checkbox('Allow renaming every day file when a date is before day 1', key='hist_renum')
-    if st.button(f'Ingest {len(batches)} day(s)', type='primary', key='hist_go'):
+    if st.button(f'Ingest {len(batches)} day(s)', type='primary', key='hist_go', disabled=bool(errors)):
         auth.require('daily.edit')
         roster_changes([('save_day', f'Save {date}', dict(raw=text, date=pd.Timestamp(date).date().isoformat(),
                                                           source=f'historical upload {name}', replace=replace,
@@ -1605,9 +1806,14 @@ def run_status(run):
     status = run['status']
     kind, what = ui.RUN_PILL.get(status, ('off', ''))
     finished = str(run['finished_at']).replace('T', ' ')[:16]
-    short = {'GREEN': 'The release gate passed: gold rows were written and released.',
-             'YELLOW': 'Only MEDIUM issues: gold rows were built and released. Check the rows below.',
-             'RED': 'A HIGH issue held gold back: no gold rows were written. Fix the rows below and the pipeline runs again.',
+    held = pipeline.held_count(run['review']['held_rows'])
+    short = {'GREEN': 'Every row passed: gold rows were written and released.',
+             'YELLOW': (f'{held} row(s) held for review: gold was released with the rows that passed. Fix the held rows '
+                        'below to get to GREEN.' if held else
+                        'Only MEDIUM issues: gold rows were built and released. Check the rows below.'),
+             'RED': ('Every row was held, so there is nothing to release. Fix the rows below and the pipeline runs again.'
+                     if run.get('gold', {}).get('release_status') != 'RED' else
+                     'A HIGH issue held gold back: no gold rows were written. Fix the rows below and the pipeline runs again.'),
              }.get(status, f'{run.get("stopped_at") or "A step"} did not succeed, so gold was not rebuilt.')
     with st.container(border=True, key='card_runstatus'):
         st.html(f'<div class="pp-row">{ui.pill(kind, f"Last run: {status}, {what}")}'
@@ -1615,10 +1821,12 @@ def run_status(run):
                 f'<p style="margin:8px 0 0">{escape(short)}</p>')
         intake, gold = run.get('intake', {}), run.get('gold', {})
         c = st.columns(4)
-        c[0].metric('Intake status', intake.get('release_status', '—'))
-        c[1].metric('Gold release gate', gold.get('release_status', '—'))
+        c[0].metric('Run status', status)
+        c[1].metric('Rows held', held)
         c[2].metric('Gold rows', gold.get('gold_rows', '—'))
-        c[3].metric('Held rows', len(run['review']['held_rows']))
+        c[3].metric('Gold release gate', gold.get('release_status', '—'),
+                    help='Medallion\'s own check on the rows that reached gold. Intake (held rows): '
+                         + intake.get('release_status', '—') + '.')
         with st.expander('More information'):
             run_status_details(run)
 
@@ -1627,15 +1835,15 @@ def run_status_details(run):
     status = run['status']
     head = f'{STATUS_ICON[status]} **{status}** · {run["run_id"]} · finished {run["finished_at"]}'
     if status == 'GREEN':
-        st.markdown(head + '\n\nThe medallion release gate passed. Gold rows were written and **released** to the database. '
+        st.markdown(head + '\n\nEvery row passed and the medallion release gate passed. Gold rows were written and **released** to the database. '
                     'Any changes compared with the previous run are listed under *What changed* on Daily patients.')
     elif status == 'YELLOW':
-        st.markdown(head + '\n\nOnly MEDIUM issues (things a person should look at, nothing held). Gold rows were built and '
-                    '**released**. Review the audit trail and the rows below.'
+        st.markdown(head + '\n\nSome rows were held, or there are MEDIUM issues. Gold rows were built from the rows that '
+                    'passed and **released**. Review the rows below.'
                     + (f'\n\nThese extra steps failed (gold itself is fine): **{", ".join(run["failed"])}** — see their '
                        'logs on **Run logs & file changes**.' if run.get('failed') else ''))
     elif status == 'RED':
-        st.markdown(head + '\n\nThe medallion release gate found at least one HIGH issue, so **no gold rows were written**: '
+        st.markdown(head + '\n\nEvery row was held, or the medallion release gate found a HIGH issue, so **nothing was released**: '
                     'data/gold/decision_ready_admissions.csv still holds the last GREEN/YELLOW release and nothing was released '
                     'to the database. The review queue, audit trail and rows to review below are from this run. Fix the source and run again.')
     else:
@@ -1645,19 +1853,19 @@ def run_status_details(run):
                     + (f'\n\nFailed: {", ".join(run.get("failed", []))}.' if run.get('failed') else '')
                     + (f' Skipped: {", ".join(run.get("skipped", []))}.' if run.get('skipped') else ''))
     st.markdown('**What RED / YELLOW / GREEN mean**\n\n'
-                '- ⛔ **RED** — a HIGH issue: rows were held (identity change, duplicate, bad value…). Not released; review and fix.\n'
-                '- ⚠️ **YELLOW** — MEDIUM issues only (re-admitted next day, previous row held, facility missingness drift). '
-                'Gold is built and released; the audit trail shows what to look at.\n'
-                '- ✅ **GREEN** — nothing to review. Gold is built and released; changes since the last run are still shown.\n'
-                '- The status is the **medallion release gate** (`data/gold/release_summary.json`), the check that '
-                'decides whether gold rows are written.\n'
-                '- **Intake** (`run_patient_tracking.py` checking each day file against the day before) has its own status. '
-                'Rows it holds are already kept out of bronze, so they don\'t block gold, but they are listed under '
-                '*Rows to review* for a person to resolve.')
+                '- ⛔ **RED** — every row was held, or the medallion release gate found a HIGH issue. Nothing is '
+                'released; review and fix.\n'
+                '- ⚠️ **YELLOW** — some rows were held (identity change, duplicate, bad value…), or there are MEDIUM issues '
+                '(re-admitted next day, facility missingness drift). Gold is built and released from the rows that '
+                'passed; the held rows wait under *Rows to review*.\n'
+                '- ✅ **GREEN** — every row passed and nothing needs review.\n'
+                '- **Gold release gate** is the medallion check alone (`data/gold/release_summary.json`): it decides '
+                'whether gold rows are written. Held rows are already kept out of bronze, so they make the run YELLOW '
+                'without stopping gold.')
     held = run['review']['held_rows']
     if held:
-        st.markdown(f'Intake is **{run.get("intake", {}).get("release_status", "—")}**: {len(held)} row(s) from the day '
-                    'files were held and kept out of bronze. They don\'t affect the gold status, but should be reviewed below.')
+        st.markdown(f'{pipeline.held_count(held)} row(s) from the day files were held and kept out of bronze; '
+                    'resolve them under *Rows to review* below.')
 
 
 # Every change to each patient's values over every stored day, with when it happened (during a stay or after a

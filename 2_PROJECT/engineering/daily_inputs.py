@@ -23,6 +23,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import db as dbmod
+import dates
 
 ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = (lambda p: p if p.is_absolute() else ROOT / p)(Path(dbmod.settings()['DUCKDB_PATH']))  # DuckDB only
@@ -521,6 +522,7 @@ def _renumber(con, shift):
 # Save one day's CSV text for this date. Raises ValueError instead of overwriting or renumbering unless
 # the caller passed replace / renumber after the user confirmed.
 def save_day(raw, date, source, replace=False, renumber=False, keep_dates=False):
+    raw = dates.normalize_csv(raw)      # 03/22/1985, 1985/03/22, 22-03-1985 ... are stored as 1985-03-22
     found = batch_date(parse_text(raw)[0])
     if found != pd.Timestamp(date).date().isoformat():
         raise ValueError(f'the rows are dated {found}, not {pd.Timestamp(date).date()}; nothing was saved')
@@ -541,6 +543,7 @@ def save_day(raw, date, source, replace=False, renumber=False, keep_dates=False)
 
 # Overwrite an existing day in place (fixing a row, adding a column). The old version goes to history.
 def write_day(name, raw, source):
+    raw = dates.normalize_csv(raw)
     with connect() as con:
         if not con.execute('SELECT count(*) FROM day_files WHERE file_name = ?', [name]).fetchone()[0]:
             raise ValueError(f'{name} is not in the daily inputs')

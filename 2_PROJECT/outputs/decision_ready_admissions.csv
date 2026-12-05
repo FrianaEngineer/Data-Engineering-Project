@@ -1,3 +1,7 @@
 patient_id,birth_date,sex,region,coverage_type,extract_date
-P001,1958-04-02,F,South,Medicare,2026-11-15
-P017,2001-04-18,F,Midwest,Commercial,2026-11-15
+P001,1958-04-02,F,South,Medicare,2026-11-17
+P017,2001-04-18,F,Midwest,Commercial,2026-11-17
+P021,1985-03-22,M,Northeast,Commercial,2026-11-17
+P022,1985-03-22,F,Midwest,Medicaid,2026-11-17
+P023,1985-03-22,M,West,Medicare,2026-11-17
+P025,1952-08-14,F,South,Medicare,2026-11-17

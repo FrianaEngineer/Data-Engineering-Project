@@ -23,6 +23,7 @@ from daily_inputs import (DAY_COLUMNS, DB_PATH, day_number, files_by_date, plan_
                           archived, versions, has_day,
                           confirm_readmission, confirmed_readmissions)
 from patient_checks import MISSING, as_text, batch_date, parse_text as parse_csv
+from dates import normalize_csv as normalize_dates   # any readable date -> stored YYYY-MM-DD
 
 # The app writes, so every connection it opens is read-write (see daily_inputs.READ_ONLY).
 daily_inputs.READ_ONLY = False
@@ -62,6 +63,8 @@ CREATE TABLE IF NOT EXISTS flags(
     source VARCHAR, verified_at TIMESTAMP, resolution_method VARCHAR, review_note VARCHAR);
 CREATE TABLE IF NOT EXISTS flag_events(
     flag_id VARCHAR, event_at TIMESTAMP, run_id VARCHAR, event VARCHAR, detail VARCHAR);
+CREATE TABLE IF NOT EXISTS app_settings(
+    name VARCHAR PRIMARY KEY, value VARCHAR, updated_by VARCHAR, updated_at TIMESTAMP);
 CREATE TABLE IF NOT EXISTS flag_syncs(
     run_id VARCHAR PRIMARY KEY, synced_at TIMESTAMP, complete BOOLEAN, detected INTEGER, opened INTEGER,
     resolved INTEGER, checked VARCHAR, needs_review INTEGER);
@@ -159,6 +162,26 @@ def list_days():
     with connect() as con:
         return con.execute("""SELECT day_number, file_name, batch_date, row_count, source, ingested_at
                               FROM day_files ORDER BY day_number""").df()
+
+
+SETTINGS_TABLE = ('CREATE TABLE IF NOT EXISTS app_settings(name VARCHAR PRIMARY KEY, value VARCHAR, '
+                  'updated_by VARCHAR, updated_at TIMESTAMP)')
+
+
+# Switches an admin sets in the app, e.g. csv_upload ('on' while entering rows on the page isn't working).
+def setting(name, default=''):
+    with connect() as con:
+        con.execute(SETTINGS_TABLE)   # the table may be newer than this database
+        row = con.execute('SELECT value FROM app_settings WHERE name = ?', [name]).fetchone()
+    return row[0] if row else default
+
+
+def set_setting(name, value, by):
+    with connect() as con:
+        con.execute('INSERT INTO app_settings VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET '
+                    'value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at',
+                    [name, value, by, datetime.now()])
+        daily_inputs._log(con, 'setting', name, f'{value} by {by}')
 
 
 def query(sql, params=None):

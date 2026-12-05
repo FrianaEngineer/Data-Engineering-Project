@@ -5,6 +5,8 @@ import io
 import re
 import pandas as pd
 
+import dates
+
 # Missing or blank values are written as MISSING so they can't be mistaken for real data.
 MISSING = 'MISSING'
 
@@ -15,9 +17,10 @@ COVERAGE_TYPES = {'Medicare', 'Medicaid', 'Commercial'}
 def as_text(v):
     return MISSING if v is None or pd.isna(v) or str(v).strip() == '' else str(v)
 
-# Parse a YYYY-MM-DD date. Anything else becomes NaT (not a time).
+# Parse a date written any readable way (MM/DD/YYYY is the standard; see dates.py). Anything else becomes NaT.
 def as_date(v):
-    return pd.to_datetime(v, format='%Y-%m-%d', errors='coerce')
+    d = dates.parse(v)
+    return pd.Timestamp(d) if d else pd.NaT
 
 # The most common extract_date in a file is that day's batch date.
 # A file without an extract_date column has no batch date.
@@ -52,9 +55,9 @@ def check_rows(raw, path, date):
         if birth == MISSING:
             flags.append([k, 'missing_birth_date', f'birth_date is MISSING in {path}'])
         elif pd.isna(as_date(birth)):
-            flags.append([k, 'invalid_birth_date', f'birth_date {birth!r} is not a YYYY-MM-DD date in {path}'])
+            flags.append([k, 'invalid_birth_date', f'{dates.problem("birth_date", birth)} in {path}'])
         elif extract != MISSING and as_date(birth) > as_date(extract):
-            flags.append([k, 'invalid_birth_date', f'birth_date {birth} is after extract_date {extract} in {path}'])
+            flags.append([k, 'invalid_birth_date', f'birth_date {dates.shown(birth)} is after extract_date {dates.shown(extract)} in {path}'])
 
         if sex == MISSING:
             flags.append([k, 'missing_sex', f'sex is MISSING in {path}'])
@@ -64,7 +67,7 @@ def check_rows(raw, path, date):
         if extract == MISSING:
             flags.append([k, 'missing_extract_date', f'extract_date is MISSING in {path}'])
         elif pd.isna(as_date(extract)):
-            flags.append([k, 'invalid_extract_date', f'extract_date {extract!r} is not a YYYY-MM-DD date in {path}'])
+            flags.append([k, 'invalid_extract_date', f'{dates.problem("extract_date", extract)} in {path}'])
         elif extract != date:
             flags.append([k, 'invalid_extract_date', f'extract_date {extract} does not match the batch date {date} of {path}'])
     return [f + [date] for f in flags]
@@ -82,9 +85,15 @@ def read_batch(path):
         return parse_text(f.read())
 
 # The same for a day's CSV text (daily inputs are stored as text in DuckDB; see daily_inputs.py).
+# A row someone added but left empty (only the date columns the app fills in itself) isn't a patient: it is ignored.
+FILLED_BY_APP = ('extract_date', 'run_date')
+
+
 def parse_text(text):
     lines = [r for r in csv.reader(io.StringIO(text, newline='')) if any(v.strip() for v in r)]
     header, rows = (lines[0], lines[1:]) if lines else ([], [])
+    keep = [i for i, c in enumerate(header) if c.strip() not in FILLED_BY_APP]
+    rows = [r for r in rows if len(r) != len(header) or any(r[i].strip() for i in keep)]
     good = [r for r in rows if len(r) == len(header)]
     malformed = [r for r in rows if len(r) != len(header)]
     return pd.DataFrame(good, columns=header, dtype=str), malformed
