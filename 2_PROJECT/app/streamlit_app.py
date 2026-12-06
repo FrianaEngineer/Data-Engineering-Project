@@ -3,6 +3,7 @@
 # Each role gets its own menu (MENUS at the bottom), laid out after the mockups in sample_screens/:
 #   Home               your tasks, most urgent first, with the fix for the most urgent one (Admin, Receptionist)
 #   Summary            hero cards from the latest run (or the last released gold in the database)
+#   Ask the data       plain questions (admissions, most common type / coverage) answered from released gold
 #   Daily patients     the day files stored in the database; add a day, ingest history, view / edit a day and what changed
 #   Insurance changes  1 Submit a form · 2 Review (verify, or fix what was sent back) · 3 Track status
 #   Approvals          change requests for roster rows entered before today; My requests for the Receptionist
@@ -10,7 +11,7 @@
 #   Technical tools    gates & pipeline run, run logs, flags, audit trail, change report, ingest log, queries
 from datetime import date as date_type, timedelta
 from pathlib import Path
-import io, sys
+import io, re, sys
 from html import escape
 
 import pandas as pd
@@ -19,14 +20,14 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import store, gates, pipeline, issues, events, snapshot, flags, changes, coverage_forms, change_form, auth, approvals
-import coverage_cases, tasks, ui, core_sync, entry_checks
+import coverage_cases, tasks, ui, core_sync, entry_checks, ask
 import dates
 # A running app keeps modules imported before an edit to them (an old store.py without a new table, or an
 # old build() signature, then fails here), so reload every app module on each run, each after the modules
 # it uses. store.py creates any new table on its next connection.
 import importlib
 for module in (store, issues, snapshot, events, changes, coverage_forms, change_form, flags, gates, pipeline, auth,
-               core_sync, approvals, coverage_cases, tasks, ui, entry_checks):
+               core_sync, approvals, coverage_cases, tasks, ui, entry_checks, ask):
     importlib.reload(module)
 from store import ROOT, DAY_COLUMNS, MISSING, as_text
 
@@ -2379,6 +2380,107 @@ def page_query():
             st.error(str(e))
 
 
+# ---------------------------------------------------------------- ask the data
+# Plain questions answered from the last released gold tables (ask.py reads and answers them; nothing is guessed).
+# Two tabs: Ask has the search bar, with the suggested questions in its dropdown, and only the answer to the question
+# just asked; History lists every question asked this session (the last 50, newest first), each opening to its answer.
+ASK_PILL = {'answer': 'info', 'missing': 'wait', 'cant': 'off'}
+
+
+def ask_bars(rows, ids):
+    top = rows[0][1]
+    return '<ul class="ask-bars">' + ''.join(
+        f'<li class="{"top" if n == top else ""}"><span class="k">{ask.mono(k) if ids else escape(k)}</span>'
+        f'<span class="track"><span class="bar" style="width:{round(n / top * 100)}%"></span></span>'
+        f'<span class="n">{n}</span></li>' for k, n in rows) + '</ul>'
+
+
+# Count by: each patient's current coverage or coverage at admit. Every copy of the same question (on Ask and in
+# History) shows the same choice.
+def ask_set_by(entry, key):
+    v = entry['by'] = st.session_state[key]
+    for where in ('now', 'h'):
+        st.session_state[f'ask_by_{where}_{entry["id"]}'] = v
+
+
+# One answer card. where: now (the Ask tab) or h (History), so each copy has its own widget keys.
+def ask_card(entry, data, where):
+    a = ask.answer(entry['q'], data, entry.get('by'))
+    head = (f'<div class="ask-q"><p class="q">{escape(entry["q"])}</p>{ui.pill(ASK_PILL[a["kind"]], a["pill"])}</div>')
+    with st.container(border=True, key=f'card_ask_{where}_{entry["id"]}'):
+        if a['kind'] != 'answer':
+            st.html(head + f'<p class="ask-msg">{a["message"]}</p>')
+            return
+        fac = (f' · facility {ask.mono(a["facility"][0])} {escape(a["facility"][1])}' if a['facility'] else '')
+        parts = ''.join(f'<div><span class="pp-lbl">{escape(p["label"])}</span><p class="ask-ans">{p["sentence"]}</p>'
+                        f'<div class="ask-fig"><span class="v">{p["fig"]}</span><span class="s">{escape(p["of"])}</span></div>'
+                        + (ask_bars(p['rows'], p['ids']) if p['rows'] else '') + '</div>' for p in a['parts'])
+        st.html(head + f'<p class="ask-read">Read as: {a["read"]}{fac}</p><div class="ask-body">{parts}</div>'
+                f'<div class="ask-how">{a["how"]}</div>')
+        if a['switch']:
+            key = f'ask_by_{where}_{entry["id"]}'
+            entry.setdefault('by', a['by'])
+            st.session_state.setdefault(key, entry['by'])
+            st.segmented_control('Count coverage by', ask.COUNT_BY, key=key, required=True, on_change=ask_set_by,
+                                 args=(entry, key), help='Patients: each patient\'s current coverage. Admissions: the coverage each '
+                                      'admission had when the patient was admitted.')
+        # The rows counted. A History answer is already inside an expander, and expanders can't be nested, so
+        # there they open with a toggle.
+        n = len(a['rows'])
+        label = f'Show the {n} row' + ('' if n == 1 else 's')
+        if where == 'h':
+            if st.toggle(label, key=f'ask_rows_h_{entry["id"]}'):
+                ui.show(a['rows'], hide_index=True)
+        else:
+            with st.expander(label):
+                ui.show(a['rows'], hide_index=True)
+        run = data['run']
+        st.caption(f'As of the last released run ({run.get("run_id", "—")}, {run.get("status", "—")}, '
+                   f'{len(data["adm"])} admissions, {len(data["pat"])} patients). The Data date at the top doesn\'t '
+                   'change these answers.')
+
+
+def ask_asked():
+    q = (st.session_state.get('ask_q') or '').strip()
+    if not q:
+        return
+    past = st.session_state.setdefault('ask_history', [])
+    n = st.session_state.get('ask_next_id', 0)
+    st.session_state['ask_next_id'] = n + 1
+    past.insert(0, {'id': n, 'q': q, 'at': pd.Timestamp.now().strftime('%H:%M')})
+    del past[50:]
+
+
+# Text shown as itself in a markdown label (an expander's), with markdown characters escaped.
+def plain(text):
+    return re.sub(r'([\\`*_\[\]<>#|~$])', r'\\\1', str(text))
+
+
+def page_ask():
+    data = ask.released()
+    if data is None or data['adm'].empty:
+        st.info('Nothing has been released yet. A GREEN or YELLOW run releases gold into the database; questions are '
+                'answered from it.')
+        return
+    past = st.session_state.setdefault('ask_history', [])
+    tab_ask, tab_hist = st.tabs(['Ask', f'History · {len(past)}' if past else 'History'])
+    with tab_ask:
+        with st.container(border=True, key='card_ask_box'):
+            st.selectbox('Ask a question about the released data', ask.SUGGESTED, index=None, key='ask_q',
+                         placeholder='Type a question, or click to see suggested ones', accept_new_options=True,
+                         on_change=ask_asked)
+        if past and past[0]['q'] == (st.session_state.get('ask_q') or '').strip():
+            ask_card(past[0], data, 'now')
+    with tab_hist:
+        if not past:
+            st.caption('No questions yet. Questions you ask in this session appear here, newest first.')
+        for entry in past:
+            a = ask.answer(entry['q'], data, entry.get('by'))
+            with st.expander(f'**{plain(entry["q"])}**  ·  {plain(ask.summary(a))}  \u00a0 {entry["at"]}',
+                             key=f'ask_open_{entry["id"]}'):
+                ask_card(entry, data, 'h')
+
+
 # ---------------------------------------------------------------- insurance changes
 # Insurance verification cases (coverage_cases.py) on one page, as three steps: 1 submit a form for a coverage
 # change (reception), 2 review it (the Insurance Verifier verifies or sends it back; the person who sent it fixes
@@ -3080,6 +3182,7 @@ def my_cases():
 PAGE_DEFS = {
     'home': (page_home, 'page.home', 'Home'),
     'summary': (page_summary, 'page.summary', 'Summary'),
+    'ask': (page_ask, 'page.ask', 'Ask the data'),
     'daily': (page_daily, 'page.daily', 'Daily patients'),
     'cases': (page_cases, 'page.cases', 'Insurance changes'),
     'approvals': (page_approvals, 'page.approvals', 'Approvals'),
@@ -3094,7 +3197,7 @@ PAGE_DEFS = {
     'query': (page_query, 'page.tools', 'Query the database'),
 }
 MENUS = {
-    'admin': {'': ['home', 'summary', 'daily', 'cases', 'approvals', 'issues'],
+    'admin': {'': ['home', 'summary', 'ask', 'daily', 'cases', 'approvals', 'issues'],
               'Technical tools': ['gates', 'runlogs', 'flags', 'audit', 'report', 'ingest', 'query']},
     'receptionist': {'': ['home', 'daily', 'cases', 'requests', 'issues', 'gates']},
     'verifier': {'': ['cases', 'report']},
@@ -3106,6 +3209,7 @@ SUBTITLES = {
     'home': {'admin': 'Everyday work first. Logs, pipeline steps and queries are under Technical tools.',
              'receptionist': 'Your work for today, most urgent first.'},
     'summary': 'Gold admissions and patients as of the data date.',
+    'ask': 'Ask a question about admissions and coverage. Answers come from the last released run.',
     'daily': 'The day files every pipeline step reads: add a day, look back, or view and edit one.',
     'cases': 'Submit a form, review it, and track its status, all in one place.',
     'approvals': 'Check changes to past roster days before they are saved.',

@@ -71,6 +71,28 @@ h1 {font-size: 28px !important; font-weight: 600 !important; letter-spacing: -0.
 [data-testid="stTable"] td [data-testid="stMarkdownContainer"], [data-testid="stTable"] th [data-testid="stMarkdownContainer"],
 [data-testid="stTable"] td p, [data-testid="stTable"] th p {display: block; max-width: none;
     overflow-wrap: normal !important; word-break: normal !important}
+/* Ask the data: one answer card (question and pill, what it was read as, each part with its bars, where it was counted). */
+.ask-q {display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center}
+.ask-q .q {font-size: 15px; font-weight: 600; margin: 0; overflow-wrap: anywhere}
+.ask-read {color: #566378; font-size: 13px; margin: 2px 0 0}
+.ask-read em {font-style: normal; color: #3A4659; font-weight: 600}
+.ask-msg {margin: 12px 0 0}
+.ask-body {display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; margin-top: 16px;
+           padding-top: 16px; border-top: 1px solid #EDF0F4}
+.ask-ans {font-size: 19px; font-weight: 600; line-height: 1.35; margin: 0}
+.ask-ans .pp-mono {font-size: 0.9em}
+.ask-fig {display: flex; align-items: baseline; gap: 8px; margin-top: 6px}
+.ask-fig .v {font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.1}
+.ask-fig .s {color: #566378; font-size: 13px}
+.ask-bars {list-style: none; margin: 12px 0 0; padding: 0}
+.ask-bars li {display: grid; grid-template-columns: minmax(84px, max-content) 1fr 3ch; gap: 10px; align-items: center;
+              font-size: 14px; padding: 5px 0; margin: 0; border-top: 1px solid #EDF0F4}
+.ask-bars li:first-child {border-top: 0}
+.ask-bars .bar {display: block; height: 10px; border-radius: 3px; background: #7B93BF}
+.ask-bars li.top .bar {background: #1F5FD1}
+.ask-bars li.top .k {font-weight: 600}
+.ask-bars .n {text-align: right; font-variant-numeric: tabular-nums}
+.ask-how {margin-top: 16px; background: #F4F6F9; border-radius: 8px; padding: 10px 12px; font-size: 13px; color: #3A4659}
 """
 
 _PATHS = {

@@ -19,6 +19,7 @@ ITERATIONS = 200_000
 PERMISSIONS = {
     'page.home': 'Home page (your tasks)',
     'page.summary': 'Summary page',
+    'page.ask': 'Ask the data page (questions answered from released gold)',
     'page.daily': 'Daily patients page',
     'page.gates': 'Gates & pipeline run page',
     'page.issues': 'Rows to review page',
