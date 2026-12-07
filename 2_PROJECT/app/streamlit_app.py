@@ -20,14 +20,14 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import store, gates, pipeline, issues, events, snapshot, flags, changes, coverage_forms, change_form, auth, approvals
-import coverage_cases, tasks, ui, core_sync, entry_checks, ask
+import coverage_cases, tasks, ui, core_sync, entry_checks, ask, brain
 import dates
 # A running app keeps modules imported before an edit to them (an old store.py without a new table, or an
 # old build() signature, then fails here), so reload every app module on each run, each after the modules
 # it uses. store.py creates any new table on its next connection.
 import importlib
 for module in (store, issues, snapshot, events, changes, coverage_forms, change_form, flags, gates, pipeline, auth,
-               core_sync, approvals, coverage_cases, tasks, ui, entry_checks, ask):
+               core_sync, approvals, coverage_cases, tasks, ui, entry_checks, ask, brain):
     importlib.reload(module)
 from store import ROOT, DAY_COLUMNS, MISSING, as_text
 
@@ -1049,7 +1049,7 @@ def page_daily():
         st.caption(f'Days are stored in the database (`{store.DB_PATH.relative_to(ROOT)}`), which every pipeline step '
                    'reads. No CSV copy is kept; a replaced day\'s earlier version stays in its history (Admin).')
         core_panel(days)
-        csv_on = csv_backup_switch()
+        csv_on = csv_backup_switch('add')
         ways = ['Enter rows on the page'] + (['Upload CSVs (backup)'] if csv_on else [])
         how = st.radio('How', ways, horizontal=True, key='add_way') if len(ways) > 1 else ways[0]
         if how.startswith('Upload'):
@@ -1102,17 +1102,22 @@ def page_daily():
 # Several past days at once: many day files, or one file holding many extract_dates.
 # Entering rows on the page is the way days are added. CSV upload is a backup for when that isn't working: it is
 # off until an admin switches it on, and then only admins can upload. Returns whether this user may upload now.
-def csv_backup_switch():
+# The switch is shown in two tabs of Daily patients (Add and Historical), which Streamlit draws in the same run, so
+# each copy has its own key (where). Both always show the stored setting, and changing either one saves it.
+def csv_backup_switch(where):
     on = store.setting('csv_upload') == 'on'
     if (auth.user() or {}).get('role') != 'admin':
         return False
-    want = st.toggle('Backup CSV upload', value=on, key='csv_backup',
-                     help='Turn on only while entering rows on the page isn\'t working. Only admins can upload, and a '
-                          'file with any error can\'t be saved.')
-    if want != on:
-        store.set_setting('csv_upload', 'on' if want else 'off', auth.user()['username'])
-        st.rerun()
+    key = f'csv_backup_{where}'
+    st.session_state[key] = on
+    st.toggle('Backup CSV upload', key=key, on_change=_set_csv_backup, args=(key,),
+              help='Turn on only while entering rows on the page isn\'t working. Only admins can upload, and a '
+                   'file with any error can\'t be saved.')
     return on
+
+
+def _set_csv_backup(key):
+    store.set_setting('csv_upload', 'on' if st.session_state[key] else 'off', auth.user()['username'])
 
 
 def _fix_csv_row(fkey, ids):
@@ -1178,7 +1183,7 @@ def csv_upload():
 def page_historical():
     st.write('Load past days in one go. Each day is saved as its own `dayN_patients.csv` (N counted from day 1) and in the database.')
     mode = st.radio('Files are', ['One day per file', 'One file with many days (split by extract_date)'], key='hist_mode')
-    if not csv_backup_switch():
+    if not csv_backup_switch('historical'):
         st.info('Uploading CSVs is a backup for when entering rows on the page isn\'t working. It is off; an admin can '
                 'switch on **Backup CSV upload** here or under **Add a day**.')
         return
@@ -2381,7 +2386,9 @@ def page_query():
 
 
 # ---------------------------------------------------------------- ask the data
-# Plain questions answered from the last released gold tables (ask.py reads and answers them; nothing is guessed).
+# Plain questions answered from the last released gold tables. A local model (brain.py, through Ollama) turns the
+# question into SQL, which is checked and run read-only on the gold tables. When the model isn't running or its
+# query fails, the built-in rules (ask.py) answer the questions they know, and say so.
 # Two tabs: Ask has the search bar, with the suggested questions in its dropdown, and only the answer to the question
 # just asked; History lists every question asked this session (the last 50, newest first), each opening to its answer.
 ASK_PILL = {'answer': 'info', 'missing': 'wait', 'cant': 'off'}
@@ -2403,13 +2410,88 @@ def ask_set_by(entry, key):
         st.session_state[f'ask_by_{where}_{entry["id"]}'] = v
 
 
-# One answer card. where: now (the Ask tab) or h (History), so each copy has its own widget keys.
+# Something to open inside an answer card: an expander on the Ask tab, a toggle in History (a History answer is
+# already inside an expander, and expanders can't be nested). Returns a container to draw in, or None when closed.
+def ask_opener(label, entry, where, what):
+    if where == 'h':
+        return st.container() if st.toggle(label, key=f'ask_{what}_h_{entry["id"]}') else None
+    return st.expander(label)
+
+
+def ask_foot(data):
+    run = data['run']
+    st.caption(f'As of the last released run ({run.get("run_id", "—")}, {run.get("status", "—")}, '
+               f'{len(data["adm"])} admissions, {len(data["pat"])} patients). The Data date at the top doesn\'t '
+               'change these answers.')
+
+
+# One answer card. where: now (the Ask tab) or h (History), so each copy has its own widget keys. The model's answer
+# when it has one; else the built-in rules' answer, with why the model didn't answer.
 def ask_card(entry, data, where):
+    b = entry.get('brain') or {}
+    if b.get('status') == 'ok':
+        return brain_card(entry, data, where)
+    why = {'no_model': f'The model ({b.get("model")}) isn\'t running', 'bad_reply': 'The model\'s reply had no query',
+           'blocked': 'The model\'s query was refused by the safety check',
+           'sql_error': 'The model\'s query didn\'t run'}.get(b.get('status'))
+    rules_card(entry, data, where, why and f'{why} ({b.get("error", "")[:160]}), so this answer is from the built-in '
+                                          'rules.', b.get('sql'))
+
+
+# The SQL the model wrote, to open inside a card.
+def ask_sql(sql, entry, where, label='Show the SQL'):
+    if sql and (box := ask_opener(label, entry, where, 'sql')):
+        with box:
+            st.code(sql, language='sql')
+
+
+# The model's answer: one number as a big figure, one row as label/value pairs, more rows as a table; what the model
+# said the query returns; and the SQL it wrote.
+def brain_card(entry, data, where):
+    b, rows = entry['brain'], entry['brain']['rows']
+    head = (f'<div class="ask-q"><p class="q">{escape(entry["q"])}</p>{ui.pill("info", "Answer from released data")}'
+            '</div>' + (f'<p class="ask-read">Read as: {escape(b["explanation"])}</p>' if b['explanation'] else ''))
+    with st.container(border=True, key=f'card_ask_{where}_{entry["id"]}'):
+        if rows.empty:
+            body = '<p class="ask-ans">No rows match.</p>'
+        elif rows.shape[1] <= 4 and len(rows) == 1:
+            body = ''.join(f'<div><span class="pp-lbl">{escape(str(c).replace("_", " "))}</span>'
+                           f'<div class="ask-fig"><span class="v">{escape(f"{v:g}" if isinstance(v, float) else str(v))}'
+                           '</span></div></div>' for c, v in zip(rows.columns, rows.iloc[0]))
+        else:
+            body = ''
+        st.html(head + (f'<div class="ask-body">{body}</div>' if body else '')
+                + f'<div class="ask-how">Query written by {escape(b["model"])} in {b["seconds"]} s, checked and run '
+                  'read-only on the released gold tables</div>')
+        if not body:
+            ui.show(rows, hide_index=True)
+        ask_sql(b['sql'], entry, where)
+        ask_foot(data)
+
+
+# One line for History.
+def ask_summary(entry, data):
+    b = entry.get('brain') or {}
+    if b.get('status') == 'ok':
+        rows = b['rows']
+        if rows.empty:
+            return 'no rows match'
+        if len(rows) == 1:
+            return ', '.join(f'{str(c).replace("_", " ")}: {v}' for c, v in zip(rows.columns, rows.iloc[0]))
+        return f'{len(rows)} rows'
+    return ask.summary(ask.answer(entry['q'], data, entry.get('by')))
+
+
+# The built-in rules' answer card (ask.py). note: why the model didn't answer, shown at the top; sql: the query the
+# model wrote, if any, to open in the card.
+def rules_card(entry, data, where, note=None, sql=None):
     a = ask.answer(entry['q'], data, entry.get('by'))
-    head = (f'<div class="ask-q"><p class="q">{escape(entry["q"])}</p>{ui.pill(ASK_PILL[a["kind"]], a["pill"])}</div>')
+    head = (f'<div class="ask-q"><p class="q">{escape(entry["q"])}</p>{ui.pill(ASK_PILL[a["kind"]], a["pill"])}</div>'
+            + (f'<p class="ask-read">{escape(note)}</p>' if note else ''))
     with st.container(border=True, key=f'card_ask_{where}_{entry["id"]}'):
         if a['kind'] != 'answer':
             st.html(head + f'<p class="ask-msg">{a["message"]}</p>')
+            ask_sql(sql, entry, where, 'Show the model\'s SQL')
             return
         fac = (f' · facility {ask.mono(a["facility"][0])} {escape(a["facility"][1])}' if a['facility'] else '')
         parts = ''.join(f'<div><span class="pp-lbl">{escape(p["label"])}</span><p class="ask-ans">{p["sentence"]}</p>'
@@ -2424,20 +2506,12 @@ def ask_card(entry, data, where):
             st.segmented_control('Count coverage by', ask.COUNT_BY, key=key, required=True, on_change=ask_set_by,
                                  args=(entry, key), help='Patients: each patient\'s current coverage. Admissions: the coverage each '
                                       'admission had when the patient was admitted.')
-        # The rows counted. A History answer is already inside an expander, and expanders can't be nested, so
-        # there they open with a toggle.
         n = len(a['rows'])
-        label = f'Show the {n} row' + ('' if n == 1 else 's')
-        if where == 'h':
-            if st.toggle(label, key=f'ask_rows_h_{entry["id"]}'):
+        if box := ask_opener(f'Show the {n} row' + ('' if n == 1 else 's'), entry, where, 'rows'):
+            with box:
                 ui.show(a['rows'], hide_index=True)
-        else:
-            with st.expander(label):
-                ui.show(a['rows'], hide_index=True)
-        run = data['run']
-        st.caption(f'As of the last released run ({run.get("run_id", "—")}, {run.get("status", "—")}, '
-                   f'{len(data["adm"])} admissions, {len(data["pat"])} patients). The Data date at the top doesn\'t '
-                   'change these answers.')
+        ask_sql(sql, entry, where, 'Show the model\'s SQL')
+        ask_foot(data)
 
 
 def ask_asked():
@@ -2470,13 +2544,16 @@ def page_ask():
                          placeholder='Type a question, or click to see suggested ones', accept_new_options=True,
                          on_change=ask_asked)
         if past and past[0]['q'] == (st.session_state.get('ask_q') or '').strip():
+            # The model is asked once per question; its answer is kept with the question for History.
+            if 'brain' not in past[0]:
+                with st.spinner(f'Asking {brain.DEFAULT_MODEL} to write the query…'):
+                    past[0]['brain'] = brain.ask(past[0]['q'])
             ask_card(past[0], data, 'now')
     with tab_hist:
         if not past:
             st.caption('No questions yet. Questions you ask in this session appear here, newest first.')
         for entry in past:
-            a = ask.answer(entry['q'], data, entry.get('by'))
-            with st.expander(f'**{plain(entry["q"])}**  ·  {plain(ask.summary(a))}  \u00a0 {entry["at"]}',
+            with st.expander(f'**{plain(entry["q"])}**  ·  {plain(ask_summary(entry, data))}  \u00a0 {entry["at"]}',
                              key=f'ask_open_{entry["id"]}'):
                 ask_card(entry, data, 'h')
 
@@ -3209,7 +3286,8 @@ SUBTITLES = {
     'home': {'admin': 'Everyday work first. Logs, pipeline steps and queries are under Technical tools.',
              'receptionist': 'Your work for today, most urgent first.'},
     'summary': 'Gold admissions and patients as of the data date.',
-    'ask': 'Ask a question about admissions and coverage. Answers come from the last released run.',
+    'ask': 'Ask a question about admissions and coverage. A local model writes the query; answers come from the '
+           'last released run.',
     'daily': 'The day files every pipeline step reads: add a day, look back, or view and edit one.',
     'cases': 'Submit a form, review it, and track its status, all in one place.',
     'approvals': 'Check changes to past roster days before they are saved.',

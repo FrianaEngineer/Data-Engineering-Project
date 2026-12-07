@@ -12,6 +12,7 @@ dependencies = [
     "pypdf>=7.0.0",
     "reportlab>=5.1.0",
     "psycopg[binary]>=3.2",
+    "openai>=3.65.0",
 ]
 
 [tool.uv]

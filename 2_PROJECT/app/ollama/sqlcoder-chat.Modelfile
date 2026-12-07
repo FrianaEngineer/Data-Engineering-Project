@@ -1,0 +1,14 @@
+# sqlcoder with a chat template, so it can be used through Ollama's chat-completions API (brain.py).
+#
+# Why: sqlcoder is a completion model. Its own Ollama template is just {{ .Prompt }}, which has no chat format, so
+# Ollama's /v1/chat/completions wraps the messages in a default chat format (<|im_start|>user ...) that sqlcoder
+# wasn't trained on, and it copies the prompt back instead of answering. This template passes the message text
+# through unchanged, so sqlcoder sees exactly its own prompt format (brain.SQLCODER_PROMPT).
+#
+# Make it once (it reuses sqlcoder's weights, so it takes no extra disk space):
+#   ollama create sqlcoder-chat -f 2_PROJECT/app/ollama/sqlcoder-chat.Modelfile
+# Remove it with: ollama rm sqlcoder-chat
+FROM sqlcoder:latest
+TEMPLATE """{{- range .Messages }}{{ .Content }}{{ end }}"""
+PARAMETER stop "[/SQL]"
+PARAMETER stop "<|endoftext|>"
