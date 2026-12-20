@@ -1,5 +1,6 @@
 # compare_models.py: asks every model in brain.MODELS the same Ask the data questions and writes a report saying how
-# many each got right and how long each took.
+# many each got right and how long each took. Chat models (qwen) run once per prompt version in brain.PROMPTS, so the
+# baseline and revised rules can be compared on the same questions; sqlcoder has one prompt and runs once.
 #
 # The questions are in 2_PROJECT/tests/ask_questions.json. Each has one or more reference queries we wrote by hand
 # and the expected answer they return (the first row). Several references mean the question can fairly be read more
@@ -14,11 +15,15 @@
 #   blocked      brain.py's safety check refused it (not one SELECT on the gold tables), so it never ran
 #   bad_reply    the reply had no query in it
 #
-# Run it from the project folder (50 questions x 2 models takes about 20 minutes):
+# Run it from the project folder (50 questions, qwen with both prompts and sqlcoder, takes about 30 minutes):
 #   uv run python 2_PROJECT/app/compare_models.py
 #   uv run python 2_PROJECT/app/compare_models.py --models qwen3.5:4b      (only one model)
+#   uv run python 2_PROJECT/app/compare_models.py --prompts revised        (only one prompt version)
 #   uv run python 2_PROJECT/app/compare_models.py --limit 5                (only the first 5 questions)
-# The report is written to 2_PROJECT/docs/model_comparison.md and a short version is printed.
+# The held-out questions (never used to write the prompts) are a separate file with their own report:
+#   uv run python 2_PROJECT/app/compare_models.py --models qwen3.5:4b \
+#       --questions 2_PROJECT/tests/ask_questions_holdout.json --report 2_PROJECT/docs/model_comparison_holdout.md
+# The report is written to 2_PROJECT/docs/model_comparison.md (or --report) and a short version is printed.
 from datetime import datetime
 from pathlib import Path
 from statistics import median
@@ -39,8 +44,8 @@ MARK = {'correct': '✅ correct', 'wrong': '❌ wrong answer', 'sql_error': '�
 
 
 # ---------------------------------------------------------------- the questions
-def load():
-    return json.loads(QUESTIONS.read_text())['questions']
+def load(path=QUESTIONS):
+    return json.loads(Path(path).read_text())['questions']
 
 
 # A value as compared: numbers to 1 decimal place (5, 5.0 and '5' are the same; 4.67 is 4.7), text without case or
@@ -81,24 +86,37 @@ def short(df, n=1):
 
 
 # ---------------------------------------------------------------- running
-# Every question for one model, then every question for the next, so Ollama loads each model once and the times
-# measure answering, not loading. Each model first answers one warm-up question that isn't marked or timed.
-def run(models, questions):
-    results = {m: {} for m in models}
+# What to run: one entry per model and prompt version, as (label, model, prompt). A chat model runs once per prompt
+# and its label names the prompt, "qwen3.5:4b (revised prompt)"; sqlcoder uses its own prompt and runs once.
+def runs(models, prompts):
+    out = []
     for model in models:
-        print(f'\nLoading {model} ...', flush=True)
-        brain.ask('how many patients are there', model)
+        if brain.MODELS.get(model, {}).get('prompt', 'chat') == 'chat':
+            out += [(f'{model} ({p} prompt)', model, p) for p in prompts]
+        else:
+            out.append((model, model, None))
+    return out
+
+
+# Every question for one run, then every question for the next, so Ollama loads each model once and the times
+# measure answering, not loading. Each run first answers one warm-up question that isn't marked or timed.
+def run(plan, questions):
+    results = {label: {} for label, _, _ in plan}
+    for label, model, prompt in plan:
+        print(f'\nLoading {label} ...', flush=True)
+        brain.ask('how many patients are there', model, prompt)
         for q in questions:
-            print(f'[{q["id"]:>2}/{len(questions)}] {model}: {q["question"]} ...', end=' ', flush=True)
-            r = brain.ask(q['question'], model)
+            print(f'[{q["id"]:>2}/{len(questions)}] {label}: {q["question"]} ...', end=' ', flush=True)
+            r = brain.ask(q['question'], model, prompt)
             r['mark'] = mark(r, q)
-            results[model][q['id']] = r
+            results[label][q['id']] = r
             print(MARK[r['mark']], f'({r["seconds"]} s)' if r['seconds'] is not None else '', flush=True)
     return results
 
 
 # ---------------------------------------------------------------- the report
-def report(results, models, questions, stale_ids):
+def report(results, plan, questions, stale_ids, source=QUESTIONS, path=REPORT):
+    models = [label for label, _, _ in plan]
     n = len(questions)
     times = {m: [r['seconds'] for r in results[m].values() if r['seconds'] is not None] for m in models}
     def count(m, what):
@@ -112,7 +130,8 @@ def report(results, models, questions, stale_ids):
     run_info = store.query('SELECT run_id, status FROM pipeline_runs WHERE released ORDER BY started_at DESC LIMIT 1')
 
     L = ['# Ask the data: model comparison', '',
-         f'{n} questions from `2_PROJECT/tests/ask_questions.json`, run on {datetime.now():%Y-%m-%d %H:%M} against the '
+         f'{n} questions from `{Path(source).resolve().relative_to(ROOT.parent)}`, '
+         f'run on {datetime.now():%Y-%m-%d %H:%M} against the '
          f'last released run ({run_info["run_id"][0]}, {run_info["status"][0]}) on {store.backend_label()}. '
          'Made by `2_PROJECT/app/compare_models.py`; run it again to refresh this page.', '']
     if stale_ids:
@@ -135,6 +154,31 @@ def report(results, models, questions, stale_ids):
           'something else. SQL error = the database refused the query. Blocked = the safety check refused it (not one '
           'SELECT on the gold tables), so it never ran. No SQL = the reply had no query in it. Times are how long the '
           'model took to write the query (it was already loaded).', '']
+
+    # Baseline against revised rules for the same model: the score, the time, and which questions changed.
+    for model in dict.fromkeys(m for _, m, p in plan if p):
+        pair = {p: label for label, m, p in plan if m == model and p in ('baseline', 'revised')}
+        if len(pair) < 2:
+            continue
+        a, b = pair['baseline'], pair['revised']
+        right = {label: {i for i, r in results[label].items() if r['mark'] == 'correct'} for label in (a, b)}
+        fixed = [q for q in questions if q['id'] in right[b] - right[a]]
+        broke = [q for q in questions if q['id'] in right[a] - right[b]]
+        still = [q for q in questions if q['id'] not in right[a] | right[b]]
+        L += [f'## Prompt change: {model}, baseline against revised', '',
+              '| Prompt | ✅ Correct | Median time | Average time | Total time |', '|---|---|---|---|---|']
+        for label in (a, b):
+            t = times[label] or [0]
+            L.append(f'| {label} | **{score[label]} / {n}** ({score[label] / n:.0%}) | {secs(median(t))} '
+                     f'| {secs(sum(t) / len(t))} | {sum(t) / 60:.1f} min |')
+        L += ['', f'**Newly correct** with the revised prompt: {len(fixed)}. **Regressions** (right before, wrong '
+              f'now): {len(broke)}. Wrong with both: {len(still)}.', '']
+        for title, qs in (('Newly correct', fixed), ('Regressions', broke), ('Wrong with both', still)):
+            if qs:
+                L += [f'**{title}**', '', '| # | Question | Baseline | Revised |', '|---|---|---|---|']
+                L += [f'| {q["id"]} | {q["question"]} | {MARK[results[a][q["id"]]["mark"]]} '
+                      f'| {MARK[results[b][q["id"]]["mark"]]} |' for q in qs]
+                L.append('')
 
     if len(models) == 2:
         a, b = models
@@ -172,24 +216,29 @@ def report(results, models, questions, stale_ids):
             L += [f'**{m}**: {MARK[r["mark"]]}' + (f' in {r["seconds"]} s' if r['seconds'] is not None else ''),
                   '', '```sql', r['sql'] or '-- no SQL', '```',
                   f'Result: {short(r["rows"], 3)}' if r['status'] == 'ok' else f'Why: {r["error"]}', '']
-    REPORT.write_text('\n'.join(L) + '\n')
+    Path(path).write_text('\n'.join(L) + '\n')
     return L
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Compare the models on the Ask the data questions.')
     parser.add_argument('--models', nargs='+', default=list(brain.MODELS))
+    parser.add_argument('--prompts', nargs='+', default=list(brain.PROMPTS), choices=list(brain.PROMPTS),
+                        help='prompt versions for chat models')
+    parser.add_argument('--questions', default=str(QUESTIONS), help='the questions file')
+    parser.add_argument('--report', default=str(REPORT), help='where to write the report')
     parser.add_argument('--limit', type=int, help='only the first N questions')
     args = parser.parse_args()
     missing = [m for m in args.models if m not in brain.available_models()]
     if missing:
         sys.exit(f'Not available in Ollama at {brain.OLLAMA_URL}: {", ".join(missing)}. '
                  'Start Ollama, or make them (see brain.py, section 1).')
-    questions = load()[:args.limit]
+    questions = load(args.questions)[:args.limit]
     stale_ids = stale(questions)
     if stale_ids:
         print(f'Warning: questions {stale_ids} no longer give their expected answer (the data changed).')
-    results = run(args.models, questions)
-    lines = report(results, args.models, questions, stale_ids)
+    plan = runs(args.models, args.prompts)
+    results = run(plan, questions)
+    lines = report(results, plan, questions, stale_ids, args.questions, args.report)
     print('\n' + '\n'.join(lines[lines.index('## Result'):lines.index('## Question by question')]))
-    print(f'Full report: {REPORT}')
+    print(f'Full report: {args.report}')

@@ -136,7 +136,15 @@ def schema_text():
 # A chat is a list of messages. The "system" message sets the rules; the "user" message is the question.
 # We ask for a JSON object with two keys, so the answer is easy to read in code:
 #   {"sql": "SELECT ...", "explanation": "one sentence on what the query counts"}
-SYSTEM_PROMPT = """You turn questions about hospital admissions into one SQL query for {dialect}.
+#
+# There are two versions of the rules, so they can be compared (compare_models.py --prompts baseline revised):
+#   baseline  the first version, kept unchanged as the yardstick
+#   revised   written after reading qwen's mistakes on tests/ask_questions.json: its example date was being copied
+#             into queries that asked for no date, it tested empty values with IS NULL, put a cast column next to
+#             COUNT or GROUP BY instead of inside AVG, and counted admissions when asked about patients
+# The page uses DEFAULT_PROMPT. Change it with the ASK_PROMPT environment variable. sqlcoder has its own prompt
+# (below) and isn't affected.
+BASELINE_PROMPT = """You turn questions about hospital admissions into one SQL query for {dialect}.
 
 Tables (all columns are TEXT):
 {schema}
@@ -152,6 +160,46 @@ Rules:
 
 Reply with only a JSON object, no other text:
 {{"sql": "<the query>", "explanation": "<one short sentence saying what the query returns>"}}"""
+
+REVISED_PROMPT = """You turn questions about hospital admissions into one SQL query for {dialect}.
+
+Tables (all columns are TEXT):
+{schema}
+
+Rules:
+- Write exactly one SELECT statement. Never change data.
+- Use only the tables above, spelled exactly as written. Use a column only from a table that lists it
+  (coverage_at_admit is only in gold_admission_coverage; join on admission_id if you need both).
+- Only filter by date, facility, type or patient when the question asks for it.
+- Empty text '' means no value. These columns are never NULL: test for a missing value with = '' and a present one
+  with <> ''. A patient is still in hospital when discharge_date = ''. A length_of_stay of '0' is a stay of zero
+  days; '' means still in hospital.
+- Cast numbers before maths: CAST(NULLIF(length_of_stay, '') AS NUMERIC). Use NUMERIC or INTEGER, never DOUBLE.
+- An average is ROUND(AVG(CAST(NULLIF(length_of_stay, '') AS NUMERIC)), 1). Every column in SELECT must be in
+  GROUP BY or inside COUNT, AVG, MIN or MAX.
+- A longest or shortest stay is one admission. For "which admission (or patient) had the longest stay", use no
+  GROUP BY: ORDER BY CAST(NULLIF(length_of_stay, '') AS NUMERIC) DESC NULLS LAST LIMIT 1 (ASC for shortest).
+- A longest or shortest average stay compares groups. For "which admission type (or facility) has the longest
+  average stay", GROUP BY that column and ORDER BY AVG(CAST(NULLIF(length_of_stay, '') AS NUMERIC)) DESC NULLS LAST
+  LIMIT 1.
+- Dates are 'YYYY-MM-DD' text, which already sorts in date order: compare, sort and take MIN/MAX of them as text,
+  never cast or subtract them. First or earliest is MIN; last, latest or most recent is MAX. A month is
+  admit_date >= 'YYYY-MM-01' AND admit_date < the first of the next month. The oldest patient has the earliest
+  birth_date.
+- "How many" asks for one number: SELECT only the COUNT.
+- "Patients" means people, not admissions. Count rows of gold_patients when the question is about all patients or
+  their details there. In every other table one patient can have many rows, so use COUNT(DISTINCT patient_id): for
+  patients admitted, still in hospital, at a facility, or who changed coverage.
+- When the question asks who or which, include the ID (patient_id, admission_id).
+- IDs look like P004, F001, A012. "north", "central" and "south" are facilities F001, F002 and F003.
+- For "most" or "most common", return the value and its count, biggest first. When one question asks about two
+  different things, answer each in its own subquery and return them as one row: SELECT (SELECT ...), (SELECT ...).
+
+Reply with only a JSON object, no other text:
+{{"sql": "<the query>", "explanation": "<one short sentence saying what the query returns>"}}"""
+
+PROMPTS = {'baseline': BASELINE_PROMPT, 'revised': REVISED_PROMPT}
+DEFAULT_PROMPT = os.environ.get('ASK_PROMPT', 'revised')
 
 
 # sqlcoder's own prompt format (from its model card): the task, the schema, then the start of the answer for it to
@@ -172,13 +220,13 @@ Given the database schema, here is the SQL query that answers [QUESTION]{questio
 """
 
 
-def messages(question, style='chat'):
+def messages(question, style='chat', prompt=None):
     dialect = 'PostgreSQL' if store.backend_label() == 'Postgres' else 'DuckDB'
     if style == 'sqlcoder':
         return [{'role': 'user', 'content': SQLCODER_PROMPT.format(question=question, dialect=dialect,
                                                                   schema=schema_text())}]
     return [
-        {'role': 'system', 'content': SYSTEM_PROMPT.format(dialect=dialect, schema=schema_text())},
+        {'role': 'system', 'content': PROMPTS[prompt or DEFAULT_PROMPT].format(dialect=dialect, schema=schema_text())},
         {'role': 'user', 'content': question},
     ]
 
@@ -192,9 +240,9 @@ def messages(question, style='chat'):
 #   stop             text that ends the reply early (section 1)
 #   response_format  {"type": "json_object"} makes Ollama only produce valid JSON (when the model supports it)
 # The reply text is in response.choices[0].message.content.
-def chat(question, model):
+def chat(question, model, prompt=None):
     settings = MODELS.get(model, {'prompt': 'chat', 'json_mode': True, 'stop': None, 'extra': {}})
-    request = {'model': model, 'messages': messages(question, settings['prompt']), 'temperature': 0,
+    request = {'model': model, 'messages': messages(question, settings['prompt'], prompt), 'temperature': 0,
                'max_tokens': MAX_TOKENS}
     if settings['stop']:
         request['stop'] = settings['stop']
@@ -276,17 +324,17 @@ def run_sql(sql):
 # ================================================================ 8. ask()
 # The whole trip for one question. Returns a dict that says what happened at each step, so the page and the
 # model comparison can show it:
-#   model, question, seconds (the model's reply time)
+#   model, prompt, question, seconds (the model's reply time)
 #   reply        the model's raw text           sql, explanation   read from the reply
 #   status       ok | no_model | bad_reply | blocked | sql_error
 #   error        why, when status isn't ok      rows               a pandas DataFrame when status is ok
-def ask(question, model=None):
-    model = model or DEFAULT_MODEL
-    out = {'model': model, 'question': question, 'seconds': None, 'reply': '', 'sql': '', 'explanation': '',
-           'status': 'ok', 'error': '', 'rows': None}
+def ask(question, model=None, prompt=None):
+    model, prompt = model or DEFAULT_MODEL, prompt or DEFAULT_PROMPT
+    out = {'model': model, 'prompt': prompt, 'question': question, 'seconds': None, 'reply': '', 'sql': '',
+           'explanation': '', 'status': 'ok', 'error': '', 'rows': None}
     start = time.time()
     try:
-        out['reply'] = chat(question, model)                          # step 1: ask the model
+        out['reply'] = chat(question, model, prompt)                  # step 1: ask the model
     except Exception as e:
         out.update(status='no_model', error=f'Couldn\'t reach {model} through Ollama at {OLLAMA_URL}: {e}')
         return out
@@ -312,8 +360,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Ask a question about the released gold data with a local LLM.')
     parser.add_argument('question')
     parser.add_argument('--model', default=DEFAULT_MODEL, help=f'one of: {", ".join(MODELS)}')
+    parser.add_argument('--prompt', default=DEFAULT_PROMPT, choices=list(PROMPTS), help='rules for chat models')
     args = parser.parse_args()
-    result = ask(args.question, args.model)
+    result = ask(args.question, args.model, args.prompt)
     print(f'Model:       {result["model"]} ({result["seconds"]} s)')
     print(f'SQL:         {result["sql"] or "-"}')
     print(f'Explanation: {result["explanation"] or "-"}')
