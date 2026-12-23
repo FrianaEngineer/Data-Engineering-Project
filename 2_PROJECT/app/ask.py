@@ -1,9 +1,10 @@
-# Ask the data: plain questions answered from the last released gold tables, with no AI service. A question is read
+# Ask the data: plain questions answered from the core tables, with no AI service. A question is read
 # by rules (read): the IDs in it (P004, F001, or a facility by the first word of its name, "north"), and one of three
 # shapes: admissions for one patient, the patient admitted the most, or the most common admission type and/or
 # coverage type. Anything else is "can't answer yet": nothing is guessed. answer() works on data frames only, so it
-# can be tested without a database; released() reads the gold tables. It reads only released gold, never the daily
-# rows, held rows or core.
+# can be tested without a database; released() reads the tables: patients, admissions and facilities from core, which
+# only holds rows a GREEN or YELLOW run let through, and coverage at admit from gold, as core keeps only each patient's
+# current coverage. It never reads the daily rows or held rows.
 from html import escape
 import re
 
@@ -18,8 +19,9 @@ COUNT_BY = ['Patients', 'Admissions']   # how coverage is counted: each patient'
 ADM_COLS = ['admission_id', 'patient_id', 'facility_id', 'admit_date', 'admission_type', 'coverage_at_admit']
 
 
-# The released gold tables, read in a transaction that is always rolled back (as page_query does), so nothing can
-# change. Returns {'adm', 'pat', 'fac', 'run'}, or None when nothing has been released yet.
+# The core tables, read in a transaction that is always rolled back (as page_query does), so nothing can change.
+# Returns {'adm', 'pat', 'fac', 'run'}, or None when the core isn't there yet. Coverage at admit is matched on patient
+# and admit date: gold numbers its admissions separately, so an admission_id can be a different visit there.
 def released():
     try:
         with store.connect() as con:
@@ -28,11 +30,12 @@ def released():
                 con.execute('SET TRANSACTION READ ONLY')
             try:
                 adm = con.execute('SELECT a.admission_id, a.patient_id, a.facility_id, a.admit_date, a.admission_type, '
-                                  'c.coverage_at_admit FROM gold_decision_ready_admissions a '
-                                  'LEFT JOIN gold_admission_coverage c ON c.admission_id = a.admission_id '
+                                  'c.coverage_at_admit FROM core.admissions a '
+                                  'LEFT JOIN gold_admission_coverage c ON c.patient_id = a.patient_id '
+                                  'AND c.admit_date = CAST(a.admit_date AS VARCHAR) '
                                   'ORDER BY a.admission_id').df()
-                pat = con.execute('SELECT patient_id, coverage_type FROM gold_patients ORDER BY patient_id').df()
-                fac = con.execute('SELECT facility_id, facility_name FROM gold_facilities ORDER BY facility_id').df()
+                pat = con.execute('SELECT patient_id, coverage_type FROM core.patients ORDER BY patient_id').df()
+                fac = con.execute('SELECT facility_id, facility_name FROM core.facilities ORDER BY facility_id').df()
                 run = con.execute('SELECT run_id, status FROM pipeline_runs WHERE released '
                                   'ORDER BY started_at DESC LIMIT 1').df()
             finally:
@@ -143,7 +146,7 @@ def answer(q, data, by=None):
         out.update(read=f'admissions for patient {mono(pid)}',
                    parts=[_part('Admissions', sentence, n, 'admission' if n == 1 else 'admissions',
                                 _tally(mine['admission_type']) if n else None)],
-                   how=f'Counted from {mono("decision_ready_admissions")} where patient is {pid}'
+                   how=f'Counted from {mono("core.admissions")} where patient is {pid}'
                        + (f' and facility is {r["facility"]}' if r['facility'] else ''),
                    rows=mine[rows_cols])
 
@@ -158,7 +161,7 @@ def answer(q, data, by=None):
         out.update(read='patient with the most <em>admissions</em>',
                    parts=[_part('Patient', sentence, top, f'of {len(adm)} admissions' + (' each' if len(won) > 1 else ''),
                                 rows[:5], ids=True)],
-                   how=f'Counted from {mono("decision_ready_admissions")}'
+                   how=f'Counted from {mono("core.admissions")}'
                        + (f' where facility is {r["facility"]}' if r['facility'] else '') + f' · top 5 of {len(rows)} patients',
                    rows=adm[adm['patient_id'].isin(won)][rows_cols])
 
@@ -173,7 +176,7 @@ def answer(q, data, by=None):
                                f'{won[0]} is the most common{in_fac}', rows[0][1],
                                f'of {len(adm)} admissions' + (' each' if len(won) > 1 else ''), rows))
             what.append('most common <em>admission type</em>')
-            how.append(f'Admission type from {mono("decision_ready_admissions")}')
+            how.append(f'Admission type from {mono("core.admissions")}')
         by_patients = False
         if r['cov']:
             by_patients = not r['facility'] and (by or 'Patients') == 'Patients'
@@ -186,8 +189,8 @@ def answer(q, data, by=None):
                                f'{_join_and(won)} are tied{in_fac}' if len(won) > 1 else f'{won[0]} is the most common{in_fac}',
                                rows[0][1], of + (' each' if len(won) > 1 else ''), rows))
             what.append(('' if r['type'] else 'most common ') + '<em>coverage type</em>')
-            how.append('Coverage: each patient\'s current coverage, from ' + mono('patients') if by_patients else
-                       'Coverage: at admit, from ' + mono('admission_coverage'))
+            how.append('Coverage: each patient\'s current coverage, from ' + mono('core.patients') if by_patients else
+                       'Coverage: at admit, from ' + mono('gold_admission_coverage'))
             out.update(switch=not r['facility'], by='Patients' if by_patients else 'Admissions')
         if r['facility']:
             how.append(f'facility {r["facility"]}')

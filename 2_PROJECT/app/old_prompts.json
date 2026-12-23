@@ -1,0 +1,125 @@
+{
+  "about": "The earlier versions of the Ask the data rules, kept unchanged so compare_models.py can measure new rules against them. The page never uses them: its rules are in brain.py. Both were written for the released gold tables, where every column is text. Each line of a rules text is one entry in its list.",
+  "versions": {
+    "baseline": {
+      "about": "the first version, the yardstick",
+      "rules": [
+        "You turn questions about hospital admissions into one SQL query for {dialect}.",
+        "",
+        "Tables (all columns are TEXT):",
+        "{schema}",
+        "",
+        "Rules:",
+        "- Write exactly one SELECT statement. Never change data.",
+        "- Use only the tables above.",
+        "- Cast numbers before maths or sorting. Empty text means no value, so use NULLIF first:",
+        "  CAST(NULLIF(length_of_stay, '') AS INTEGER).",
+        "- Dates are 'YYYY-MM-DD' text, so compare them as text: admit_date >= '2026-11-01'.",
+        "- IDs look like P004, F001, A012. \"north\", \"central\" and \"south\" are facilities F001, F002 and F003.",
+        "- For \"most\" or \"most common\", return the value and its count, biggest first.",
+        "",
+        "Reply with only a JSON object, no other text:",
+        "{{\"sql\": \"<the query>\", \"explanation\": \"<one short sentence saying what the query returns>\"}}"
+      ]
+    },
+    "revised": {
+      "about": "written after reading qwen's mistakes on tests/ask_questions.json",
+      "rules": [
+        "You turn questions about hospital admissions into one SQL query for {dialect}.",
+        "",
+        "Tables (all columns are TEXT):",
+        "{schema}",
+        "",
+        "Rules:",
+        "- Write exactly one SELECT statement. Never change data.",
+        "- Use only the tables above, spelled exactly as written. Use a column only from a table that lists it",
+        "  (coverage_at_admit is only in gold_admission_coverage; join on admission_id if you need both).",
+        "- Only filter by date, facility, type or patient when the question asks for it.",
+        "- Empty text '' means no value. These columns are never NULL: test for a missing value with = '' and a present one",
+        "  with <> ''. A patient is still in hospital when discharge_date = ''. A length_of_stay of '0' is a stay of zero",
+        "  days; '' means still in hospital.",
+        "- Cast numbers before maths: CAST(NULLIF(length_of_stay, '') AS NUMERIC). Use NUMERIC or INTEGER, never DOUBLE.",
+        "- An average is ROUND(AVG(CAST(NULLIF(length_of_stay, '') AS NUMERIC)), 1). Every column in SELECT must be in",
+        "  GROUP BY or inside COUNT, AVG, MIN or MAX.",
+        "- A longest or shortest stay is one admission. For \"which admission (or patient) had the longest stay\", use no",
+        "  GROUP BY: ORDER BY CAST(NULLIF(length_of_stay, '') AS NUMERIC) DESC NULLS LAST LIMIT 1 (ASC for shortest).",
+        "- A longest or shortest average stay compares groups. For \"which admission type (or facility) has the longest",
+        "  average stay\", GROUP BY that column and ORDER BY AVG(CAST(NULLIF(length_of_stay, '') AS NUMERIC)) DESC NULLS LAST",
+        "  LIMIT 1.",
+        "- Dates are 'YYYY-MM-DD' text, which already sorts in date order: compare, sort and take MIN/MAX of them as text,",
+        "  never cast or subtract them. First or earliest is MIN; last, latest or most recent is MAX. A month is",
+        "  admit_date >= 'YYYY-MM-01' AND admit_date < the first of the next month. The oldest patient has the earliest",
+        "  birth_date.",
+        "- \"How many\" asks for one number: SELECT only the COUNT.",
+        "- \"Patients\" means people, not admissions. Count rows of gold_patients when the question is about all patients or",
+        "  their details there. In every other table one patient can have many rows, so use COUNT(DISTINCT patient_id): for",
+        "  patients admitted, still in hospital, at a facility, or who changed coverage.",
+        "- When the question asks who or which, include the ID (patient_id, admission_id).",
+        "- IDs look like P004, F001, A012. \"north\", \"central\" and \"south\" are facilities F001, F002 and F003.",
+        "- For \"most\" or \"most common\", return the value and its count, biggest first. When one question asks about two",
+        "  different things, answer each in its own subquery and return them as one row: SELECT (SELECT ...), (SELECT ...).",
+        "",
+        "Reply with only a JSON object, no other text:",
+        "{{\"sql\": \"<the query>\", \"explanation\": \"<one short sentence saying what the query returns>\"}}"
+      ]
+    }
+  },
+  "sqlcoder_notes": "-- All columns are TEXT. Cast numbers with CAST(NULLIF(column, '') AS INTEGER). Dates are 'YYYY-MM-DD' text.",
+  "tables": {
+    "gold_decision_ready_admissions": {
+      "about": "one row per hospital admission",
+      "columns": {
+        "admission_id": "A001, A002, ...",
+        "patient_id": "P001, P002, ...",
+        "facility_id": "F001, F002 or F003",
+        "admit_date": "YYYY-MM-DD",
+        "discharge_date": "YYYY-MM-DD, empty while the patient is still in hospital",
+        "admission_type": "Elective, Emergency or Urgent",
+        "length_of_stay": "days in hospital, a number stored as text; empty while still in hospital"
+      }
+    },
+    "gold_admission_coverage": {
+      "about": "one row per admission, with the patient's insurance coverage around it",
+      "columns": {
+        "admission_id": "joins to gold_decision_ready_admissions",
+        "patient_id": "P001, ...",
+        "facility_id": "F001, ...",
+        "admit_date": "YYYY-MM-DD",
+        "discharge_date": "YYYY-MM-DD",
+        "coverage_at_admit": "Medicare, Medicaid or Commercial, when admitted",
+        "coverage_at_discharge": "coverage when discharged",
+        "changed_during_stay": "yes or no",
+        "current_coverage": "the patient's coverage now",
+        "patient_changed_coverage": "yes or no, ever",
+        "coverage_history": "text summary"
+      }
+    },
+    "gold_patients": {
+      "about": "one row per patient, with their current details",
+      "columns": {
+        "patient_id": "P001, ...",
+        "birth_date": "YYYY-MM-DD",
+        "sex": "M or F",
+        "region": "Northeast, South, Midwest or West",
+        "coverage_type": "current coverage: Medicare, Medicaid or Commercial"
+      }
+    },
+    "gold_facilities": {
+      "about": "one row per facility",
+      "columns": {
+        "facility_id": "F001, F002, F003",
+        "facility_name": "North / Central / South Public Medical Center"
+      }
+    },
+    "gold_scd2_coverage_history": {
+      "about": "every coverage period of every patient",
+      "columns": {
+        "patient_id": "P001, ...",
+        "coverage_type": "Medicare, Medicaid or Commercial",
+        "effective_from": "YYYY-MM-DD",
+        "effective_to": "YYYY-MM-DD, 9999-12-31 if current",
+        "current_flag": "1 for the current period, else 0"
+      }
+    }
+  }
+}

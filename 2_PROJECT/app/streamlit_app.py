@@ -3,7 +3,7 @@
 # Each role gets its own menu (MENUS at the bottom), laid out after the mockups in sample_screens/:
 #   Home               your tasks, most urgent first, with the fix for the most urgent one (Admin, Receptionist)
 #   Summary            hero cards from the latest run (or the last released gold in the database)
-#   Ask the data       plain questions (admissions, most common type / coverage) answered from released gold
+#   Ask the data       plain questions (admissions, most common type / coverage) answered from core
 #   Daily patients     the day files stored in the database; add a day, ingest history, view / edit a day and what changed
 #   Insurance changes  1 Submit a form · 2 Review (verify, or fix what was sent back) · 3 Track status
 #   Approvals          change requests for roster rows entered before today; My requests for the Receptionist
@@ -2386,8 +2386,8 @@ def page_query():
 
 
 # ---------------------------------------------------------------- ask the data
-# Plain questions answered from the last released gold tables. A local model (brain.py, through Ollama) turns the
-# question into SQL, which is checked and run read-only on the gold tables. When the model isn't running or its
+# Plain questions answered from the core tables (gold only for coverage history, which core doesn't keep). A local model
+# (brain.py, through Ollama) turns the question into SQL, which is checked and run read-only. When the model isn't running or its
 # query fails, the built-in rules (ask.py) answer the questions they know, and say so.
 # Two tabs: Ask has the search bar, with the suggested questions in its dropdown, and only the answer to the question
 # just asked; History lists every question asked this session (the last 50, newest first), each opening to its answer.
@@ -2451,6 +2451,7 @@ def brain_card(entry, data, where):
     b, rows = entry['brain'], entry['brain']['rows']
     head = (f'<div class="ask-q"><p class="q">{escape(entry["q"])}</p>{ui.pill("info", "Answer from released data")}'
             '</div>' + (f'<p class="ask-read">Read as: {escape(b["explanation"])}</p>' if b['explanation'] else ''))
+    source = 'core and gold coverage tables' if 'gold_' in b['sql'].lower() else 'core tables'
     with st.container(border=True, key=f'card_ask_{where}_{entry["id"]}'):
         if rows.empty:
             body = '<p class="ask-ans">No rows match.</p>'
@@ -2462,7 +2463,7 @@ def brain_card(entry, data, where):
             body = ''
         st.html(head + (f'<div class="ask-body">{body}</div>' if body else '')
                 + f'<div class="ask-how">Query written by {escape(b["model"])} in {b["seconds"]} s, checked and run '
-                  'read-only on the released gold tables</div>')
+                  f'read-only on the {source}</div>')
         if not body:
             ui.show(rows, hide_index=True)
         ask_sql(b['sql'], entry, where)
@@ -2533,8 +2534,8 @@ def plain(text):
 def page_ask():
     data = ask.released()
     if data is None or data['adm'].empty:
-        st.info('Nothing has been released yet. A GREEN or YELLOW run releases gold into the database; questions are '
-                'answered from it.')
+        st.info('There\'s nothing in the core database yet. A GREEN or YELLOW run fills it once an Admin has built it (Daily '
+                'patients); questions are answered from it.')
         return
     past = st.session_state.setdefault('ask_history', [])
     tab_ask, tab_hist = st.tabs(['Ask', f'History · {len(past)}' if past else 'History'])
@@ -3287,7 +3288,7 @@ SUBTITLES = {
              'receptionist': 'Your work for today, most urgent first.'},
     'summary': 'Gold admissions and patients as of the data date.',
     'ask': 'Ask a question about admissions and coverage. A local model writes the query; answers come from the '
-           'last released run.',
+           'core tables, as of the last released run.',
     'daily': 'The day files every pipeline step reads: add a day, look back, or view and edit one.',
     'cases': 'Submit a form, review it, and track its status, all in one place.',
     'approvals': 'Check changes to past roster days before they are saved.',

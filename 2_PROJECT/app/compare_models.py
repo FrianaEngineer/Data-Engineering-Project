@@ -1,6 +1,6 @@
 # compare_models.py: asks every model in brain.MODELS the same Ask the data questions and writes a report saying how
-# many each got right and how long each took. Chat models (qwen) run once per prompt version in brain.PROMPTS, so the
-# baseline and revised rules can be compared on the same questions; sqlcoder has one prompt and runs once.
+# many each got right and how long each took. Models get the rules the page uses (brain.DEFAULT_PROMPT); --prompts runs
+# the chat models (qwen) once per version named, so versions can be compared. sqlcoder has one prompt and runs once.
 #
 # The questions are in 2_PROJECT/tests/ask_questions.json. Each has one or more reference queries we wrote by hand
 # and the expected answer they return (the first row). Several references mean the question can fairly be read more
@@ -12,13 +12,15 @@
 #                Numbers are compared to 1 decimal place, so 4.67 matches 4.7; text ignores upper/lower case.
 #   wrong        the query ran but returned something else
 #   sql_error    the database refused the query
-#   blocked      brain.py's safety check refused it (not one SELECT on the gold tables), so it never ran
+#   blocked      brain.py's safety check refused it (not one SELECT on the allowed tables), so it never ran
 #   bad_reply    the reply had no query in it
+# A question can also have a trap_answer: what mixing up patient_id and admission_id gives. A wrong answer that matches
+# it is counted as a mix-up in the report (tests/ask_questions_ids.json, made by tests/build_id_questions.py).
 #
-# Run it from the project folder (50 questions, qwen with both prompts and sqlcoder, takes about 30 minutes):
+# Run it from the project folder (50 questions with both models takes 10 to 20 minutes):
 #   uv run python 2_PROJECT/app/compare_models.py
 #   uv run python 2_PROJECT/app/compare_models.py --models qwen3.5:4b      (only one model)
-#   uv run python 2_PROJECT/app/compare_models.py --prompts revised        (only one prompt version)
+#   uv run python 2_PROJECT/app/compare_models.py --prompts revised core   (more than one version)
 #   uv run python 2_PROJECT/app/compare_models.py --limit 5                (only the first 5 questions)
 # The held-out questions (never used to write the prompts) are a separate file with their own report:
 #   uv run python 2_PROJECT/app/compare_models.py --models qwen3.5:4b \
@@ -38,9 +40,19 @@ import store
 ROOT = Path(__file__).resolve().parents[1]
 QUESTIONS = ROOT / 'tests' / 'ask_questions.json'
 REPORT = ROOT / 'docs' / 'model_comparison.md'
+OLD_PROMPTS = ROOT / 'app' / 'old_prompts.json'
 
 MARK = {'correct': '✅ correct', 'wrong': '❌ wrong answer', 'sql_error': '💥 SQL error', 'blocked': '🚫 blocked',
         'bad_reply': '❓ no SQL in reply', 'no_model': '⛔ model not reachable'}
+
+
+# ---------------------------------------------------------------- the earlier rules
+# Adds the versions in old_prompts.json (baseline and revised) to brain.PROMPTS, so --prompts can name them.
+def add_old_prompts():
+    old = json.loads(OLD_PROMPTS.read_text())
+    for name, version in old['versions'].items():
+        brain.PROMPTS[name] = {'rules': '\n'.join(version['rules']), 'tables': old['tables'],
+                               'notes': old['sqlcoder_notes']}
 
 
 # ---------------------------------------------------------------- the questions
@@ -76,6 +88,17 @@ def mark(result, q):
         return result['status']
     found = {norm(v) for row in result['rows'].head(q['look_in_rows']).itertuples(index=False) for v in row}
     return 'correct' if any({norm(v) for v in e} <= found for e in q['expected']) else 'wrong'
+
+
+# Did a wrong answer come from mixing up the two IDs? True when it is the question's trap_answer.
+def mixed_up(result, q):
+    trap = q.get('trap_answer')
+    if result['mark'] != 'wrong' or trap in (None, '(SQL error)'):
+        return False
+    rows = result['rows'].head(q['look_in_rows'])
+    if trap == '(no rows)':
+        return rows.empty
+    return norm(trap) in {norm(v) for row in rows.itertuples(index=False) for v in row}
 
 
 def short(df, n=1):
@@ -115,7 +138,7 @@ def run(plan, questions):
 
 
 # ---------------------------------------------------------------- the report
-def report(results, plan, questions, stale_ids, source=QUESTIONS, path=REPORT):
+def report(results, plan, questions, stale_ids, source=QUESTIONS, path=REPORT, skipped=()):
     models = [label for label, _, _ in plan]
     n = len(questions)
     times = {m: [r['seconds'] for r in results[m].values() if r['seconds'] is not None] for m in models}
@@ -134,6 +157,9 @@ def report(results, plan, questions, stale_ids, source=QUESTIONS, path=REPORT):
          f'run on {datetime.now():%Y-%m-%d %H:%M} against the '
          f'last released run ({run_info["run_id"][0]}, {run_info["status"][0]}) on {store.backend_label()}. '
          'Made by `2_PROJECT/app/compare_models.py`; run it again to refresh this page.', '']
+    if skipped:
+        L += [f'Left out: questions {list(skipped)}, because the instructions (`brain.EXAMPLES`) give their answer.',
+              '']
     if stale_ids:
         L += [f'> ⚠️ The data has changed since the expected answers were written: questions {stale_ids} no longer '
               'give their expected answer, so their marks may be unfair.', '']
@@ -152,8 +178,17 @@ def report(results, plan, questions, stale_ids, source=QUESTIONS, path=REPORT):
                  f'| {secs(sum(t) / len(t))} | {secs(max(t))} | {sum(t) / 60:.1f} min |')
     L += ['', 'Correct = the right answer is in the first row of the result. Wrong answer = the query ran but returned '
           'something else. SQL error = the database refused the query. Blocked = the safety check refused it (not one '
-          'SELECT on the gold tables), so it never ran. No SQL = the reply had no query in it. Times are how long the '
+          'SELECT on the allowed tables), so it never ran. No SQL = the reply had no query in it. Times are how long the '
           'model took to write the query (it was already loaded).', '']
+
+    if any('trap_answer' in q for q in questions):
+        L += ['## Mixed up patient and admission IDs', '',
+              'Wrong answers that are exactly what mixing up patient_id and admission_id gives.', '',
+              '| Model | Mix-ups | Questions |', '|---|---|---|']
+        for m in models:
+            ids = [q['id'] for q in questions if mixed_up(results[m][q['id']], q)]
+            L.append(f'| {m} | **{len(ids)}** | {", ".join(map(str, ids)) or "none"} |')
+        L.append('')
 
     # Baseline against revised rules for the same model: the score, the time, and which questions changed.
     for model in dict.fromkeys(m for _, m, p in plan if p):
@@ -221,9 +256,10 @@ def report(results, plan, questions, stale_ids, source=QUESTIONS, path=REPORT):
 
 
 if __name__ == '__main__':
+    add_old_prompts()
     parser = argparse.ArgumentParser(description='Compare the models on the Ask the data questions.')
     parser.add_argument('--models', nargs='+', default=list(brain.MODELS))
-    parser.add_argument('--prompts', nargs='+', default=list(brain.PROMPTS), choices=list(brain.PROMPTS),
+    parser.add_argument('--prompts', nargs='+', default=[brain.DEFAULT_PROMPT], choices=list(brain.PROMPTS),
                         help='prompt versions for chat models')
     parser.add_argument('--questions', default=str(QUESTIONS), help='the questions file')
     parser.add_argument('--report', default=str(REPORT), help='where to write the report')
@@ -234,11 +270,16 @@ if __name__ == '__main__':
         sys.exit(f'Not available in Ollama at {brain.OLLAMA_URL}: {", ".join(missing)}. '
                  'Start Ollama, or make them (see brain.py, section 1).')
     questions = load(args.questions)[:args.limit]
+    # A question given with its answer in the core rules (brain.EXAMPLES) doesn't test anything.
+    given = {text for text, _ in brain.EXAMPLES} if 'core' in args.prompts else set()
+    skipped = [q['id'] for q in questions if q['question'] in given]
+    questions = [q for q in questions if q['question'] not in given]
+    print(f'Left out, as the instructions give their answer: questions {skipped or "none"}.')
     stale_ids = stale(questions)
     if stale_ids:
         print(f'Warning: questions {stale_ids} no longer give their expected answer (the data changed).')
     plan = runs(args.models, args.prompts)
     results = run(plan, questions)
-    lines = report(results, plan, questions, stale_ids, args.questions, args.report)
+    lines = report(results, plan, questions, stale_ids, args.questions, args.report, skipped)
     print('\n' + '\n'.join(lines[lines.index('## Result'):lines.index('## Question by question')]))
     print(f'Full report: {args.report}')

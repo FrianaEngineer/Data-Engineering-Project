@@ -24,11 +24,12 @@ def test_drops_sqlcoder_markers():
 
 
 @pytest.mark.parametrize('sql', [
-    "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE patient_id = 'P004';",
-    'WITH t AS (SELECT patient_id FROM gold_patients) SELECT COUNT(*) FROM t',
-    'SELECT a.facility_id, f.facility_name FROM gold_decision_ready_admissions a '
-    'JOIN gold_facilities f ON f.facility_id = a.facility_id',
-    'SELECT EXTRACT(MONTH FROM CAST(admit_date AS DATE)) FROM gold_decision_ready_admissions',
+    "SELECT COUNT(*) FROM core.admissions WHERE patient_id = 'P004';",
+    'WITH t AS (SELECT patient_id FROM core.patients) SELECT COUNT(*) FROM t',
+    'SELECT COUNT(DISTINCT a.patient_id) FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id',
+    'SELECT COUNT(*) FROM admissions WHERE discharge_date IS NULL',
+    'SELECT EXTRACT(MONTH FROM admit_date) FROM core.admissions',
+    "SELECT COUNT(*) FROM gold_admission_coverage WHERE changed_during_stay = 'yes'",
 ])
 def test_allowed_queries(sql):
     assert brain.check_sql(sql) == ''
@@ -39,9 +40,11 @@ def test_allowed_queries(sql):
     ('DELETE FROM gold_patients', 'Only SELECT'),
     ('SELECT 1; DROP TABLE gold_patients', 'one statement'),
     ('WITH x AS (DELETE FROM gold_patients RETURNING *) SELECT * FROM x', 'change data'),
-    ('SELECT * FROM daily_patients', 'outside the released gold'),
-    ('SELECT * FROM core.patients', 'outside the released gold'),
-    ('SELECT * FROM gold_patients JOIN pipeline_runs ON true', 'outside the released gold'),
+    ('SELECT * FROM gold_patients', 'outside the released data'),
+    ('SELECT * FROM daily_patients', 'outside the released data'),
+    ('SELECT * FROM core.daily_rows', 'outside the released data'),
+    ('SELECT * FROM core.review_items', 'outside the released data'),
+    ('SELECT * FROM core.patients JOIN pipeline_runs ON true', 'outside the released data'),
     ("SELECT pg_read_file('/etc/passwd')", 'system tables or files'),
     ("SELECT * FROM '/etc/passwd'", 'system tables or files'),
     ("SELECT * FROM read_csv('x.csv')", 'system tables or files'),
@@ -50,3 +53,28 @@ def test_allowed_queries(sql):
 ])
 def test_refused_queries(sql, why):
     assert why in brain.check_sql(sql)
+
+
+# The page's rules describe the core tables; the earlier versions, in old_prompts.json, keep their gold ones.
+def test_each_prompt_names_its_own_tables():
+    import compare_models
+    compare_models.add_old_prompts()
+    now = brain.messages('q')[0]['content']
+    assert 'TABLE core.admissions' in now and 'length_of_stay INTEGER' in now and 'gold_patients' not in now
+    assert 'TABLE core.patients' in brain.messages('q', 'sqlcoder')[0]['content']
+    for version in ('baseline', 'revised'):
+        old = brain.messages('q', 'chat', version)[0]['content']
+        assert 'TABLE gold_patients' in old and 'core.' not in old
+    assert brain.check_sql('SELECT * FROM gold_patients', brain.PROMPTS['revised']['tables']) == ''
+
+
+# The samples in the core rules are allowed queries, reach both models, and match the tested reference queries.
+def test_samples_are_in_both_prompts():
+    import json
+    from pathlib import Path
+    tested = {q['question']: q['reference_sql'][0]
+              for q in json.loads((Path(__file__).parent / 'ask_questions_ids.json').read_text())['questions']}
+    chat, coder = (brain.messages('q', style, 'core')[0]['content'] for style in ('chat', 'sqlcoder'))
+    for question, sql in brain.EXAMPLES:
+        assert brain.check_sql(sql) == '' and tested[question] == sql
+        assert sql in chat and sql in coder

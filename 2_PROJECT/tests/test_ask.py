@@ -1,4 +1,4 @@
-# Ask the data (app/ask.py): questions are read by rules and answered from released gold only.
+# Ask the data (app/ask.py): questions are read by rules and answered from core.
 import pandas as pd
 
 import ask
@@ -63,3 +63,23 @@ def test_coverage_counts_patients_unless_a_facility_is_named():
 
 def test_nothing_released_yet(app_db):
     assert ask.released() is None
+
+
+# Gold numbers its admissions separately: here A001 and A002 are the other way round there. Coverage at admit must
+# still be the right visit's.
+def test_reads_core_and_matches_coverage_by_visit(app_db):
+    import db_init, store
+    with store.connect() as con:
+        db_init.init(con)
+        con.execute("INSERT INTO core.facilities VALUES ('F001', 'North Public Medical Center', 'R')")
+        for pid, cov in (('P001', 'Medicare'), ('P002', 'Medicaid')):
+            con.execute("INSERT INTO core.patients VALUES (?, DATE '1980-01-01', 'F', 'South', ?, 'R')", [pid, cov])
+        for aid, pid in (('A001', 'P001'), ('A002', 'P002')):
+            con.execute("INSERT INTO core.admissions VALUES (?, ?, 'F001', DATE '2026-10-01', NULL, 'Elective', NULL, 'R')",
+                        [aid, pid])
+        con.write_frame('gold_admission_coverage', pd.DataFrame(
+            [('A002', 'P001', '2026-10-01', 'Commercial'), ('A001', 'P002', '2026-10-01', 'Medicaid')],
+            columns=['admission_id', 'patient_id', 'admit_date', 'coverage_at_admit']))
+    adm = ask.released()['adm'].set_index('admission_id')
+    assert dict(adm['patient_id']) == {'A001': 'P001', 'A002': 'P002'}
+    assert dict(adm['coverage_at_admit']) == {'A001': 'Commercial', 'A002': 'Medicaid'}
