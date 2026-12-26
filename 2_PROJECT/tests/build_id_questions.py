@@ -4,7 +4,8 @@
 # Every question has two queries:
 #   reference_sql   the right one, with its answer in "expected"
 #   trap_sql        the same question with the usual mix-up, with its answer in "trap_answer"
-# The two answers are always different, so a model that returns the trap answer has made that mix-up.
+# The two answers are always different, so a model that returns the trap answer has made that mix-up. (When a question's
+# right answer is a tie that includes the trap answer, trap_answer is null and that mix-up isn't looked for.)
 #
 # Each right answer is worked out twice, by the SQL and in pandas without SQL, and the file is only written if both
 # agree. Run it from the project folder (it needs the database, not Ollama):
@@ -34,6 +35,11 @@ both = adm.merge(pat, on='patient_id')
 visits = adm['patient_id'].value_counts()
 longest = adm.sort_values('length_of_stay', ascending=False).iloc[0]
 october = adm[(adm['admit_date'].dt.year == 2026) & (adm['admit_date'].dt.month == 10)]
+in_october = both[both['admit_date'].isin(october['admit_date'])]
+born = pd.to_datetime(in_october['birth_date'])
+october_ages = in_october['admit_date'].dt.year - born.dt.year - (
+    in_october['admit_date'].dt.strftime('%m%d') < born.dt.strftime('%m%d'))
+top_regions = both['region'].mode()   # every region tied for the most admissions
 central = fac.loc[fac['facility_name'] == 'Central Public Medical Center', 'facility_id'].iloc[0]
 open_stays = adm[adm['discharge_date'].isna()]
 assert visits.iloc[0] > visits.iloc[1] and (adm['length_of_stay'] == longest['length_of_stay']).sum() == 1   # no ties
@@ -122,8 +128,10 @@ Q = [
      both.loc[both['coverage_type'] == 'Medicare', 'patient_id'].nunique(),
      f"SELECT COUNT(*) FROM {JOIN} WHERE p.coverage_type = 'Medicare'", COUNTED_VISITS),
     ('Joined tables', 'which region had the most admissions',
-     f'SELECT p.region, COUNT(*) AS n FROM {JOIN} GROUP BY p.region ORDER BY n DESC LIMIT 1',
-     both['region'].value_counts().index[0],
+     # Two queries, so if two regions tie for the most, either one is right.
+     [f'SELECT p.region, COUNT(*) AS n FROM {JOIN} GROUP BY p.region ORDER BY n DESC, p.region LIMIT 1',
+      f'SELECT p.region, COUNT(*) AS n FROM {JOIN} GROUP BY p.region ORDER BY n DESC, p.region DESC LIMIT 1'],
+     [min(top_regions), max(top_regions)],
      f'SELECT region, COUNT(*) AS n FROM {P} GROUP BY region ORDER BY n DESC, region LIMIT 1', COUNTED_PEOPLE),
     ('Joined tables', 'what is the average length of stay for male patients',
      f"SELECT ROUND(AVG(a.length_of_stay), 1) FROM {JOIN} WHERE p.sex = 'M'",
@@ -147,6 +155,24 @@ Q = [
      open_stays.loc[open_stays['facility_id'] == 'F003', 'patient_id'].nunique(),
      f"SELECT COUNT(DISTINCT patient_id) FROM {A} WHERE facility_id = 'F003' AND discharge_date = ''",
      "used = '' on a real date column"),
+
+    # Age isn't stored. The mix-up takes the dates in the wrong order, so the age is negative.
+    ('Age', 'what was the average age at admission in October 2026',
+     f'SELECT ROUND(AVG(EXTRACT(YEAR FROM AGE(a.admit_date, p.birth_date))), 1) FROM {A} a '
+     f'JOIN {P} p ON p.patient_id = a.patient_id '
+     "WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01'", october_ages.mean(),
+     f'SELECT ROUND(AVG(EXTRACT(YEAR FROM AGE(p.birth_date, a.admit_date))), 1) FROM {A} a '
+     f'JOIN {P} p ON p.patient_id = a.patient_id '
+     "WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01'",
+     'subtracted the admit date from the birth date'),
+    ('Age', 'how many patients were admitted in October 2026 and what were their sex and age',
+     'SELECT COUNT(*) OVER () AS patients, p.patient_id, p.sex, EXTRACT(YEAR FROM AGE(MIN(a.admit_date), p.birth_date)) '
+     f'AS age FROM {A} a JOIN {P} p ON p.patient_id = a.patient_id '
+     "WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01' "
+     'GROUP BY p.patient_id, p.sex, p.birth_date ORDER BY p.patient_id', october['patient_id'].nunique(),
+     'SELECT COUNT(*) OVER () AS patients, p.patient_id, p.sex, EXTRACT(YEAR FROM AGE(a.admit_date, p.birth_date)) '
+     f'AS age FROM {A} a JOIN {P} p ON p.patient_id = a.patient_id '
+     "WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01' ORDER BY p.patient_id", COUNTED_VISITS),
 ]
 
 
@@ -157,16 +183,19 @@ def first(sql):
 
 out = []
 for i, (cat, question, right, check, trap, mistake) in enumerate(Q, 1):
-    answer = first(right)
-    assert norm(answer) == norm(check), ('SQL and pandas disagree', question, answer, check)
+    rights, checks = (right, check) if isinstance(right, list) else ([right], [check])
+    answers = [first(sql) for sql in rights]
+    assert [norm(a) for a in answers] == [norm(c) for c in checks], ('SQL and pandas disagree', question, answers, checks)
     try:
         wrong = first(trap)
     except store.DbError:
         wrong = '(SQL error)'
-    assert norm(wrong) != norm(answer), ('the mix-up gives the right answer, so it would not show', question)
-    out.append({'id': i, 'category': cat, 'question': question, 'look_in_rows': 1, 'reference_sql': [right],
-                'expected': [[answer]], 'trap_sql': trap, 'trap_answer': wrong, 'trap_meaning': mistake})
-    print(f'{i:>2}. {question} -> {answer} | mixed up: {wrong} ({mistake})')
+    if len(rights) > 1 and norm(wrong) in [norm(a) for a in answers]:
+        wrong = None   # with a tie, the mix-up can land on one of the right answers; then it can't be told apart
+    assert norm(wrong) not in [norm(a) for a in answers], ('the mix-up gives the right answer, so it would not show', question)
+    out.append({'id': i, 'category': cat, 'question': question, 'look_in_rows': 1, 'reference_sql': rights,
+                'expected': [[a] for a in answers], 'trap_sql': trap, 'trap_answer': wrong, 'trap_meaning': mistake})
+    print(f'{i:>2}. {question} -> {" or ".join(answers)} | mixed up: {wrong} ({mistake})')
 
 doc = {'about': 'Questions on core.patients, core.admissions and core.facilities that show when a model mixes up '
                 'patient_id (one per person) and admission_id (one per visit). expected is the right answer; '

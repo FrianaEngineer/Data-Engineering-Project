@@ -21,12 +21,12 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import store, gates, pipeline, issues, events, snapshot, flags, changes, coverage_forms, change_form, auth, approvals
 import coverage_cases, tasks, ui, core_sync, entry_checks, ask, brain
-import dates
+import dates, period
 # A running app keeps modules imported before an edit to them (an old store.py without a new table, or an
 # old build() signature, then fails here), so reload every app module on each run, each after the modules
 # it uses. store.py creates any new table on its next connection.
 import importlib
-for module in (store, issues, snapshot, events, changes, coverage_forms, change_form, flags, gates, pipeline, auth,
+for module in (period, store, issues, snapshot, events, changes, coverage_forms, change_form, flags, gates, pipeline, auth,
                core_sync, approvals, coverage_cases, tasks, ui, entry_checks, ask, brain):
     importlib.reload(module)
 from store import ROOT, DAY_COLUMNS, MISSING, as_text
@@ -641,29 +641,61 @@ def hero(title, value, sub='', color=None, size='2rem'):
                 + (f'<p style="{center}font-size:.78rem;opacity:.7">{sub}</p>' if sub else ''), unsafe_allow_html=True)
 
 
-# ---------------------------------------------------------------- data date (top right of every page)
-# One date for the whole app (Summary, Daily patients, What changed), from the first stored day to the last.
-def date_picker():
-    span = date_state()
-    if not span:
-        return
-    first, last = span
-
-    def pick():
-        st.session_state['app_date_picked'] = st.session_state['app_date']
-    st.date_input('Date', min_value=first, max_value=last, key='app_date', on_change=pick, format='MM/DD/YYYY',
-                  help=f'Any date from {first} to {last}. Every page shows the data and changes as of this date.')
-    if st.session_state.get('app_date_picked') and st.session_state['app_date'] != last:
-        st.button(f'Go to the latest day ({last})', key='app_date_latest',
-                  on_click=lambda: st.session_state.pop('app_date_picked', None))
+# ---------------------------------------------------------------- time period (top of every page)
+# One period for the whole app. The choice is kept in keys of its own ('period_kept', 'period_dates'), as Streamlit
+# drops a widget's value whenever a page run ends before drawing it (as opening another page from a button does).
+def current_period():
+    s = st.session_state
+    return period.make(s.get('period_kept', period.ALL), snapshot.available_dates(), approvals.today(), s.get('period_dates'))
 
 
+def set_period(choice):
+    st.session_state['period_kept'] = choice
+    st.session_state.pop('period_pick', None)
+
+
+def period_bar(key):
+    s, now = st.session_state, CTX['period']
+
+    def choose():
+        # Picking dates starts from the period on screen, so nothing changes until a date is clicked.
+        if s['period_pick'] == period.CUSTOM:
+            s['period_dates'] = (date_type.fromisoformat(now.first), date_type.fromisoformat(now.last))
+            s.pop('period_range', None)
+        s['period_kept'] = s['period_pick']
+
+    # After the first click the calendar holds one date; the period changes once the end date is clicked too.
+    def choose_dates():
+        if len(s['period_range']) == 2:
+            s['period_dates'] = tuple(s['period_range'])
+
+    with st.container(border=True, key='card_period'):
+        with st.container(horizontal=True, vertical_alignment='center'):
+            s.setdefault('period_pick', now.choice)
+            st.segmented_control('Time period', period.CHOICES, key='period_pick', required=True, on_change=choose,
+                                 label_visibility='collapsed', width='content')
+            if now.choice == period.CUSTOM:
+                s.setdefault('period_range', s['period_dates'])
+                st.date_input('Dates', key='period_range', on_change=choose_dates, format='MM/DD/YYYY', width=250,
+                              label_visibility='collapsed',
+                              help='Click a start date, then an end date (the same date twice for one day).')
+        if now.choice == period.CUSTOM and len(s['period_range']) == 1:
+            st.caption('Now click an end date.')
+        else:
+            st.caption(f'Showing **{now.first}**' + (f' to **{now.last}**' if now.last != now.first else '')
+                       + f' · {len(now.days)} stored day(s). ' + PERIOD_NOTES.get(key, ''))
+
+
+# The day "as of" figures are for: the last stored day in the period.
 def app_date():
-    picked = st.session_state.get('app_date')
-    if picked:
-        return picked.isoformat()
-    days = snapshot.available_dates()
-    return days[-1] if days else pd.Timestamp.today().date().isoformat()
+    return CTX['period'].day
+
+
+# How many items the period leaves out of a list of things to act on, with a way to see them.
+def hidden_note(n, what, key):
+    if n:
+        st.warning(f'{n} {what} outside the chosen dates.')
+        st.button('Show all dates', key=key, on_click=set_period, args=(period.ALL,))
 
 
 # ---------------------------------------------------------------- pages
@@ -725,20 +757,21 @@ def page_summary():
         st.warning('data/gold/decision_ready_admissions.csv is empty.')
         return
 
-    # As of the data date (top of the page): admissions up to that date, a stay counts as discharged only
-    # if it ended before it (discharge_date is the last day in hospital), and coverage / region are each
-    # patient's values on their latest released day up to it.
-    date = app_date()
-    adm, los = stays_as_of(adm, date)
-    if adm.empty:
-        st.info(f'No gold admissions on or before {date}. Pick a later date with **Data date** at the top.')
-        return
+    # The period at the top of the page: admissions that started in it, stays that ended in it for the average length,
+    # and who was in hospital on its last stored day whenever they came in. A stay counts as discharged only if it
+    # ended before that day (discharge_date is the last day in hospital). Coverage / region are as of that day too.
+    p, date = CTX['period'], app_date()
+    every, stay = stays_as_of(adm, date)
+    open_stays = int(stay.isna().sum())
+    ended = every['discharge_date'].map(lambda d: bool(d) and p.has(d)).astype(bool)
+    done, los = every[ended & stay.notna()], stay[ended & stay.notna()]
+    adm = p.rows(every, 'admit_date')
     pat = as_of(pat[pat['patient_id'].isin(adm['patient_id'])], date, run)
     names = dict(zip(fac.get('facility_id', []), fac.get('facility_name', [])))
-    open_stays = int(los.isna().sum())
-    st.caption(f'As of **{date}** (change it with **Data date** at the top). Release status is from the latest run.')
+    st.caption(f'Admissions that started {p.text}. In hospital, coverage and region are as of **{date}**. '
+               'Release status is from the latest run.')
 
-    # Ten cards of one size in a three-column grid: four headline numbers, then six charts. A number card has
+    # Eleven cards of one size in a three-column grid: five headline numbers, then six charts. A number card has
     # no chart, so its content is centred in the card.
     def release():
         hero('Release status', f'{STATUS_ICON.get(status, "")} {status or "—"}',
@@ -747,15 +780,15 @@ def page_summary():
 
     def avg_stay():
         hero('Avg length of stay', f'{los.mean():.1f} days' if los.notna().any() else '—',
-             f'{int(los.notna().sum())} discharged before {date} · min {los.min():.0f} · max {los.max():.0f} · by type below'
-             if los.notna().any() else 'no discharged stays yet')
-        by_type = adm.assign(los=los).dropna(subset=['los']).groupby('admission_type')['los'].mean().round(1)
+             f'{int(los.notna().sum())} stay(s) ended · min {los.min():.0f} · max {los.max():.0f} · by type below'
+             if los.notna().any() else 'no stays ended in this period')
+        by_type = done.assign(los=los).groupby('admission_type')['los'].mean().round(1)
         if len(by_type):
             bar_chart(by_type.index.tolist(), by_type.tolist(), 'days avg')
 
     def coverage():
         cov = pat['coverage_type'].value_counts().reindex(ALLOWED['coverage_type']).fillna(0).astype(int)
-        changed = pipeline.read_json('outputs/coverage_summary.json').get('patients_who_changed_coverage')
+        changed = changes.build(run, ['coverage_type'], period=p)['patient_id'].nunique() if run else None
         hero('Coverage', f'{cov.idxmax()}', f'most common · {changed} changed coverage' if changed is not None else 'most common')
         bar_chart(cov.index.tolist(), cov.tolist(), 'patients')
 
@@ -770,7 +803,7 @@ def page_summary():
         bar_chart(n.index.tolist(), n.tolist(), 'patients')
 
     def facility():
-        f = adm['facility_id'].map(lambda x: names.get(x, x or 'blank')).value_counts()
+        f = adm['facility_id'].map(lambda x: f'{x} {names.get(x, "")}'.strip() if x else 'blank').value_counts()
         hero('Facility', f'{len(f)}', 'facilities · admissions per facility')
         bar_chart(f.index.tolist(), f.tolist(), 'admissions')
 
@@ -780,11 +813,15 @@ def page_summary():
         bar_chart(reg.index.tolist(), reg.tolist(), 'patients')
 
     number = lambda title, value, sub: lambda: hero(title, value, sub, size='2.6rem')
-    cards = [(release, True), (number('Gold admissions', len(adm), f'admitted by {date}'), True),
+    cards = [(release, True), (number('Gold admissions', len(adm), f'admitted {p.text}'), True),
              (number('Patients', pat['patient_id'].nunique(), 'with a gold admission'), True),
+             (number('Facilities', adm['facility_id'].replace('', None).nunique(), 'with a gold admission'), True),
              (number('In hospital', open_stays, f'on {date}'), True),
              (avg_stay, False), (coverage, False), (admission_type, False), (sex, False), (facility, False),
              (region, False)]
+    if adm.empty:
+        cards = [c for c in cards if c[0] not in (coverage, admission_type, sex, facility, region)]
+        st.info(f'No admissions started {p.text}, so there are no admission charts to show.')
     for start in range(0, len(cards), 3):
         cols = st.columns(3)
         for col, (draw, centred) in zip(cols, cards[start:start + 3]):
@@ -794,7 +831,7 @@ def page_summary():
 
     if run:
         st.divider()
-        day_changes(run, date)
+        day_changes(run, p.last, p.first)
 
 
 
@@ -804,8 +841,12 @@ def daily_snapshot():
     if not dates:
         st.info('No days yet. Add one on **Add a day** or **Historical ingest**.')
         return
-    date = app_date()
-    st.markdown(f'**Who is in hospital on {date}** (change it with **Data date** at the top)')
+    p = CTX['period']
+    if not p.days:
+        st.info(f'No day is stored {p.text}. Pick other dates at the top of the page.')
+        return
+    date = p.day    # the last stored day in the period picked at the top of the page
+    st.markdown(f'**Who is in hospital on {date}**')
     run = store.latest_run()
     fac = pipeline.read_csv('data/bronze/facilities.csv')
     names = dict(zip(fac.get('facility_id', []), fac.get('facility_name', [])))
@@ -823,14 +864,14 @@ def daily_snapshot():
         st.caption('No patients on this date.')
     else:
         ui.show(df, hide_index=True, width='stretch',
-                     column_config={'Age': st.column_config.NumberColumn('Age', help='Age on the selected date'),
+                     column_config={'Age': st.column_config.NumberColumn('Age', help='Age on the date shown'),
                                     'Previous admissions': st.column_config.NumberColumn(
-                                        'Previous admissions', help='Earlier stays up to the selected date')})
+                                        'Previous admissions', help='Earlier stays up to the date shown')})
         # Built in memory from the table above; nothing is written on the server. utf-8-sig so Excel
         # shows the status symbols correctly.
         st.download_button('Download daily snapshot (CSV)', df.to_csv(index=False).encode('utf-8-sig'),
                            file_name=f'patient_snapshot_{date}.csv', mime='text/csv', key='snapshot_download')
-    st.caption('Counts and history use only days up to the selected date. ✅ Checked: the latest pipeline run released '
+    st.caption('Counts and history use only days up to the date shown. ✅ Checked: the latest pipeline run released '
                'this row. ⛔ Held: the row failed a check, so the last checked values are shown instead (see **Rows to '
                'review**). ⏳ Not checked yet: added or changed after the latest pipeline run.')
 
@@ -1037,11 +1078,12 @@ def discharge_prompt():
 
 def page_daily():
     days = store.list_days()
+    picked_days = CTX['period'].rows(days, 'batch_date')    # what is shown; adding a day always goes by every stored day
     c = st.columns(4)
-    c[0].metric('Days stored', len(days))
-    c[1].metric('First date', days['batch_date'].min() if len(days) else '—')
-    c[2].metric('Last date', days['batch_date'].max() if len(days) else '—')
-    c[3].metric('Patient rows', int(days['row_count'].sum()) if len(days) else 0)
+    c[0].metric('Days stored', len(picked_days))
+    c[1].metric('First date', picked_days['batch_date'].min() if len(picked_days) else '—')
+    c[2].metric('Last date', picked_days['batch_date'].max() if len(picked_days) else '—')
+    c[3].metric('Patient rows', int(picked_days['row_count'].sum()) if len(picked_days) else 0)
     tabs = jump_tabs(DAILY_TABS, 'daily_tab', DAILY_TABS[0])
     with tabs[0]:
         daily_snapshot()
@@ -1072,11 +1114,15 @@ def page_daily():
     with tabs[2]:
         page_historical()
     with tabs[3]:
-        if len(days):
-            by_name = days.set_index('file_name')['batch_date']
-            if st.session_state.get('view_day') not in set(days['file_name']):
+        # A day opened from a button elsewhere (open_page) stays in the list even when it is outside the period.
+        listed = days[days['file_name'].isin([*picked_days['file_name'], st.session_state.get('view_day_opened')])]
+        if listed.empty:
+            st.info(f'No day is stored {CTX["period"].text}. Pick other dates at the top of the page.')
+        else:
+            by_name = listed.set_index('file_name')['batch_date']
+            if st.session_state.get('view_day') not in set(listed['file_name']):
                 st.session_state.pop('view_day', None)
-            name = st.selectbox('Day file', days['file_name'], key='view_day',
+            name = st.selectbox('Day file', listed['file_name'], key='view_day',
                                 format_func=lambda n: f'{n} · {by_name[n]}')
             if auth.can('daily.edit'):
                 day_editor(name, f'view_{name}')
@@ -1292,7 +1338,7 @@ def fix_dates(g):
 
 # Days taken out of the pipeline, with a restore button.
 def archived_days():
-    arch = store.archived()
+    arch = CTX['period'].rows(store.archived(), 'batch_date')
     with st.expander(f'Archived days ({len(arch)})'):
         if arch.empty:
             st.caption('none')
@@ -1466,18 +1512,21 @@ def rows_to_review(run):
         'but the patient\'s other valid daily rows and admissions are still included, and the held day still '
         'counts toward their stay. A row marked *released* only needs a look; nothing was held. A coverage-history '
         'issue is about the patient\'s whole history (*all days*).')
-    pick = 'All patients'
-    if not found:
-        st.success('No patient issues in this run.')
+    pick, p = 'All patients', CTX['period']
+    in_period = {n for n, i in enumerate(found) if p.has(i['date'])}
+    hidden_note(len(found) - len(in_period), 'issue(s) from this run are', 'issues_all_dates')
+    if not in_period:
+        st.success('No patient issues in this run.' if not found else f'No patient issues {p.text}.')
     else:
-        patients = sorted({i['patient_id'] for i in found})
+        patients = sorted({found[n]['patient_id'] for n in in_period})
         if st.session_state.get('issue_patient') not in ['All patients'] + patients:
             st.session_state.pop('issue_patient', None)
         if len(patients) > 1:
             pick = st.selectbox('Patient', ['All patients'] + patients, key='issue_patient',
                                 help='Show only this patient\'s issues, comparisons, flags and records.')
         # n stays each issue's index in found, so widget keys don't change when the patient filter does.
-        mine = [(n, i) for n, i in enumerate(found) if pick == 'All patients' or i['patient_id'] == pick]
+        mine = [(n, i) for n, i in enumerate(found)
+                if n in in_period and (pick == 'All patients' or i['patient_id'] == pick)]
         c = st.columns(3)
         c[0].metric('Issues', len(mine))
         c[1].metric('Rows held', sum(i['held'] for _, i in mine))
@@ -1486,7 +1535,7 @@ def rows_to_review(run):
         fix_panel(mine, tracked, edited)
 
     def ours(rows, col='patient_id'):
-        return [r for r in rows if pick == 'All patients' or r.get(col) == pick]
+        return [r for r in rows if (pick == 'All patients' or r.get(col) == pick) and p.has(r.get('batch_date'))]
     # Unresolved flags this run didn't raise: waiting for a person (no evidence they were fixed), or not
     # re-checked because the run didn't re-run their check over every day. Both stay visible here.
     shown = {flags.key(i['patient_id'], i['date'], i['rule']) for i in found}
@@ -1507,7 +1556,8 @@ def rows_to_review(run):
                                 'open for': flags.open_for_text(f['opened_at'])} for f in stale]),
                  hide_index=True)
     held_stays, queue = ours(rv['held_stays']), ours(rv['review_queue'])
-    days_not_green = run['days_not_green'] if pick == 'All patients' else {}
+    days_not_green = {n: d for n, d in run['days_not_green'].items()
+                      if p.has(store.file_dates().get(n))} if pick == 'All patients' else {}
     if days_not_green or held_stays or queue:
         st.divider()
     if held_stays:
@@ -1642,7 +1692,9 @@ def audit_tab(run):
                'rule': a['rule'], 'detail': issues.short_paths(a['detail'])} for a in scd_issues]
     issues_df = pd.DataFrame(found, columns=['source', 'patient_id', 'date', 'rule', 'detail'])
     # Every value change over the stored days, held rows included (a held sex change is still a change to audit).
-    changed = changes.build(run, trusted_only=False)
+    p = CTX['period']
+    issues_df = p.rows(issues_df, 'date')
+    changed = changes.build(run, trusted_only=False, period=p)
     changed['type'] = changed['field'].map(CHANGE_TYPE).fillna('Other')
 
     # One set of filters for both lists below: what kind of change, whose, and when.
@@ -1652,8 +1704,11 @@ def audit_tab(run):
                       help='Show only changes and issues of these types, e.g. Coverage or Sex. Pick none to show all.')
     c = st.columns(2)
     patients = sorted({p for p in list(changed['patient_id']) + list(issues_df['patient_id']) if p})
-    pid = c[0].selectbox('Patient', ['All patients'] + patients, key='audit_patient')
     dates = sorted({d for d in list(changed['changed_on']) + list(issues_df['date']) if d}, reverse=True)
+    for k, options in (('audit_patient', patients), ('audit_date', dates)):      # gone from the list in a new period
+        if st.session_state.get(k) not in options:
+            st.session_state.pop(k, None)
+    pid = c[0].selectbox('Patient', ['All patients'] + patients, key='audit_patient')
     date = c[1].selectbox('Date', ['All dates'] + dates, key='audit_date')
 
     st.markdown('**Patient changes**')
@@ -1672,11 +1727,11 @@ def audit_tab(run):
             'Row': shown['row_status'].map({'checked': 'Released', 'held': 'Held'}).fillna(shown['row_status'])}),
             hide_index=True, width='stretch')
     else:
-        st.caption('No patient values changed over the stored days.')
+        st.caption(f'No patient values changed {p.text}.')
 
     st.markdown('**Validation issues**')
-    if found:
-        df = issues_df
+    if len(issues_df):
+        df = issues_df.copy()
         df.insert(3, 'issue about', df['rule'].map(lambda r: ', '.join(issue_fields(r))))
         df.insert(5, 'what it means', df['rule'].map(lambda r: pipeline.explain(r)[0]))
         source = st.selectbox('Check', ['All checks'] + sorted(df['source'].unique()), key='audit_source',
@@ -1692,7 +1747,7 @@ def audit_tab(run):
         ui.show(shown, hide_index=True, width='stretch')
         st.caption('Intake\'s held rows are explained one by one on *Rows to review*.')
     else:
-        st.success('No validation issues in the audit trail.')
+        st.success('No validation issues in the audit trail.' if not found else f'No validation issues {p.text}.')
     if movements:
         st.caption(f'{len(movements)} patient(s) were not in every day file. That is normal between stays, not a data '
                    'problem; pick a date under *What changed* to see who moved that day.')
@@ -1714,68 +1769,78 @@ def change_text(e):
     return e['event']
 
 
-# The data date (or the day picked on Daily patients): first the patients with a change that day (admitted, readmitted,
+# One day (picked on Daily patients), or every day from start to date (Summary): first the patients with a change that day (admitted, readmitted,
 # transferred, coverage / region changed, discharged, or a held row), then all of that day's rows. A
 # discharge is dated the last day in hospital, so it shows on the next day, the first one the patient
 # is missing from, as a row with their last values. Rows sit on their extract_date (the day they
 # describe); run_date shows when each was entered.
-def day_changes(run, date):
+def day_changes(run, date, start=None):
+    start = start or date
+    span, when = start != date, f'on {date}' if start == date else f'from {start} to {date}'
     evs = run_events(run)
     days = snapshot.available_dates()
-    shown = {}
+    if not days:
+        st.caption('No days yet.')
+        return
+    stored = [d for d in days if start <= d <= date]
+    day_evs, change = [], {}
     for e in evs:
         d = e['date']
         if e['event'] == 'Discharged':
             d = next((x for x in days if x > d), None)
-        if d:
-            shown.setdefault(d, []).append(e)
-    if not days:
-        st.caption('No days yet.')
-        return
-    day_evs = shown.get(date, [])
-    change = {}
-    for e in day_evs:
-        change.setdefault(e['patient_id'], []).append(change_text(e))
+        if d and start <= d <= date:
+            day_evs.append((d, e))
+            change.setdefault((d, e['patient_id']), []).append(change_text(e))
     held = {(r['batch_date'], r['patient_id']): r['reason'] for r in run['review'].get('held_rows', [])}
 
-    def with_change(rows):
+    def with_change(rows, on):
         data = rows[[c for c in DAY_COLUMNS + ['run_date'] if c in rows.columns]].copy()
-        data.insert(0, 'change', ['; '.join(change.get(p, []) + ([f'⛔ Held: {snapshot.label(held[(d, p)])}']
-                                                             if (d, p) in held else []))
-                                  for d, p in zip(rows['batch_date'], rows['patient_id'].fillna(''))])
+        data.insert(0, 'change', ['; '.join(change.get((day, p), []) + ([f'⛔ Held: {snapshot.label(held[(d, p)])}']
+                                                                    if (d, p) in held else []))
+                                  for day, d, p in zip(on, rows['batch_date'], rows['patient_id'].fillna(''))])
+        if span:
+            data.insert(0, 'date', list(on))
         return data
 
-    rows = store.query('SELECT * FROM daily_patients WHERE batch_date = ? ORDER BY row_num', [date])
-    gone = [e for e in day_evs if e['event'] == 'Discharged']
-    left = pd.DataFrame()
+    rows = store.query('SELECT * FROM daily_patients WHERE batch_date BETWEEN ? AND ? ORDER BY batch_date, row_num',
+                       [start, date])
+    gone = [(d, e) for d, e in day_evs if e['event'] == 'Discharged']
+    left = []
     if gone:
-        left = store.query('SELECT * FROM daily_patients WHERE ' + ' OR '.join(
+        last_rows = store.query('SELECT * FROM daily_patients WHERE ' + ' OR '.join(
             ['(patient_id = ? AND batch_date = ?)'] * len(gone)) + ' ORDER BY row_num',
-            [x for e in gone for x in (e['patient_id'], e['date'])]).drop_duplicates('patient_id', keep='last')
-        # The discharge is only known from this day's file (the patient is missing from it), so the row is
-        # dated this day and entered when this day's data was. The other values are the patient's last ones.
-        entered = rows['run_date'].replace('', pd.NA).dropna() if 'run_date' in rows else pd.Series(dtype=str)
-        left['extract_date'] = date
-        left['run_date'] = entered.max() if len(entered) else date
-    today = with_change(rows) if len(rows) else pd.DataFrame()
-    changed = pd.concat([x[x['change'] != ''] for x in (today, with_change(left) if len(left) else pd.DataFrame())
-                         if len(x)], ignore_index=True) if len(today) or len(left) else pd.DataFrame()
+            [x for _, e in gone for x in (e['patient_id'], e['date'])]).drop_duplicates(['patient_id', 'batch_date'], keep='last')
+        # The discharge is only known from the next day's file (the patient is missing from it), so the row is dated
+        # that day and entered when that day's data was. The other values are the patient's last ones.
+        for d, e in gone:
+            mine = last_rows[(last_rows['patient_id'] == e['patient_id']) & (last_rows['batch_date'] == e['date'])].copy()
+            entered = rows.loc[rows['batch_date'] == d, 'run_date'].replace('', pd.NA).dropna() \
+                if 'run_date' in rows else pd.Series(dtype=str)
+            mine['extract_date'], mine['run_date'] = d, entered.max() if len(entered) else d
+            left.append(with_change(mine, [d] * len(mine)))
+    today = with_change(rows, rows['batch_date']) if len(rows) else pd.DataFrame()
+    parts = [x[x['change'] != ''] for x in (today, *left) if len(x)]
+    changed = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+    if span and len(changed):
+        changed = changed.sort_values('date', kind='stable')
 
-    st.markdown(f'**Changes on {date}** — {len(changed)} patient(s)')
-    if date not in days:
-        st.caption(f'There is no day file for {date}.')
+    st.markdown(f'**Changes {when}** — ' + (f'{len(changed)} change(s), ' if span else '')
+                + f'{changed["patient_id"].nunique() if len(changed) else 0} patient(s)')
+    if not stored:
+        st.caption(f'There is no day file {"for" if not span else ""} {date if not span else when}.')
     elif len(changed):
         ui.show(changed, hide_index=True, width='stretch')
     elif evs:
-        st.caption('No admissions, discharges, transfers, coverage or region changes, or held rows on this date.')
+        st.caption(f'No admissions, discharges, transfers, coverage or region changes, or held rows {when}.')
     else:
         st.caption('No patient events in this run (bronze was not rebuilt).')
 
-    if date in days:
-        st.markdown(f'**All data on {date}** — {len(today)} patient(s) in hospital')
+    if stored:
+        st.markdown(f'**All data {when}** — ' + (f'{len(today)} daily row(s), ' if span else '')
+                    + f'{today["patient_id"].nunique() if span and len(today) else len(today)} patient(s) in hospital')
         ui.show(today, hide_index=True, width='stretch')
-        if gone:
-            st.caption(f'{", ".join(e["patient_id"] for e in gone)} left hospital the day before, so not in this day\'s data '
+        if gone and not span:
+            st.caption(f'{", ".join(e["patient_id"] for _, e in gone)} left hospital the day before, so not in this day\'s data '
                        '(their last row is under Changes).')
 
 
@@ -1878,7 +1943,7 @@ def run_status_details(run):
 # readmission) and how many times that field changed, in one table that is both shown and downloaded as CSV
 # (built in memory; nothing is written). changes.report_table() sets the columns.
 def change_report(run):
-    st.markdown('Every time a patient\'s values changed across **every stored day**, one row per change. A change is a '
+    st.markdown('Every time a patient\'s values changed in the chosen dates, one row per change. A change is a '
                 'value that differs from the patient\'s previous row. **After readmission**: the patient was discharged '
                 'and came back between the two rows (**Discharged on** is their last day in hospital, **Readmitted on** '
                 'the day they came back). **During the same stay**: they were in hospital every day in between.')
@@ -1895,7 +1960,7 @@ def change_report(run):
                             help='Off: only rows the latest run checked and released are compared, so a held (wrong) '
                                  'value doesn\'t count as a change and a change back.')
     everyone = auth.can('report.all') and c2.toggle('Show patients with no changes', key='chg_everyone')
-    df = changes.build(run, fields, trusted, everyone)
+    df = changes.build(run, fields, trusted, everyone, period=CTX['period'])
     found = df[df['field'] != '']
     m = st.columns(len(fields))
     for col, f in zip(m, fields):
@@ -1903,8 +1968,10 @@ def change_report(run):
         col.metric(changes.LABELS[f], n,
                    help=f'{n} change(s) for {found.loc[found["field"] == f, "patient_id"].nunique()} patient(s)')
     if df.empty:
-        st.caption('No changes in these fields.')
+        st.caption(f'No changes in these fields {CTX["period"].text}.')
         return
+    if st.session_state.get('chg_patient') not in set(df['patient_id']):
+        st.session_state.pop('chg_patient', None)
     pick = st.selectbox('Patient', ['All patients'] + sorted(df['patient_id'].unique()), key='chg_patient')
     shown = changes.report_table(df if pick == 'All patients' else df[df['patient_id'] == pick])
     help_ = {'Old value last seen': 'Last day with the old value', 'New value first seen': 'First day with the new value',
@@ -2127,9 +2194,16 @@ def coverage_form_upload(run):
     if found.empty:
         st.info('No patient has a coverage change in the stored days, so there is nothing to attach a form to.')
     else:
-        pid = st.selectbox('Patient', sorted(found['patient_id'].unique()), key='form_patient',
-                           format_func=lambda p: f'{p} · {int((found["patient_id"] == p).sum())} coverage change(s)')
-        mine = found[found['patient_id'] == pid].reset_index(drop=True)
+        shown = CTX['period'].rows(found, 'changed_on')
+    if len(found) and shown.empty:
+        st.info(f'No coverage changed {CTX["period"].text}. Pick other dates at the top of the page.')
+    elif len(found):
+        if st.session_state.get('form_patient') not in set(shown['patient_id']):
+            st.session_state.pop('form_patient', None)
+        pid = st.selectbox('Patient', sorted(shown['patient_id'].unique()), key='form_patient',
+                           format_func=lambda p: f'{p} · {int((shown["patient_id"] == p).sum())} coverage change(s)')
+        # Numbered before the period is applied, so a half-filled form (keyed by number) stays with its own change.
+        mine = CTX['period'].rows(found[found['patient_id'] == pid].reset_index(drop=True), 'changed_on')
 
         def describe(i):
             c = mine.loc[i]
@@ -2200,7 +2274,12 @@ def flag_tracking():
     if df.empty:
         st.success('No issue has been flagged since flag tracking started.')
         return
+    every, df = len(df), CTX['period'].rows(df, 'batch_date')
+    if len(df) < every:
+        st.caption(f'{every - len(df)} flag(s) for other dates are not shown.')
     patients = sorted(df['patient_id'].unique())
+    if st.session_state.get('flag_patient') not in patients:
+        st.session_state.pop('flag_patient', None)
     pick = st.selectbox('Patient', ['All patients'] + patients, key='flag_patient')
     if pick != 'All patients':
         df = df[df['patient_id'] == pick]
@@ -2305,12 +2384,16 @@ def file_changes(run):
 
 
 def page_runlogs():
-    run = latest_run_or_note()
+    if not latest_run_or_note():
+        return
+    p = CTX['period']
+    run = store.latest_run() if p.everything else store.latest_run(p.first, p.last)
     if not run:
+        st.info(f'The pipeline did not run {p.text}. Pick other dates at the top of the page.')
         return
     tabs = st.tabs(['Pipeline steps', 'File changes'])
     with tabs[0]:
-        st.caption(f'Latest run {run["run_id"]} · {STATUS_ICON.get(run["status"], "")} {run["status"]} · '
+        st.caption(f'Latest run in the chosen dates: {run["run_id"]} · {STATUS_ICON.get(run["status"], "")} {run["status"]} · '
                    f'finished {run["finished_at"].replace("T", " ")}')
         ui.show(pd.DataFrame([{'step': s['name'], 'result': step_result(s),
                                     'duration': '—' if s.get('skipped') else f'{s["seconds"]:.2f} s'}
@@ -2340,7 +2423,7 @@ def page_flags():
             flag_tracking()
     if 'Run history' in tabs:
         with tabs['Run history']:
-            ui.show(store.runs(), hide_index=True, width='stretch')
+            ui.show(CTX['period'].rows(store.runs(), 'started_at'), hide_index=True, width='stretch')
 
 
 def page_ingest():
@@ -2357,10 +2440,11 @@ def page_ingest():
             for check, rows in found.items():
                 st.error(f'{check}: {rows[:10]}')
     with tabs[0]:
-        ui.show(store.ingest_log(), hide_index=True, width='stretch')
+        p = CTX['period']      # the log is capped at 200 lines, so a shorter period reads it whole first
+        ui.show(p.rows(store.ingest_log(200 if p.everything else 1_000_000), 'logged_at'), hide_index=True, width='stretch')
     with tabs[1]:
         st.caption('Earlier versions of each day, kept whenever a day is replaced, edited or a migration conflict is resolved.')
-        ui.show(store.versions(), hide_index=True, width='stretch')
+        ui.show(CTX['period'].rows(store.versions(), 'batch_date'), hide_index=True, width='stretch')
 
 
 def page_query():
@@ -2368,6 +2452,7 @@ def page_query():
                        'FROM daily_patients GROUP BY 1 ORDER BY 1', height=110)
     st.caption(f'{store.backend_label()} SQL. Tables: day_files, daily_patients, day_file_versions, archived_days, ingest_log, pipeline_runs, '
                'flags, flag_events, flag_syncs, and gold_* once a run is released.')
+    st.caption(f'To keep to the chosen dates, add: `WHERE batch_date BETWEEN \'{CTX["period"].first}\' AND \'{CTX["period"].last}\'`')
     if st.button('Run query'):
         auth.require('admin.tools')
         try:
@@ -2421,8 +2506,8 @@ def ask_opener(label, entry, where, what):
 def ask_foot(data):
     run = data['run']
     st.caption(f'As of the last released run ({run.get("run_id", "—")}, {run.get("status", "—")}, '
-               f'{len(data["adm"])} admissions, {len(data["pat"])} patients). The Data date at the top doesn\'t '
-               'change these answers.')
+               f'{len(data["adm"])} admissions, {len(data["pat"])} patients)'
+               + ('.' if CTX['period'].everything else f', counting only admissions that started {CTX["period"].text}.'))
 
 
 # One answer card. where: now (the Ask tab) or h (History), so each copy has its own widget keys. The model's answer
@@ -2526,6 +2611,14 @@ def ask_asked():
     del past[50:]
 
 
+# Answers follow the period: when it changes, each question's query runs again on the new dates (the model isn't asked).
+def ask_refresh(past):
+    for entry in past:
+        b = entry.get('brain') or {}
+        if b.get('status') in ('ok', 'sql_error') and entry.get('period') != CTX['period']:
+            entry['brain'], entry['period'] = brain.run_answer(dict(b), CTX['period']), CTX['period']
+
+
 # Text shown as itself in a markdown label (an expander's), with markdown characters escaped.
 def plain(text):
     return re.sub(r'([\\`*_\[\]<>#|~$])', r'\\\1', str(text))
@@ -2533,11 +2626,14 @@ def plain(text):
 
 def page_ask():
     data = ask.released()
-    if data is None or data['adm'].empty:
+    if data is not None and len(data['adm']):
+        data = ask.in_period(data, CTX['period'])
+    elif data is None or data['adm'].empty:
         st.info('There\'s nothing in the core database yet. A GREEN or YELLOW run fills it once an Admin has built it (Daily '
                 'patients); questions are answered from it.')
         return
     past = st.session_state.setdefault('ask_history', [])
+    ask_refresh(past)
     tab_ask, tab_hist = st.tabs(['Ask', f'History · {len(past)}' if past else 'History'])
     with tab_ask:
         with st.container(border=True, key='card_ask_box'):
@@ -2548,7 +2644,8 @@ def page_ask():
             # The model is asked once per question; its answer is kept with the question for History.
             if 'brain' not in past[0]:
                 with st.spinner(f'Asking {brain.DEFAULT_MODEL} to write the query…'):
-                    past[0]['brain'] = brain.ask(past[0]['q'])
+                    past[0]['brain'] = brain.ask(past[0]['q'], period=CTX['period'])
+                    past[0]['period'] = CTX['period']
             ask_card(past[0], data, 'now')
     with tab_hist:
         if not past:
@@ -2771,6 +2868,7 @@ def case_detail(case, mode):
 
 
 def track_tab(every):
+    every = CTX['period'].rows(every, 'changed_on')
     c = st.columns(4)
     c[0].metric('Waiting for verification', int((every['status'] == 'awaiting_verification').sum()))
     c[1].metric('Sent back for correction', int((every['status'] == 'returned').sum()))
@@ -2778,7 +2876,8 @@ def track_tab(every):
     c[3].metric('Patients with 2+ coverage changes', every.loc[every['multiple_changes'].fillna(False).astype(bool), 'patient_id'].nunique())
     st.markdown('**All cases**')
     if every.empty:
-        st.caption('none yet: a case is opened when someone saves a coverage change with its form.')
+        st.caption('none' + ('' if CTX['period'].everything else f' for coverage that changed {CTX["period"].text}')
+                   + ': a case is opened when someone saves a coverage change with its form.')
         return
     ui.show(pd.DataFrame([{'case': r.case_id, 'patient': r.patient_id, 'change': f'{r.old_value} → {r.new_value}',
                                 'from': r.changed_on, 'status': coverage_cases.STATUS_LABEL.get(r.status, r.status),
@@ -2787,7 +2886,8 @@ def track_tab(every):
                                for r in every.itertuples()]), hide_index=True, width='stretch')
     st.markdown('**Verification log**')
     st.caption('Every submission, decision (with its reason), resubmission (with what was fixed) and pipeline rerun.')
-    ui.show(log_table(coverage_cases.log()), hide_index=True, width='stretch')
+    log = coverage_cases.log()
+    ui.show(log_table(log[log['case_id'].isin(every['case_id'])]), hide_index=True, width='stretch')
 
 
 def log_table(ev):
@@ -2982,10 +3082,16 @@ def request_rows(df, me, key, decided_by=True):
                 st.rerun()
 
 
+# Change requests asked for in the period, plus every one still waiting: work to do is never hidden.
+def asked_in_period(df):
+    return df if df.empty else df[(df['status'] == 'pending') | df['requested_at'].map(CTX['period'].has)]
+
+
 def page_approvals():
     me = auth.user()
     every = approvals.requests()
     waiting = [r for r in every[every['status'] == 'pending'].to_dict('records') if approvals.can_decide(r, me)]
+    every = asked_in_period(every)      # requests waiting for a decision are always listed
     pick = st.session_state.pop('request_pick', None)
     waiting.sort(key=lambda r: r['request_id'] != pick)
     who = {'admin': 'a Receptionist', 'auditor': 'an Admin'}.get(me['role'], 'someone')
@@ -3017,7 +3123,7 @@ def page_approvals():
     if len(tabs) > 3:
         with tabs[3]:
             st.caption(f'Your changes to rows entered before today, approved by an {approvals.approver_label(me["role"])}.')
-            request_rows(approvals.requests('WHERE requested_by = ?', [me['username']]), me, 'apr_mine')
+            request_rows(asked_in_period(approvals.requests('WHERE requested_by = ?', [me['username']])), me, 'apr_mine')
     if not auth.can('daily.edit'):
         st.caption('You can read the audit trail, flags, runs and insurance cases, but you can\'t change roster data or '
                    'record insurance decisions.')
@@ -3028,7 +3134,7 @@ def page_requests():
     me = auth.user()
     st.caption('A change to rows entered before today is a request until an Admin approves it. Nothing is saved until '
                'then; you can withdraw a request while it waits.')
-    request_rows(approvals.requests('WHERE requested_by = ?', [me['username']]), me, 'req_page')
+    request_rows(asked_in_period(approvals.requests('WHERE requested_by = ?', [me['username']])), me, 'req_page')
 
 
 # ---------------------------------------------------------------- home
@@ -3046,7 +3152,7 @@ def context():
     todo = tasks.home_tasks(me, auth.can, run['status'] if run else None, found, flags_df, reqs, decidable, cases, days,
                             approvals.today())
     core = core_sync.status()
-    return {'run': run, 'found': found, 'flags': flags_df, 'decidable': decidable, 'cases': cases, 'tasks': todo,
+    return {'run': run, 'period': current_period(), 'found': found, 'flags': flags_df, 'decidable': decidable, 'cases': cases, 'tasks': todo,
             'core_reviews': len(core['reviews']) if core.get('ready') else 0}
 
 
@@ -3092,7 +3198,7 @@ def page_home():
         my_cases()
         with st.container(border=True, key='card_myreqs'):
             st.markdown('### Your change requests')
-            mine = approvals.requests('WHERE requested_by = ?', [me['username']])
+            mine = asked_in_period(approvals.requests('WHERE requested_by = ?', [me['username']]))
             request_rows(mine.head(5), me, 'home_req')
             if len(mine) > 5 and st.button('See all your requests', key='home_req_all'):
                 open_page('requests')
@@ -3135,7 +3241,7 @@ def returned_case_panel(t):
             open_task(t)
         files = store.files_by_date().get(case['changed_on'])
         if files and c.button('Correct the roster instead', key='home_roster'):
-            open_page('daily', daily_tab='View / edit a day', view_day=files[0])
+            open_page('daily', daily_tab='View / edit a day', view_day=files[0], view_day_opened=files[0])
         with st.expander('More information'):
             st.markdown(f'Until it is verified, {case["patient_id"]}\'s rows from {case["changed_on"]} stay in the roster '
                         'but are held out of bronze, gold and the coverage history. After you fix it, you\'ll say what you '
@@ -3196,21 +3302,29 @@ def glance():
     if adm.empty:
         st.caption('No gold admissions yet.')
         return
+    p = CTX['period']
     adm, los = stays_as_of(adm, date)
+    ended = los[adm['discharge_date'].map(lambda d: bool(d) and p.has(d)).astype(bool)]
     cols = st.columns(4)
     with cols[0]:
-        ui.stat('Admissions in gold', len(adm), f'admitted by {date}')
+        ui.stat('Admissions in gold', len(p.rows(adm, 'admit_date')), f'admitted {p.text}')
     with cols[1]:
         ui.stat(f'In hospital, {date}', int(los.isna().sum()))
     with cols[2]:
-        ui.stat('Rows held back', len(run['review']['held_rows']) if run else 0,
+        ui.stat('Rows held back', sum(p.has(r['batch_date']) for r in run['review']['held_rows']) if run else 0,
                 'held at intake or waiting for insurance checks')
     with cols[3]:
-        ui.stat('Average stay', f'{los.mean():.1f} days' if los.notna().any() else '—', 'discharged stays')
+        ui.stat('Average stay', f'{ended.mean():.1f} days' if ended.notna().any() else '—', 'stays that ended in this period')
+
+
+# Open cases always count: they are work to do. Verified and cancelled ones follow the period.
+def cases_in_period(cases):
+    return cases if cases.empty else cases[~cases['status'].isin(coverage_cases.CLOSED)
+                                           | cases['changed_on'].map(CTX['period'].has)]
 
 
 def insurance_summary():
-    cases = CTX['cases']
+    cases = cases_in_period(CTX['cases'])
     with st.container(border=True, key='card_ins'):
         c = st.columns([4, 1], vertical_alignment='center')
         c[0].markdown('### Insurance changes')
@@ -3225,7 +3339,7 @@ def insurance_summary():
 
 
 def my_cases():
-    me, cases = auth.user(), CTX['cases']
+    me, cases = auth.user(), cases_in_period(CTX['cases'])
     mine = cases[cases['created_by'] == me['username']] if len(cases) else cases
     order = {'returned': 0, 'awaiting_verification': 1, 'verified': 2, 'cancelled': 3}
     if len(mine):
@@ -3286,7 +3400,7 @@ TITLES = {('auditor', 'flags'): 'Flags & runs',
 SUBTITLES = {
     'home': {'admin': 'Everyday work first. Logs, pipeline steps and queries are under Technical tools.',
              'receptionist': 'Your work for today, most urgent first.'},
-    'summary': 'Gold admissions and patients as of the data date.',
+    'summary': 'Gold admissions and patients in the chosen dates.',
     'ask': 'Ask a question about admissions and coverage. A local model writes the query; answers come from the '
            'core tables, as of the last released run.',
     'daily': 'The day files every pipeline step reads: add a day, look back, or view and edit one.',
@@ -3298,29 +3412,33 @@ SUBTITLES = {
     'runlogs': 'Each pipeline step\'s result and log, and what changed in the output files.',
     'flags': 'Every issue the pipeline has flagged, how long it was open and how it was resolved.',
     'audit': 'Every patient change and validation issue, filtered by type of change (coverage, sex, birth date…).',
-    'report': 'Every time a patient\'s values changed across the stored days.',
+    'report': 'Every time a patient\'s values changed in the chosen dates.',
     'ingest': 'Every day added, replaced, archived or restored, and earlier versions of each day.',
     'query': 'Read-only SQL on the app\'s database.',
 }
 
 
-# The date follows the latest day (so a newly added day shows up) until someone picks a date themselves; "Go to
-# the latest day" goes back to following it. A picked date outside the range (a day was archived) would make the
-# widget fail, so it falls back to the latest day too. Returns (first, last) stored day, or None.
-def date_state():
-    days = snapshot.available_dates()
-    if not days:
-        return None
-    first, last = pd.Timestamp(days[0]).date(), pd.Timestamp(days[-1]).date()
-    picked = st.session_state.get('app_date_picked')
-    if not picked or not first <= picked <= last:
-        st.session_state.pop('app_date_picked', None)
-        st.session_state['app_date'] = last
-    return first, last
+# Under the time period on each page: what it filters there, or that it doesn't.
+PERIOD_NOTES = {
+    'home': 'Tasks are always listed, whatever their date.',
+    'ask': 'Answers count admissions that started in these dates.',
+    'daily': 'Adding a day works for any date.',
+    'cases': 'Filtered by the date coverage changed. Forms waiting for review are always listed.',
+    'approvals': 'Filtered by the date asked. Requests still waiting are always listed.',
+    'requests': 'Filtered by the date asked. Requests still waiting are always listed.',
+    'issues': 'Filtered by the date of the daily row.',
+    'gates': 'Not used on this page: the checks and the pipeline always cover every stored day.',
+    'runlogs': 'Shows the latest pipeline run in these dates.',
+    'flags': 'Flags are filtered by the date of the daily row, runs by when they ran.',
+    'audit': 'Filtered by the date of the change. The underlying records at the bottom are complete.',
+    'report': 'Filtered by the date of the change.',
+    'ingest': 'The log is filtered by when it was written, day history by the day\'s date. Core integrity checks everything.',
+    'query': 'Your SQL runs as written, so add the dates to it yourself.',
+}
 
 
-# The page title and its one-line subtitle on the left; on the right the latest run's status, the data date
-# (every page shows data as of it) and the notifications.
+# The page title and its one-line subtitle on the left; on the right the latest run's status and the
+# notifications.
 def page_header(key, title):
     me, run = auth.user(), CTX['run']
     sub = SUBTITLES.get(key, '')
@@ -3331,11 +3449,6 @@ def page_header(key, title):
         if run and auth.can('run.status'):
             kind, what = ui.RUN_PILL.get(run['status'], ('off', ''))
             st.html(ui.pill(kind, f'Last run: {run["status"]}, {what}'), width='content')
-        span = date_state() if auth.can('daily.view') or auth.can('changes.view') else None
-        if span:
-            latest = st.session_state.get('app_date') == span[1]
-            with st.popover(f'Data date: {app_date()}' + (' (latest)' if latest else ''), icon=':material/calendar_month:'):
-                date_picker()
         notes = coverage_cases.notifications(me)
         new = int(notes['read_at'].isna().sum()) if len(notes) else 0
         with st.popover(str(new) if new else '', icon=':material/notifications:',
@@ -3385,6 +3498,7 @@ with st.sidebar:
         auth.sign_out()
         st.rerun()
 page_header(key, TITLES.get((ME['role'], key), PAGE_DEFS[key][2]))
+period_bar(key)
 auto_run()
 show_flash()
 coverage_gate()
