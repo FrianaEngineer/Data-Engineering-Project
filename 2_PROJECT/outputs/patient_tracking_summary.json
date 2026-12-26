@@ -2,16 +2,16 @@
   "incremental_days_not_green": {},
   "summary": {
     "release_status": "GREEN",
-    "days_checked": 48,
-    "up_to": "2026-11-17",
+    "days_checked": 87,
+    "up_to": "2026-12-26",
     "held_rows": [],
     "held_stays": [],
     "human_review": [],
-    "decision_ready_rows": 119,
+    "decision_ready_rows": 304,
     "bronze": {
-      "patients": 18,
-      "admissions": 24,
-      "still_in_hospital": 6
+      "patients": 38,
+      "admissions": 44,
+      "still_in_hospital": 8
     }
   }
 }

@@ -47,6 +47,16 @@ def released():
             'run': run.iloc[0].to_dict() if len(run) else {}}
 
 
+# The released data with only the admissions that started in the period (period.Period) and the patients who had one.
+# 'known' keeps every patient ID, so a real patient with none in the period counts as 0, not as unknown.
+def in_period(data, period):
+    if period.everything:
+        return data
+    adm = period.rows(data['adm'], 'admit_date')
+    return {**data, 'adm': adm, 'pat': data['pat'][data['pat']['patient_id'].isin(adm['patient_id'])],
+            'known': set(data['pat']['patient_id'])}
+
+
 # ---------------------------------------------------------------- reading a question
 def _id(prefix, digits):
     return f'{prefix}{int(digits):03d}'
@@ -135,7 +145,7 @@ def answer(q, data, by=None):
 
     if r['shape'] == 'patient_count':
         pid = r['patient']
-        if pid not in set(pat['patient_id']):
+        if pid not in data.get('known', set(pat['patient_id'])):
             return _note(q, 'missing', 'Not in released data',
                          f'There\'s no patient {mono(pid)} in the released data. Check the ID, or the patient may be in '
                          'a day that hasn\'t been released yet.')
@@ -166,7 +176,7 @@ def answer(q, data, by=None):
                    rows=adm[adm['patient_id'].isin(won)][rows_cols])
 
     else:
-        if adm.empty and (r['type'] or r['facility']):
+        if adm.empty and (r['type'] or r['facility'] or pat.empty):
             return _note(q, 'missing', 'Not in released data', f'There are no released admissions{in_fac}.')
         parts, what, how = [], [], []
         if r['type']:

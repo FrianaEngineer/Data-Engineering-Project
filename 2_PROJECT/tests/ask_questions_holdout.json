@@ -1,5 +1,5 @@
 {
-  "about": "Held-out Ask the data questions: written after the revised prompt in brain.py and never used to change it. Each expected answer comes from a hand-written reference query and was checked against a separate pandas calculation on the released gold data (run RUN_20261205_101523); see tests/build_holdout_questions.py. Marked the same way as ask_questions.json.",
+  "about": "Held-out Ask the data questions: written after the revised prompt in brain.py and never used to change it. Each expected answer comes from a hand-written reference query and was checked against a separate pandas calculation on the released gold data (run RUN_20261226_091749); see tests/build_holdout_questions.py. Marked the same way as ask_questions.json.",
   "questions": [
     {
       "id": 1,
@@ -11,7 +11,7 @@
       ],
       "expected": [
         [
-          "7"
+          "10"
         ]
       ]
     },
@@ -25,7 +25,7 @@
       ],
       "expected": [
         [
-          "4"
+          "9"
         ]
       ]
     },
@@ -39,7 +39,7 @@
       ],
       "expected": [
         [
-          "6"
+          "11"
         ]
       ]
     },
@@ -53,7 +53,7 @@
       ],
       "expected": [
         [
-          "3"
+          "7"
         ]
       ]
     },
@@ -67,7 +67,7 @@
       ],
       "expected": [
         [
-          "18"
+          "38"
         ]
       ]
     },
@@ -81,7 +81,7 @@
       ],
       "expected": [
         [
-          "5"
+          "14"
         ]
       ]
     },
@@ -169,7 +169,7 @@
       ],
       "expected": [
         [
-          "2.0"
+          "4.3"
         ]
       ]
     },
@@ -201,7 +201,7 @@
       ],
       "expected": [
         [
-          "A014"
+          "A019"
         ]
       ]
     },
@@ -215,7 +215,7 @@
       ],
       "expected": [
         [
-          "12"
+          "13"
         ]
       ]
     },
@@ -229,7 +229,7 @@
       ],
       "expected": [
         [
-          "3"
+          "2"
         ]
       ]
     },
@@ -257,7 +257,7 @@
       ],
       "expected": [
         [
-          "2026-11-14"
+          "2026-12-17"
         ]
       ]
     },

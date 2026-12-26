@@ -27,7 +27,9 @@ def _absences(present, start, end):
 
 # One row per change, oldest first per patient. trusted_only=False also compares held rows and days not
 # checked yet. all_patients adds a row for each patient with no change (field blank, counts 0).
-def build(run, fields=FIELDS, trusted_only=True, all_patients=False):
+# period (period.Period): keep only changes in it. Rows from before it are still compared, so the first change inside it
+# is found, and the counts are of the changes kept.
+def build(run, fields=FIELDS, trusted_only=True, all_patients=False, period=None):
     rows = store.query("SELECT * FROM daily_patients WHERE batch_date <> 'MISSING' ORDER BY batch_date, row_num")
     rows['patient_id'] = rows['patient_id'].fillna('').str.strip()
     rows = rows[rows['patient_id'] != '']
@@ -53,7 +55,10 @@ def build(run, fields=FIELDS, trusted_only=True, all_patients=False):
                                     'readmitted_on': '; '.join(b for _, b in gaps), 'row_status': r.status})
             prev = r
     df = pd.DataFrame(out, columns=[c for c in COLUMNS if c not in ('change_no', 'field_changes', 'patient_changes')])
+    if period is not None:
+        df, rows = period.rows(df, 'changed_on'), period.rows(rows, 'batch_date')
     if len(df):
+        df = df.copy()
         by_field = df.groupby(['patient_id', 'field'])
         n = by_field.cumcount() + 1
         df['field_changes'] = by_field['field'].transform('size')

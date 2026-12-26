@@ -1,5 +1,5 @@
 {
-  "about": "Ask the data test questions. Each question has one or more hand-written reference queries; expected is the first row each reference returns on the released gold data (run RUN_20261205_101523). A model's answer is correct when every value of one expected row appears in the first look_in_rows rows of its result. compare_models.py runs these and warns when the data no longer gives these answers.",
+  "about": "Ask the data test questions. Each question has one or more hand-written reference queries; expected is the first row each reference returns on the released gold data (run RUN_20261226_091749). A model's answer is correct when every value of one expected row appears in the first look_in_rows rows of its result. compare_models.py runs these and warns when the data no longer gives these answers.",
   "questions": [
     {
       "id": 1,
@@ -11,7 +11,7 @@
       ],
       "expected": [
         [
-          "24"
+          "44"
         ]
       ]
     },
@@ -25,7 +25,7 @@
       ],
       "expected": [
         [
-          "18"
+          "38"
         ]
       ]
     },
@@ -81,7 +81,7 @@
       ],
       "expected": [
         [
-          "9"
+          "18"
         ]
       ]
     },
@@ -95,7 +95,7 @@
       ],
       "expected": [
         [
-          "8"
+          "13"
         ]
       ]
     },
@@ -109,7 +109,7 @@
       ],
       "expected": [
         [
-          "7"
+          "19"
         ]
       ]
     },
@@ -123,7 +123,7 @@
       ],
       "expected": [
         [
-          "4"
+          "6"
         ]
       ]
     },
@@ -151,7 +151,7 @@
       ],
       "expected": [
         [
-          "7"
+          "11"
         ]
       ]
     },
@@ -165,7 +165,7 @@
       ],
       "expected": [
         [
-          "5"
+          "16"
         ]
       ]
     },
@@ -179,7 +179,7 @@
       ],
       "expected": [
         [
-          "9"
+          "20"
         ]
       ]
     },
@@ -193,7 +193,7 @@
       ],
       "expected": [
         [
-          "4"
+          "9"
         ]
       ]
     },
@@ -203,11 +203,15 @@
       "question": "which region do most Medicaid patients live in",
       "look_in_rows": 1,
       "reference_sql": [
-        "SELECT region, COUNT(*) AS n FROM gold_patients WHERE coverage_type = 'Medicaid' GROUP BY region ORDER BY n DESC LIMIT 1"
+        "SELECT region, COUNT(*) AS n FROM gold_patients WHERE coverage_type = 'Medicaid' GROUP BY region ORDER BY n DESC, region LIMIT 1",
+        "SELECT region, COUNT(*) AS n FROM gold_patients WHERE coverage_type = 'Medicaid' GROUP BY region ORDER BY n DESC, region DESC LIMIT 1"
       ],
       "expected": [
         [
           "Northeast"
+        ],
+        [
+          "West"
         ]
       ]
     },
@@ -221,7 +225,7 @@
       ],
       "expected": [
         [
-          "P006"
+          "P034"
         ]
       ]
     },
@@ -235,7 +239,7 @@
       ],
       "expected": [
         [
-          "4"
+          "8"
         ]
       ]
     },
@@ -249,7 +253,7 @@
       ],
       "expected": [
         [
-          "Elective"
+          "Emergency"
         ]
       ]
     },
@@ -277,12 +281,20 @@
       "question": "which facility had the fewest admissions",
       "look_in_rows": 1,
       "reference_sql": [
-        "SELECT facility_id, COUNT(*) AS n FROM gold_decision_ready_admissions GROUP BY 1 ORDER BY n LIMIT 1",
-        "SELECT f.facility_name FROM gold_decision_ready_admissions a JOIN gold_facilities f ON f.facility_id = a.facility_id GROUP BY 1 ORDER BY COUNT(*) LIMIT 1"
+        "SELECT facility_id, COUNT(*) AS n FROM gold_decision_ready_admissions GROUP BY 1 ORDER BY n, 1 LIMIT 1",
+        "SELECT facility_id, COUNT(*) AS n FROM gold_decision_ready_admissions GROUP BY 1 ORDER BY n, 1 DESC LIMIT 1",
+        "SELECT f.facility_name FROM gold_decision_ready_admissions a JOIN gold_facilities f ON f.facility_id = a.facility_id GROUP BY 1 ORDER BY COUNT(*), 1 LIMIT 1",
+        "SELECT f.facility_name FROM gold_decision_ready_admissions a JOIN gold_facilities f ON f.facility_id = a.facility_id GROUP BY 1 ORDER BY COUNT(*), 1 DESC LIMIT 1"
       ],
       "expected": [
         [
+          "F001"
+        ],
+        [
           "F003"
+        ],
+        [
+          "North Public Medical Center"
         ],
         [
           "South Public Medical Center"
@@ -314,7 +326,7 @@
       ],
       "expected": [
         [
-          "Medicaid"
+          "Commercial"
         ],
         [
           "Commercial"
@@ -383,9 +395,14 @@
       "question": "whats the most common admission and cov type in F001",
       "look_in_rows": 2,
       "reference_sql": [
-        "SELECT (SELECT admission_type FROM gold_decision_ready_admissions WHERE facility_id = 'F001' GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1), (SELECT coverage_at_admit FROM gold_admission_coverage WHERE facility_id = 'F001' GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1)"
+        "SELECT (SELECT admission_type FROM gold_decision_ready_admissions WHERE facility_id = 'F001' GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1), (SELECT coverage_at_admit FROM gold_admission_coverage WHERE facility_id = 'F001' GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT 1)",
+        "SELECT (SELECT admission_type FROM gold_decision_ready_admissions WHERE facility_id = 'F001' GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1), (SELECT coverage_at_admit FROM gold_admission_coverage WHERE facility_id = 'F001' GROUP BY 1 ORDER BY COUNT(*) DESC, 1 DESC LIMIT 1)"
       ],
       "expected": [
+        [
+          "Elective",
+          "Commercial"
+        ],
         [
           "Elective",
           "Medicaid"
@@ -402,7 +419,7 @@
       ],
       "expected": [
         [
-          "4.7"
+          "6.1"
         ]
       ]
     },
@@ -458,7 +475,7 @@
       ],
       "expected": [
         [
-          "6.4"
+          "6.2"
         ]
       ]
     },
@@ -472,7 +489,7 @@
       ],
       "expected": [
         [
-          "Emergency"
+          "Elective"
         ]
       ]
     },
@@ -486,7 +503,7 @@
       ],
       "expected": [
         [
-          "3.1"
+          "4.8"
         ]
       ]
     },
@@ -500,7 +517,7 @@
       ],
       "expected": [
         [
-          "4"
+          "18"
         ]
       ]
     },
@@ -528,7 +545,7 @@
       ],
       "expected": [
         [
-          "6"
+          "8"
         ]
       ]
     },
@@ -542,7 +559,7 @@
       ],
       "expected": [
         [
-          "6"
+          "8"
         ]
       ]
     },
@@ -570,7 +587,7 @@
       ],
       "expected": [
         [
-          "10"
+          "16"
         ]
       ]
     },
@@ -598,7 +615,7 @@
       ],
       "expected": [
         [
-          "2026-11-16"
+          "2026-12-26"
         ]
       ]
     },

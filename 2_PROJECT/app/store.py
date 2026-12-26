@@ -229,13 +229,20 @@ def save_run(record):
                      json.dumps(record, default=str)])
 
 
+# {day file: its date}.
+def file_dates():
+    return dict(query('SELECT file_name, batch_date FROM day_files').values.tolist())
+
+
 def runs():
     return query('SELECT run_id, started_at, status, released FROM pipeline_runs ORDER BY started_at DESC')
 
 
-def latest_run():
+# first, last (YYYY-MM-DD): the latest run that started on one of those dates.
+def latest_run(first='', last=''):
+    where, dates = ('WHERE CAST(started_at AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)', [first, last]) if first else ('', [])
     with connect() as con:
-        row = con.execute('SELECT record FROM pipeline_runs ORDER BY started_at DESC LIMIT 1').fetchone()
+        row = con.execute(f'SELECT record FROM pipeline_runs {where} ORDER BY started_at DESC LIMIT 1', dates).fetchone()
     return json.loads(row[0]) if row else None
 
 

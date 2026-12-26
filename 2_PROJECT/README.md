@@ -177,7 +177,8 @@ earlier run. Every pipeline run overwrites them.
 ## User guide
 
 Each role gets its own menu in the sidebar, with a count next to a page that has something waiting. The top right of
-every page shows the latest run's status, the **Data date** (see [The data date](#the-data-date)) and notifications.
+every page shows the latest run's status and notifications, and the bar under the title picks the dates every page
+shows (see [The time period](#the-time-period)).
 
 | Role | Menu | Starts on |
 |---|---|---|
@@ -230,7 +231,7 @@ Go to **Daily patients → Add a day**.
 
 ### 2. Check what was saved
 
-**Daily patients → Days** shows who is in hospital on the selected date: patients present, first-time admissions,
+**Daily patients → Days** shows who is in hospital on the last stored day of the chosen period: patients present, first-time admissions,
 readmissions, held / not-checked rows, and a table per patient (admitted on, age on that date, coverage, region,
 facility, admission type, previous admissions, run date, status). **Download daily snapshot (CSV)** downloads
 that table.
@@ -633,15 +634,21 @@ A **late entry** is a row whose `run_date` is after its `extract_date`, for exam
 2026-10-25 (synthetic example). It is always shown on its own `extract_date`. Its `run_date` (when it was entered)
 is shown in the Days table and the day's data table.
 
-### The data date
+### The time period
 
-- One **Data date** button (top right of every page) controls Summary, Home's numbers and Daily patients → Days.
-- The range is the first to the last stored day.
-- Until you pick a date, it follows the **latest stored day**, so a newly added day shows up automatically.
-  After you pick a date, it stays there; **Go to the latest day** returns to following the latest day.
-- Everything is shown "as of" that date: only days up to it are used, and on Summary a stay counts as discharged
-  only if its `discharge_date` is **before** the selected date.
-- The release status is always the latest run's status, whatever date is selected.
+- One bar at the top of every page picks the dates for the whole app: **Today**, **Last 7 days**, **This month**,
+  **All dates** (the default) or **Pick dates** (a calendar: click a start date, then an end date).
+- The choice stays on every page until you change it. Signing out or reloading the browser page resets it.
+- Today, Last 7 days and This month are calendar dates ending today, even when today's roster isn't stored yet.
+- Summary and Home count admissions that **started** in the period; average stay uses stays that **ended** in it.
+  "In hospital", coverage and region are as of the period's last stored day, where a stay counts as discharged only if
+  its `discharge_date` is **before** that day.
+- Ask the data counts admissions that started in the period, and patients who had one.
+- Other pages filter by the date in the line under the bar (the date of the change, the date asked, when a run started).
+- Never hidden: Home tasks, requests and forms waiting for a decision, and flags without a date. Rows to review says how
+  many issues are outside the period.
+- Not filtered: Gates & pipeline run (always every stored day), core integrity checks, your own SQL on Query the
+  database, and the release status (always the latest run's).
 
 ---
 

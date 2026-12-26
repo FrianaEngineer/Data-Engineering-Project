@@ -11,11 +11,11 @@
       ],
       "expected": [
         [
-          "18"
+          "38"
         ]
       ],
       "trap_sql": "SELECT COUNT(admission_id) FROM core.admissions",
-      "trap_answer": "24",
+      "trap_answer": "44",
       "trap_meaning": "counted visits (admission_id) instead of people"
     },
     {
@@ -28,11 +28,11 @@
       ],
       "expected": [
         [
-          "24"
+          "44"
         ]
       ],
       "trap_sql": "SELECT COUNT(DISTINCT patient_id) FROM core.admissions",
-      "trap_answer": "18",
+      "trap_answer": "38",
       "trap_meaning": "counted people (patient_id) instead of visits"
     },
     {
@@ -45,11 +45,11 @@
       ],
       "expected": [
         [
-          "7"
+          "12"
         ]
       ],
       "trap_sql": "SELECT COUNT(admission_id) FROM core.admissions WHERE facility_id = 'F001'",
-      "trap_answer": "8",
+      "trap_answer": "13",
       "trap_meaning": "counted visits (admission_id) instead of people"
     },
     {
@@ -62,11 +62,11 @@
       ],
       "expected": [
         [
-          "9"
+          "18"
         ]
       ],
       "trap_sql": "SELECT COUNT(DISTINCT patient_id) FROM core.admissions WHERE facility_id = 'F002'",
-      "trap_answer": "5",
+      "trap_answer": "14",
       "trap_meaning": "counted people (patient_id) instead of visits"
     },
     {
@@ -79,11 +79,11 @@
       ],
       "expected": [
         [
-          "7"
+          "12"
         ]
       ],
       "trap_sql": "SELECT COUNT(admission_id) FROM core.admissions WHERE admission_type = 'Elective'",
-      "trap_answer": "10",
+      "trap_answer": "15",
       "trap_meaning": "counted visits (admission_id) instead of people"
     },
     {
@@ -147,11 +147,11 @@
       ],
       "expected": [
         [
-          "15"
+          "35"
         ]
       ],
       "trap_sql": "SELECT COUNT(*) FROM (SELECT admission_id FROM core.admissions GROUP BY admission_id HAVING COUNT(*) = 1) AS t",
-      "trap_answer": "24",
+      "trap_answer": "44",
       "trap_meaning": "grouped by admission_id, so every visit counts as \"only once\""
     },
     {
@@ -164,7 +164,7 @@
       ],
       "expected": [
         [
-          "1.3"
+          "1.2"
         ]
       ],
       "trap_sql": "SELECT ROUND(COUNT(*) * 1.0 / COUNT(DISTINCT admission_id), 1) FROM core.admissions",
@@ -181,11 +181,11 @@
       ],
       "expected": [
         [
-          "21"
+          "33"
         ]
       ],
       "trap_sql": "SELECT MAX(length_of_stay) FROM core.admissions WHERE patient_id = 'P001'",
-      "trap_answer": "11",
+      "trap_answer": "12",
       "trap_meaning": "used one visit instead of all of them"
     },
     {
@@ -266,11 +266,11 @@
       ],
       "expected": [
         [
-          "9"
+          "18"
         ]
       ],
       "trap_sql": "SELECT COUNT(*) FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id WHERE p.sex = 'F'",
-      "trap_answer": "14",
+      "trap_answer": "23",
       "trap_meaning": "counted visits (admission_id) instead of people"
     },
     {
@@ -283,11 +283,11 @@
       ],
       "expected": [
         [
-          "14"
+          "23"
         ]
       ],
       "trap_sql": "SELECT COUNT(*) FROM core.patients WHERE sex = 'F'",
-      "trap_answer": "9",
+      "trap_answer": "18",
       "trap_meaning": "counted people (patient_id) instead of visits"
     },
     {
@@ -300,11 +300,11 @@
       ],
       "expected": [
         [
-          "4"
+          "8"
         ]
       ],
       "trap_sql": "SELECT COUNT(*) FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id WHERE p.region = 'South'",
-      "trap_answer": "8",
+      "trap_answer": "12",
       "trap_meaning": "counted visits (admission_id) instead of people"
     },
     {
@@ -317,11 +317,11 @@
       ],
       "expected": [
         [
-          "6"
+          "11"
         ]
       ],
       "trap_sql": "SELECT COUNT(*) FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id WHERE p.coverage_type = 'Medicare'",
-      "trap_answer": "10",
+      "trap_answer": "15",
       "trap_meaning": "counted visits (admission_id) instead of people"
     },
     {
@@ -330,15 +330,19 @@
       "question": "which region had the most admissions",
       "look_in_rows": 1,
       "reference_sql": [
-        "SELECT p.region, COUNT(*) AS n FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id GROUP BY p.region ORDER BY n DESC LIMIT 1"
+        "SELECT p.region, COUNT(*) AS n FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id GROUP BY p.region ORDER BY n DESC, p.region LIMIT 1",
+        "SELECT p.region, COUNT(*) AS n FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id GROUP BY p.region ORDER BY n DESC, p.region DESC LIMIT 1"
       ],
       "expected": [
+        [
+          "Northeast"
+        ],
         [
           "South"
         ]
       ],
       "trap_sql": "SELECT region, COUNT(*) AS n FROM core.patients GROUP BY region ORDER BY n DESC, region LIMIT 1",
-      "trap_answer": "Northeast",
+      "trap_answer": null,
       "trap_meaning": "counted people (patient_id) instead of visits"
     },
     {
@@ -351,11 +355,11 @@
       ],
       "expected": [
         [
-          "7.1"
+          "6.6"
         ]
       ],
       "trap_sql": "SELECT ROUND(AVG(los), 1) FROM (SELECT AVG(a.length_of_stay) AS los FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id WHERE p.sex = 'M' GROUP BY a.patient_id) AS t",
-      "trap_answer": "8.0",
+      "trap_answer": "7.0",
       "trap_meaning": "averaged each person first, so repeat visits count less"
     },
     {
@@ -368,11 +372,11 @@
       ],
       "expected": [
         [
-          "5"
+          "14"
         ]
       ],
       "trap_sql": "SELECT COUNT(*) FROM core.admissions a JOIN core.facilities f ON f.facility_id = a.facility_id WHERE f.facility_name = 'Central Public Medical Center'",
-      "trap_answer": "9",
+      "trap_answer": "18",
       "trap_meaning": "counted visits (admission_id) instead of people"
     },
     {
@@ -385,7 +389,7 @@
       ],
       "expected": [
         [
-          "6"
+          "8"
         ]
       ],
       "trap_sql": "SELECT COUNT(*) FROM core.admissions WHERE discharge_date = ''",
@@ -402,12 +406,46 @@
       ],
       "expected": [
         [
-          "3"
+          "2"
         ]
       ],
       "trap_sql": "SELECT COUNT(DISTINCT patient_id) FROM core.admissions WHERE facility_id = 'F003' AND discharge_date = ''",
       "trap_answer": "(SQL error)",
       "trap_meaning": "used = '' on a real date column"
+    },
+    {
+      "id": 25,
+      "category": "Age",
+      "question": "what was the average age at admission in October 2026",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT ROUND(AVG(EXTRACT(YEAR FROM AGE(a.admit_date, p.birth_date))), 1) FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01'"
+      ],
+      "expected": [
+        [
+          "59.6"
+        ]
+      ],
+      "trap_sql": "SELECT ROUND(AVG(EXTRACT(YEAR FROM AGE(p.birth_date, a.admit_date))), 1) FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01'",
+      "trap_answer": "-59.6",
+      "trap_meaning": "subtracted the admit date from the birth date"
+    },
+    {
+      "id": 26,
+      "category": "Age",
+      "question": "how many patients were admitted in October 2026 and what were their sex and age",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) OVER () AS patients, p.patient_id, p.sex, EXTRACT(YEAR FROM AGE(MIN(a.admit_date), p.birth_date)) AS age FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01' GROUP BY p.patient_id, p.sex, p.birth_date ORDER BY p.patient_id"
+      ],
+      "expected": [
+        [
+          "9"
+        ]
+      ],
+      "trap_sql": "SELECT COUNT(*) OVER () AS patients, p.patient_id, p.sex, EXTRACT(YEAR FROM AGE(a.admit_date, p.birth_date)) AS age FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01' ORDER BY p.patient_id",
+      "trap_answer": "14",
+      "trap_meaning": "counted visits (admission_id) instead of people"
     }
   ]
 }

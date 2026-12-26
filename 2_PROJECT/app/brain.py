@@ -8,7 +8,8 @@
 #   3. THE SCHEMA      the tables and columns we describe to the model (core, plus gold for coverage history)
 #   4. THE PROMPT      the instructions and the question we send
 #   5. CHAT + JSON     one chat-completions call that asks for a JSON reply, and reading that reply
-#   6. SAFETY CHECKS   the SQL must be a single SELECT on the tables in section 3, or it never runs
+#   6. SAFETY CHECKS   the SQL must be a single SELECT on the tables in section 3, with no age worked out backwards,
+#                      or it never runs
 #   7. RUNNING IT      a read-only transaction that is always rolled back, with a time limit
 #   8. ask()           the whole trip: question -> model -> JSON -> checks -> rows
 #
@@ -24,6 +25,7 @@ import os
 import re
 import sys
 import time
+from datetime import date
 from pathlib import Path
 
 from openai import OpenAI
@@ -170,6 +172,15 @@ EXAMPLES = [
      "a.facility_id WHERE f.facility_name = 'Central Public Medical Center'"),
     ('how many admissions have no discharge date yet',
      'SELECT COUNT(*) FROM core.admissions WHERE discharge_date IS NULL'),
+    ('what was the average age at admission in October 2026',
+     'SELECT ROUND(AVG(EXTRACT(YEAR FROM AGE(a.admit_date, p.birth_date))), 1) FROM core.admissions a '
+     'JOIN core.patients p ON p.patient_id = a.patient_id '
+     "WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01'"),
+    ('how many patients were admitted in October 2026 and what were their sex and age',
+     'SELECT COUNT(*) OVER () AS patients, p.patient_id, p.sex, EXTRACT(YEAR FROM AGE(MIN(a.admit_date), p.birth_date)) '
+     'AS age FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id '
+     "WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01' "
+     'GROUP BY p.patient_id, p.sex, p.birth_date ORDER BY p.patient_id'),
 ]
 
 
@@ -194,8 +205,9 @@ Rules:
 - Use only the tables above, spelled exactly as written. Use a column only from a table that lists it.
 - Only filter by date, facility, type or patient when the question asks for it.
 - "How many" asks for one number: SELECT only the COUNT.
-- "Patients" means people: use COUNT(DISTINCT patient_id) in core.admissions, also after a join. "Admissions",
-  "visits", "stays" and "times admitted" mean visits: use COUNT(*).
+- "Patients" means people: use COUNT(DISTINCT patient_id) in core.admissions, and COUNT(DISTINCT a.patient_id) after a
+  join. "Admissions", "visits", "stays" and "times admitted" mean visits: use COUNT(*).
+- After a join, write the table's letter before every column (a.patient_id, p.sex): patient_id is in both tables.
 - When the question asks which patient, return patient_id. When it asks which admission, return admission_id.
 - A patient is still in hospital when discharge_date IS NULL. Never compare a date or a number with ''. A
   length_of_stay of 0 is a stay of zero days.
@@ -207,7 +219,14 @@ Rules:
   ORDER BY AVG(length_of_stay) DESC NULLS LAST LIMIT 1.
 - First or earliest is MIN of a date; last, latest or most recent is MAX. A month is admit_date >= 'YYYY-MM-01' AND
   admit_date < the first of the next month. For the oldest patient, ORDER BY birth_date ASC.
-- "north", "central" and "south" are facilities F001, F002 and F003.
+- Age is not stored. Work it out in whole years with the later date first and birth_date second: age at admission is
+  EXTRACT(YEAR FROM AGE(a.admit_date, p.birth_date)), age today is EXTRACT(YEAR FROM AGE(CURRENT_DATE, p.birth_date)).
+  The other way round gives a negative age.
+- Use AVG for age only when the question says "average". "Their age" means each patient's age: return one row per
+  patient, GROUP BY p.patient_id, p.sex, p.birth_date, with the age at their first visit,
+  EXTRACT(YEAR FROM AGE(MIN(a.admit_date), p.birth_date)), and COUNT(*) OVER () AS patients in front when it also asks
+  how many.
+{dates}- "north", "central" and "south" are facilities F001, F002 and F003.
 - For "most" or "most common", return the value and its count, biggest first. The most common region is
   SELECT region, COUNT(*) AS n FROM core.patients GROUP BY region ORDER BY n DESC LIMIT 1.
 - "Most common admission" means admission_type. An admission_id is unique, so it is never the most common.
@@ -248,12 +267,28 @@ Given the database schema, here is the SQL query that answers [QUESTION]{questio
 SQLCODER_NOTES = ('-- patient_id is one person and repeats for every visit. '
                   'admission_id is one visit and never repeats.\n'
                   '-- Count patients with COUNT(DISTINCT patient_id) and admissions with COUNT(*).\n'
-                  '-- discharge_date and length_of_stay are NULL while the patient is still in hospital.')
+                  '-- discharge_date and length_of_stay are NULL while the patient is still in hospital.\n'
+                  '-- Age at admission is EXTRACT(YEAR FROM AGE(admit_date, birth_date)): the later date goes first.\n'
+                  '{dates}')
 
 
 # Each version of the rules: its text for chat models, its tables, and the comments sqlcoder gets above the tables.
 PROMPTS = {'core': {'rules': PROMPT, 'tables': TABLES, 'notes': f'{SQLCODER_NOTES}\n{examples_text("-- ")}'}}
 DEFAULT_PROMPT = 'core'
+
+
+# The dates the data covers, as one more rule. A model doesn't know them: asked about "november" with no year, it guessed
+# 2023 and counted 0. They are read from core.admissions for every question, so they stay right as days are added.
+# Returns '' when there are no admissions to read. mark: what the line starts with ('- ' for a rule, '-- ' for SQL).
+def dates_text(mark='- '):
+    try:
+        first, last = run_sql('SELECT CAST(MIN(admit_date) AS TEXT) AS first, CAST(MAX(admit_date) AS TEXT) AS last '
+                              'FROM core.admissions').iloc[0]
+        month = date.fromisoformat(last).strftime('%B')
+    except Exception:
+        return ''
+    return (f'{mark}Admissions run from {first} to {last}. When the question names a month or a day without a year, use the '
+            f'latest year that falls in these dates: {month} is {last[:7]}.\n')
 
 
 def messages(question, style='chat', prompt=None):
@@ -262,10 +297,11 @@ def messages(question, style='chat', prompt=None):
     schema = schema_text(version['tables'])
     if style == 'sqlcoder':
         return [{'role': 'user', 'content': SQLCODER_PROMPT.format(question=question, dialect=dialect,
-                                                                  notes=version['notes'], schema=schema)}]
+                                                                  notes=version['notes'].format(dates=dates_text('-- ')),
+                                                                  schema=schema)}]
     return [
         {'role': 'system', 'content': version['rules'].format(dialect=dialect, schema=schema,
-                                                              examples=examples_text())},
+                                                              examples=examples_text(), dates=dates_text())},
         {'role': 'user', 'content': question},
     ]
 
@@ -317,6 +353,40 @@ FORBIDDEN = r'\b(insert|update|delete|merge|drop|alter|create|truncate|grant|rev
             r'attach|detach|install|load|pragma|set|reset)\b'
 
 
+# The arguments of every call to a function in the SQL, split at the commas that aren't inside inner brackets.
+def _calls(name, sql):
+    for m in re.finditer(rf'\b{name}\s*\(', sql, re.I):
+        args, depth = [''], 1
+        for ch in sql[m.end():]:
+            depth += (ch == '(') - (ch == ')')
+            if depth == 0:
+                break
+            if ch == ',' and depth == 1:
+                args.append('')
+            else:
+                args[-1] += ch
+        yield args
+
+
+# birth_date, maybe inside EXTRACT(YEAR FROM ...), CAST(... AS DATE) or DATE_PART('year', ...), with something taken
+# away from it. Taking away a number or an interval only moves the date, so that is allowed.
+BIRTH_MINUS = re.compile(r'(?:\b\w+\s*\([^()]*?)?(?:\b\w+\.)?\bbirth_date\b(?:\s*::\s*\w+|\s+as\s+\w+)?[\s)]*'
+                         r'(?:::\s*\w+\s*)?-(?!-)(?!\s*(?:interval\b|\d))', re.I)
+
+
+# Does the SQL work out an age backwards (birth date minus a later date)? The query would run, but every age would be
+# negative. AGE(a, b) is a - b; DATE_DIFF(part, a, b) is b - a.
+def reversed_age(sql):
+    def birth(text):
+        return re.search(r'\bbirth_date\b', text, re.I)
+    if any(len(args) == 2 and birth(args[0]) and not birth(args[1]) for args in _calls('age', sql)):
+        return True
+    if any(len(args) == 3 and birth(args[2]) and not birth(args[1]) for args in _calls('date_?diff', sql)):
+        return True
+    # "admit year - birth year - 1 if no birthday yet" is right: there birth_date is itself being taken away.
+    return any(not sql[:m.start()].rstrip(' \n\t(').endswith('-') for m in BIRTH_MINUS.finditer(sql))
+
+
 # Returns the reason the SQL is refused, or '' when it's fine to run. tables: the ones the model was told about.
 def check_sql(sql, tables=TABLES):
     s = sql.strip().rstrip(';').strip()
@@ -334,23 +404,52 @@ def check_sql(sql, tables=TABLES):
                  r'\bquery(_table)?\s*\(|\b(from|join)\s+\'', s, re.I):
         return 'The query reads system tables or files.'
     # Every name after FROM or JOIN must be an allowed table, a name the query defines itself (WITH name AS (...)), or
-    # a column (EXTRACT(YEAR FROM admit_date) also has a FROM in it). A name followed by ( is a function, not a table.
+    # a column. A name followed by ( is a function, not a table. The FROM in EXTRACT(YEAR FROM a.admit_date) is taken out
+    # first: what follows it is a date, never a table.
     ctes = {m.lower() for m in re.findall(r'(?:with|,)\s*(\w+)\s+as\s*\(', s, re.I)}
     columns = {c for info in tables.values() for c in info['columns']}
     # A core table may also be written without "core.": Postgres finds it either way.
     allowed = {*tables, *(t.split('.')[-1] for t in tables)}
-    used = {m.lower().strip('"') for m in re.findall(r'\b(?:from|join)\s+([\w."]+)\b(?!\s*\()', s, re.I)}
+    used = {m.lower().strip('"') for m in re.findall(r'\b(?:from|join)\s+([\w."]+)\b(?!\s*\()',
+                                                      re.sub(r'\bextract\s*\(\s*\w+\s+from\b', 'extract(', s,
+                                                             flags=re.I), re.I)}
     other = sorted(used - allowed - ctes - columns)
     if other:
         return 'The query uses tables outside the released data: ' + ', '.join(other) + '.'
+    if reversed_age(s):
+        return 'The query works out age backwards (birth date minus a later date), which gives negative ages.'
     return ''
 
 
 # ================================================================ 7. RUNNING IT
+# The time period picked at the top of the app (period.Period). The model isn't told about it: its query runs as
+# written, but on copies of the tables that hold only the period. Each table the query reads becomes a WITH query of the
+# same name without "core.", which the database uses in place of the real table. Admissions count by the date they
+# started, patients when they had such an admission, and a coverage period when it overlaps the dates.
+def in_period(sql, period):
+    s = sql.strip().rstrip(';')
+    if period is None or period.everything:
+        return s
+    between = f"BETWEEN DATE '{date.fromisoformat(period.first)}' AND DATE '{date.fromisoformat(period.last)}'"
+    copies = {
+        'core.patients': f'patient_id IN (SELECT patient_id FROM core.admissions WHERE admit_date {between})',
+        'core.admissions': f'admit_date {between}',
+        'gold_admission_coverage': f'CAST(admit_date AS DATE) {between}',
+        'gold_scd2_coverage_history': f"effective_from <= '{period.last}' AND effective_to >= '{period.first}'",
+    }
+    kept = []
+    for table, where in copies.items():
+        name = table.split('.')[-1]
+        if re.search(rf'\b{name}\b', s, re.I):
+            kept.append(f'{name} AS (SELECT * FROM {table} WHERE {where})')
+            s = re.sub(rf'\bcore\.{name}\b', name, s, flags=re.I)
+    return f'WITH {", ".join(kept)} SELECT * FROM ({s}) AS in_period' if kept else s
+
+
 # The same pattern as the app's "Query the database" page: open a transaction, make it read-only, run the query,
 # and always roll back. A time limit stops a runaway query, and the outer SELECT caps the rows.
-def run_sql(sql):
-    s = sql.strip().rstrip(';')
+def run_sql(sql, period=None):
+    s = in_period(sql, period)
     with store.connect() as con:
         con.execute('BEGIN TRANSACTION')
         try:
@@ -369,7 +468,7 @@ def run_sql(sql):
 #   reply        the model's raw text           sql, explanation   read from the reply
 #   status       ok | no_model | bad_reply | blocked | sql_error
 #   error        why, when status isn't ok      rows               a pandas DataFrame when status is ok
-def ask(question, model=None, prompt=None):
+def ask(question, model=None, prompt=None, period=None):
     model, prompt = model or DEFAULT_MODEL, prompt or DEFAULT_PROMPT
     out = {'model': model, 'prompt': prompt, 'question': question, 'seconds': None, 'reply': '', 'sql': '',
            'explanation': '', 'status': 'ok', 'error': '', 'rows': None}
@@ -388,10 +487,15 @@ def ask(question, model=None, prompt=None):
     if problem:
         out.update(status='blocked', error=problem)
         return out
+    return run_answer(out, period)                                    # step 4: run it, read-only
+
+
+# Runs the query of an answer from ask() and fills in its rows. The page calls it again when the period changes.
+def run_answer(out, period=None):
     try:
-        out['rows'] = run_sql(out['sql'])                             # step 4: run it, read-only
+        out.update(status='ok', error='', rows=run_sql(out['sql'], period))
     except Exception as e:
-        out.update(status='sql_error', error=str(e).strip().splitlines()[0][:300])
+        out.update(status='sql_error', error=str(e).strip().splitlines()[0][:300], rows=None)
     return out
 
 

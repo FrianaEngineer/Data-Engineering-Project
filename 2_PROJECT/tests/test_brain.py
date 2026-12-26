@@ -49,10 +49,49 @@ def test_allowed_queries(sql):
     ("SELECT * FROM '/etc/passwd'", 'system tables or files'),
     ("SELECT * FROM read_csv('x.csv')", 'system tables or files'),
     ("SELECT * FROM query('SELECT * FROM daily_patients')", 'system tables or files'),
+    ('SELECT EXTRACT(YEAR FROM (SELECT max(extract_date) FROM core.daily_rows))', 'outside the released data'),
     ('SELECT * FROM information_schema.tables', 'system tables or files'),
 ])
 def test_refused_queries(sql, why):
     assert why in brain.check_sql(sql)
+
+
+# Birth date minus a later date runs, but gives negative ages, so it is refused however it is written.
+CORE = ' FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id'
+
+
+@pytest.mark.parametrize('age', [
+    "AVG(EXTRACT(YEAR FROM AGE(p.birth_date, '2026-11-01'::date)))",   # what qwen3:14b wrote
+    'AGE(CAST(p.birth_date AS DATE), CURRENT_DATE)',
+    'EXTRACT(YEAR FROM p.birth_date) - EXTRACT(YEAR FROM a.admit_date)',
+    "DATE_PART('year', p.birth_date) - DATE_PART('year', a.admit_date)",
+    '(p.birth_date - a.admit_date) / 365',
+    '(p.birth_date::date - CURRENT_DATE) / 365',
+    'CAST(p.birth_date AS DATE) - a.admit_date',
+    "DATE_DIFF('year', a.admit_date, p.birth_date)",
+])
+def test_refuses_reversed_age(age):
+    assert 'age backwards' in brain.check_sql(f'SELECT {age}{CORE}')
+
+
+@pytest.mark.parametrize('age', [
+    'EXTRACT(YEAR FROM AGE(a.admit_date, p.birth_date))',
+    "EXTRACT(YEAR FROM AGE('2026-11-01'::date, p.birth_date))",
+    'EXTRACT(YEAR FROM AGE(p.birth_date))',
+    'EXTRACT(YEAR FROM a.admit_date) - EXTRACT(YEAR FROM p.birth_date)',
+    'EXTRACT(YEAR FROM a.admit_date) - EXTRACT(YEAR FROM p.birth_date) - CASE WHEN true THEN 1 ELSE 0 END',
+    '(a.admit_date - p.birth_date) / 365',
+    "DATE_DIFF('year', p.birth_date, a.admit_date)",
+    "p.birth_date - INTERVAL '1 day'",
+    'p.birth_date -- the date of birth\n',
+])
+def test_allows_right_way_round_age(age):
+    assert brain.check_sql(f'SELECT {age}{CORE}') == ''
+
+
+def test_both_models_get_the_age_rule():
+    for style in ('chat', 'sqlcoder'):
+        assert 'the later date' in brain.messages('q', style)[0]['content']
 
 
 # The page's rules describe the core tables; the earlier versions, in old_prompts.json, keep their gold ones.
@@ -78,3 +117,19 @@ def test_samples_are_in_both_prompts():
     for question, sql in brain.EXAMPLES:
         assert brain.check_sql(sql) == '' and tested[question] == sql
         assert sql in chat and sql in coder
+
+
+# Both models are told which dates the data covers, so a month without a year isn't read as another year.
+def test_dates_come_from_the_data(monkeypatch):
+    import pandas as pd
+    monkeypatch.setattr(brain, 'run_sql', lambda sql: pd.DataFrame([{'first': '2026-10-01', 'last': '2027-01-16'}]))
+    for style in ('chat', 'sqlcoder'):
+        text = brain.messages('q', style)[0]['content']
+        assert 'Admissions run from 2026-10-01 to 2027-01-16' in text and 'January is 2027-01' in text
+
+
+def test_no_dates_line_without_admissions(monkeypatch):
+    import pandas as pd
+    monkeypatch.setattr(brain, 'run_sql', lambda sql: pd.DataFrame([{'first': None, 'last': None}]))
+    assert brain.dates_text() == ''
+    assert 'Admissions run from' not in brain.messages('q')[0]['content']
