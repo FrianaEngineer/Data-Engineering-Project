@@ -67,6 +67,17 @@ ROLES = {
                                    'audit.view', 'flags.view', 'runs.view', 'changes.approve'}),
 }
 
+# Shown on the sign-in page so anyone can try the demo: (username, what that role can do). The password is public
+# on purpose (synthetic data only). It is only displayed here: sign-in still checks the hashes in the secrets file,
+# so if the accounts get a new password, change it here too.
+DEMO_PASSWORD = 'Challenger1'
+DEMO_LOGINS = [
+    ('admin', 'Sees almost everything: the summary, daily patients, approvals and the technical tools'),
+    ('reception', 'Adds and corrects the daily patient list and attaches insurance forms'),
+    ('verifier', 'Verifies insurance changes or sends them back with a reason'),
+    ('auditor', 'Reviews the audit trail and approves or rejects an admin\'s change requests'),
+]
+
 
 def hash_password(password, salt=None, iterations=ITERATIONS):
     salt = salt or token.token_hex(16)
@@ -139,3 +150,12 @@ def sign_in_page():
             if sign_in(name, password):
                 st.rerun()
             st.error('Wrong username or password.')
+    demo_logins()
+
+
+def demo_logins():
+    st.subheader('Demo logins')
+    st.markdown(f'Pick a role to try. The password is the same for all of them: `{DEMO_PASSWORD}`')
+    st.markdown('| Username | What this role does |\n|---|---|\n'
+                + '\n'.join(f'| `{name}` | {does} |' for name, does in DEMO_LOGINS))
+    st.caption('Everyone shares the same demo data, so other visitors will see any changes you make.')
