@@ -2456,16 +2456,10 @@ def page_query():
     if st.button('Run query'):
         auth.require('admin.tools')
         try:
-            # Run inside a transaction that is always rolled back, so a query can't change anything
-            # (a separate read-only connection would clash with the app's read-write ones).
+            # The admin login is public on the demo site, so the database itself refuses anything but one read-only query.
             with store.connect() as con:
-                con.execute('BEGIN TRANSACTION')
-                if con.backend == 'postgres':
-                    con.execute('SET TRANSACTION READ ONLY')
-                try:
-                    ui.show(con.execute(sql).df(), hide_index=True, width='stretch')
-                finally:
-                    con.execute('ROLLBACK')
+                rows = con.read_only(sql)
+            ui.show(rows, hide_index=True, width='stretch')
         except store.DbError as e:
             st.error(str(e))
 

@@ -160,6 +160,39 @@ class Db:
     def df(self, sql, params=()):
         return self.execute(sql, params).df()
 
+    def read_only(self, sql, seconds=10):
+        """The rows of one query a person typed, which can't change anything whatever it says. Raises Error if refused.
+        The database enforces it: a read-only transaction, and only one statement, so the text can't end the
+        transaction (COMMIT; ...) and carry on outside it."""
+        if self.backend == 'duckdb':
+            import duckdb
+            found = duckdb.extract_statements(sql)
+            if len(found) != 1 or found[0].type not in (duckdb.StatementType.SELECT, duckdb.StatementType.EXPLAIN):
+                raise duckdb.InvalidInputException('Only one SELECT query can be run here.')
+            self.execute('BEGIN TRANSACTION')
+            try:
+                return self.execute(sql).df()
+            finally:
+                self.execute('ROLLBACK')
+        import psycopg
+        self.execute('BEGIN TRANSACTION')
+        try:
+            self.execute('SET TRANSACTION READ ONLY')
+            self.execute(f"SET LOCAL statement_timeout = '{int(seconds)}s'")
+            cur = self.raw.cursor()
+            with self.raw.pipeline():     # sent this way, Postgres refuses more than one statement
+                cur.execute(sql)
+            if cur.description is None:
+                raise psycopg.ProgrammingError('Only a query that returns rows can be run here.')
+            return Result(cur, 'postgres').df()
+        except psycopg.errors.SyntaxError as e:
+            if 'multiple commands' in str(e):
+                raise psycopg.ProgrammingError('Only one query can be run at a time.') from None
+            raise
+        finally:
+            self.execute('ROLLBACK')
+            self.execute('DISCARD ALL')   # nothing the query set or locked stays with a reused connection
+
     def script(self, path):
         """Run a .sql file of several statements (no parameters)."""
         text = Path(path).read_text()
