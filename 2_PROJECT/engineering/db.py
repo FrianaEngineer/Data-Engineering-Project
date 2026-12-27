@@ -14,7 +14,7 @@
 # SQL uses ? (positional) or :name (with a dict) placeholders; numpy and pandas values are converted first.
 from contextlib import contextmanager
 from pathlib import Path
-import os, re
+import os, re, threading, time
 
 ROOT = Path(__file__).resolve().parents[1]
 SQL_DIR = ROOT / 'db'
@@ -229,7 +229,53 @@ class Db:
             self._in_tx = False
 
     def close(self):
-        self.raw.close()
+        raw, self.raw = self.raw, None
+        if raw is None:            # already closed
+            return
+        if self.backend == 'postgres':
+            _give_back(self.target, raw)
+        else:
+            raw.close()
+
+
+# Opening a Postgres connection takes several network round trips, which adds up on a hosted database, so closed
+# ones are kept here for a short while and reused. Each is used by one caller at a time, and is reset before it is
+# handed out again (DISCARD ALL: settings, temporary tables, locks), so it behaves like a new one.
+_IDLE = {}                       # url -> [(raw connection, when it was given back)], newest last
+_IDLE_LOCK = threading.Lock()
+MAX_IDLE = 5                     # kept per database
+MAX_IDLE_SECONDS = 60            # older ones are closed: a hosted database or network may have dropped them
+
+
+def _give_back(url, raw):
+    try:
+        if not raw.closed and raw.info.transaction_status.name != 'IDLE':
+            raw.rollback()       # what closing the connection would have done
+        with _IDLE_LOCK:
+            idle = _IDLE.setdefault(url, [])
+            if not raw.closed and len(idle) < MAX_IDLE:
+                idle.append((raw, time.monotonic()))
+                return
+    except Error:
+        pass
+    raw.close()
+
+
+def _reuse(url):
+    """A kept connection to this database, reset, or None."""
+    while True:
+        with _IDLE_LOCK:
+            idle = _IDLE.get(url)
+            if not idle:
+                return None
+            raw, since = idle.pop()
+        try:
+            if time.monotonic() - since <= MAX_IDLE_SECONDS:
+                raw.execute('DISCARD ALL')
+                return raw
+        except Error:            # the server closed it: try the next one
+            pass
+        raw.close()
 
 
 def connect(backend=None, url=None, duckdb_path=None, read_only=False):
@@ -240,7 +286,9 @@ def connect(backend=None, url=None, duckdb_path=None, read_only=False):
     if backend == 'postgres':
         import psycopg
         url = url or cfg['DATABASE_URL']
-        raw = psycopg.connect(url, autocommit=True, options=f'-c search_path={APP_SCHEMA},core,public')
+        # No prepared statements: they would outlive the tables that write_frame drops and recreates.
+        raw = _reuse(url) or psycopg.connect(url, autocommit=True, prepare_threshold=None,
+                                             options=f'-c search_path={APP_SCHEMA},core,public')
         db = Db('postgres', raw, url)
         if url not in _SCHEMA_MADE:
             db.execute(f'CREATE SCHEMA IF NOT EXISTS {APP_SCHEMA}')
