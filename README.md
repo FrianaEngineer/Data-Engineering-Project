@@ -1,5 +1,8 @@
 # Data Engineering Project
 
+**Live demo: [patient-pipeline.streamlit.app](https://patient-pipeline.streamlit.app)** (synthetic data; the demo
+logins are on the sign-in page). If the app is asleep, click the button to wake it and give it a moment to start.
+
 A patient-tracking data pipeline built on synthetic hospital data. Daily census files (one per day, listing the
 patients in hospital) are stored in DuckDB, checked day against day, and turned into patient, admission and
 coverage tables through a bronze → silver → gold pipeline. A Streamlit app is used to add days, run validation
