@@ -351,6 +351,11 @@ def first_time(con, key):
     return True
 
 
+def not_done(con, key):
+    """The step first_time() allowed failed: let the next connection try it again."""
+    _FIRST.discard((con.backend, con.target, key))
+
+
 def forget_schemas():
     """Tests drop and recreate schemas: make the next connections create the tables again."""
     _SCHEMA_MADE.clear()

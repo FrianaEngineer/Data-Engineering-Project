@@ -193,6 +193,7 @@ def sync(record):
         con.execute('UPDATE pipeline_runs SET flags_synced_at = ?, checks_complete = ?, flags_found = ?, flags_opened = ?, '
                     'flags_resolved = ?, checks_rerun = ?, flags_need_review = ? WHERE run_id = ?',
                     [datetime.now(), complete(record), len(found), opened, resolved, ', '.join(sorted(done)), review, run_id])
+        store.patient_master.work(con)      # each patient's open flags
 
 
 # A person resolves a flag waiting for review. note says what they checked; it is required. by: their name.
@@ -209,6 +210,7 @@ def resolve_manually(flag_id, note, by=None):
         con.execute('''UPDATE flags SET status = 'resolved', resolved_at = ?, resolved_run = NULL, resolution = ?,
                        resolution_method = 'manual', correction_saved_at = NULL, verified_at = NULL, resolved_by = ? WHERE flag_id = ?''',
                     [now, text, by, flag_id])
+        store.patient_master.work(con)
         store._log(con, 'flag resolved manually', '', f'{flag_id}: {note}')
 
 

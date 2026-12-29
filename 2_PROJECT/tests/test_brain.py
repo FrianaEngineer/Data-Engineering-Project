@@ -25,8 +25,8 @@ def test_drops_sqlcoder_markers():
 
 @pytest.mark.parametrize('sql', [
     "SELECT COUNT(*) FROM core.admissions WHERE patient_id = 'P004';",
-    'WITH t AS (SELECT patient_id FROM core.patients) SELECT COUNT(*) FROM t',
-    'SELECT COUNT(DISTINCT a.patient_id) FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id',
+    'WITH t AS (SELECT patient_id FROM core.patient_master) SELECT COUNT(*) FROM t',
+    'SELECT COUNT(DISTINCT a.patient_id) FROM core.admissions a JOIN core.patient_master p ON p.patient_id = a.patient_id',
     'SELECT COUNT(*) FROM admissions WHERE discharge_date IS NULL',
     'SELECT EXTRACT(MONTH FROM admit_date) FROM core.admissions',
     "SELECT COUNT(*) FROM gold_admission_coverage WHERE changed_during_stay = 'yes'",
@@ -44,7 +44,7 @@ def test_allowed_queries(sql):
     ('SELECT * FROM daily_patients', 'outside the released data'),
     ('SELECT * FROM core.daily_rows', 'outside the released data'),
     ('SELECT * FROM core.review_items', 'outside the released data'),
-    ('SELECT * FROM core.patients JOIN pipeline_runs ON true', 'outside the released data'),
+    ('SELECT * FROM core.patient_master JOIN pipeline_runs ON true', 'outside the released data'),
     ("SELECT pg_read_file('/etc/passwd')", 'system tables or files'),
     ("SELECT * FROM '/etc/passwd'", 'system tables or files'),
     ("SELECT * FROM read_csv('x.csv')", 'system tables or files'),
@@ -57,7 +57,7 @@ def test_refused_queries(sql, why):
 
 
 # Birth date minus a later date runs, but gives negative ages, so it is refused however it is written.
-CORE = ' FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id'
+CORE = ' FROM core.admissions a JOIN core.patient_master p ON p.patient_id = a.patient_id'
 
 
 @pytest.mark.parametrize('age', [
@@ -100,7 +100,7 @@ def test_each_prompt_names_its_own_tables():
     compare_models.add_old_prompts()
     now = brain.messages('q')[0]['content']
     assert 'TABLE core.admissions' in now and 'length_of_stay INTEGER' in now and 'gold_patients' not in now
-    assert 'TABLE core.patients' in brain.messages('q', 'sqlcoder')[0]['content']
+    assert 'TABLE core.patient_master' in brain.messages('q', 'sqlcoder')[0]['content']
     for version in ('baseline', 'revised'):
         old = brain.messages('q', 'chat', version)[0]['content']
         assert 'TABLE gold_patients' in old and 'core.' not in old

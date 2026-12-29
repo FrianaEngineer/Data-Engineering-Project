@@ -16,22 +16,41 @@ CREATE TABLE IF NOT EXISTS core.facilities (
     source_run_id  VARCHAR NOT NULL
 );
 
--- Patients: the trusted record. New patients are added from the daily file; existing ones are never
--- overwritten by an upload (differences go to review_items).
-CREATE TABLE IF NOT EXISTS core.patients (
+-- The master patient table: one row per patient with everything about them.
+--   birth_date .. coverage_type   the trusted record. New patients are added from the daily file; existing ones are never
+--                                 overwritten by an upload (differences go to review_items)
+--   the rest                      worked out from the admissions, the accepted daily rows, the flags and the coverage
+--                                 cases by engineering/patient_master.py, whenever one of those changes
+-- length of stay counts the way admissions does: total_days_in_hospital is the sum of each stay's length, a stay still
+-- open counted up to the last day seen. coverage_history is a JSON list of {coverage_type, from, to}.
+CREATE TABLE IF NOT EXISTS core.patient_master (
     patient_id     VARCHAR PRIMARY KEY CHECK (patient_id ~ '^P[0-9]{3,}$'),
     birth_date     DATE    NOT NULL CHECK (birth_date <= CURRENT_DATE),
     sex            TEXT    NOT NULL CHECK (sex IN ('M', 'F')),
     region         TEXT    NOT NULL CHECK (region IN ('Northeast', 'South', 'Midwest', 'West')),
     coverage_type  TEXT    NOT NULL CHECK (coverage_type IN ('Medicare', 'Medicaid', 'Commercial')),
-    source_run_id  VARCHAR NOT NULL
+    coverage_since         DATE,
+    coverage_history       TEXT,
+    in_hospital            BOOLEAN,
+    current_facility_id    VARCHAR,
+    current_admission_id   VARCHAR,
+    first_admit_date       DATE,
+    last_admit_date        DATE,
+    last_discharge_date    DATE,
+    total_admissions       INTEGER,
+    total_days_in_hospital INTEGER,
+    last_seen_on           DATE,
+    open_flags             INTEGER,
+    last_coverage_case     VARCHAR,
+    source_run_id  VARCHAR NOT NULL,
+    updated_at     TIMESTAMP
 );
 
 -- Admissions: one stay at one facility. discharge_date NULL = still admitted. A transfer closes one
 -- admission and opens another at the new facility.
 CREATE TABLE IF NOT EXISTS core.admissions (
     admission_id    VARCHAR PRIMARY KEY CHECK (admission_id ~ '^A[0-9]{3,}$'),
-    patient_id      VARCHAR NOT NULL REFERENCES core.patients (patient_id) ON DELETE RESTRICT,
+    patient_id      VARCHAR NOT NULL REFERENCES core.patient_master (patient_id) ON DELETE RESTRICT,
     facility_id     VARCHAR NOT NULL REFERENCES core.facilities (facility_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     admit_date      DATE    NOT NULL,
     discharge_date  DATE,
@@ -62,26 +81,9 @@ CREATE TABLE IF NOT EXISTS core.day_uploads (
     row_count      INTEGER   NOT NULL
 );
 
--- The rows of each upload as received (after type checks), with what happened to each one.
-CREATE TABLE IF NOT EXISTS core.daily_staging (
-    upload_id       INTEGER NOT NULL REFERENCES core.day_uploads (upload_id),
-    row_num         INTEGER NOT NULL,
-    patient_id      VARCHAR NOT NULL,
-    admission_id    VARCHAR,
-    birth_date      DATE    NOT NULL,
-    sex             TEXT    NOT NULL,
-    region          TEXT    NOT NULL,
-    coverage_type   TEXT    NOT NULL,
-    facility_id     VARCHAR NOT NULL,
-    admission_type  TEXT    NOT NULL,
-    extract_date    DATE    NOT NULL,
-    disposition     VARCHAR CHECK (disposition IN ('loaded', 'unchanged', 'held', 'duplicate_copy')),
-    PRIMARY KEY (upload_id, row_num)
-);
-
 -- The accepted daily CSV: one row per patient per day.
 CREATE TABLE IF NOT EXISTS core.daily_rows (
-    patient_id      VARCHAR NOT NULL REFERENCES core.patients (patient_id) DEFERRABLE INITIALLY DEFERRED,
+    patient_id      VARCHAR NOT NULL REFERENCES core.patient_master (patient_id) DEFERRABLE INITIALLY DEFERRED,
     admission_id    VARCHAR NOT NULL REFERENCES core.admissions (admission_id) DEFERRABLE INITIALLY DEFERRED,
     birth_date      DATE    NOT NULL,
     sex             TEXT    NOT NULL CHECK (sex IN ('M', 'F')),
@@ -91,8 +93,11 @@ CREATE TABLE IF NOT EXISTS core.daily_rows (
     admission_type  TEXT    NOT NULL CHECK (admission_type IN ('Elective', 'Emergency', 'Urgent')),
     extract_date    DATE    NOT NULL,
     upload_id       INTEGER NOT NULL REFERENCES core.day_uploads (upload_id),
+    row_num         INTEGER NOT NULL,   -- its place in the day's file
+    run_date        VARCHAR,            -- when it was entered (daily_inputs.RUN_DATE)
     PRIMARY KEY (extract_date, patient_id)
 );
+CREATE INDEX IF NOT EXISTS daily_rows_patient ON core.daily_rows (patient_id, extract_date);
 
 -- Movement log: when patients arrive, transfer and leave.
 CREATE TABLE IF NOT EXISTS core.admission_events (
@@ -157,7 +162,7 @@ BEGIN
 END $$;
 GRANT USAGE ON SCHEMA core TO app_admin, app_staff;
 GRANT SELECT ON ALL TABLES IN SCHEMA core TO app_staff;
-GRANT INSERT, UPDATE ON core.patients, core.admissions, core.day_uploads, core.daily_staging, core.daily_rows,
+GRANT INSERT, UPDATE ON core.patient_master, core.admissions, core.day_uploads, core.daily_rows,
     core.admission_events, core.review_items, core.review_decisions, core.discharge_answers TO app_staff;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA core TO app_admin, app_staff;
 GRANT ALL ON ALL TABLES IN SCHEMA core TO app_admin;

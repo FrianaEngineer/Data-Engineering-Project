@@ -19,7 +19,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'engineering'))
-import daily_inputs, recent_cache, storage_merge
+import daily_inputs, patient_master, recent_cache, storage_merge
 # Streamlit only reloads edited modules inside app/, so pick up edits to engineering/daily_inputs.py here.
 importlib.reload(daily_inputs)
 from daily_inputs import (DAY_COLUMNS, DB_PATH, day_number, files_by_date, plan_day, archive_day, restore_day,
@@ -215,7 +215,7 @@ def day_text(name):
 def day_rows(first, last):
     cached = recent_cache.rows(first, last)
     return cached if cached is not None else query(
-        'SELECT * FROM daily_patients WHERE batch_date BETWEEN ? AND ? ORDER BY batch_date, row_num', [first, last])
+        'SELECT * FROM stored_rows WHERE batch_date BETWEEN ? AND ? ORDER BY batch_date, row_num', [first, last])
 
 
 # The last 7 dates that have patients, oldest first: the ones Redis holds, or worked out from the database without it.

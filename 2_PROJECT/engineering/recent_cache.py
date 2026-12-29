@@ -82,7 +82,7 @@ def clear():
 
 def latest_dates(con):
     """The 7 latest dates up to today with a patient in them, oldest first, from the database."""
-    return sorted(r[0] for r in con.execute("SELECT DISTINCT batch_date FROM daily_patients WHERE batch_date <> 'MISSING' "
+    return sorted(r[0] for r in con.execute("SELECT DISTINCT batch_date FROM stored_rows WHERE batch_date <> 'MISSING' "
                                             "AND trim(patient_id) <> '' AND batch_date <= ? "
                                             f'ORDER BY batch_date DESC LIMIT {DAYS}', [today()]).fetchall())
 
@@ -94,14 +94,14 @@ def _load(con):
     empty = [r[0] for r in con.execute("SELECT DISTINCT batch_date FROM day_files WHERE batch_date BETWEEN ? AND ?",
                                        [min(dates), today()]).fetchall() if r[0] not in dates] if dates else []
     days = {d: {'files': {}, 'rows': []} for d in dates}
-    columns = con.columns('daily_patients')
+    columns = con.columns('stored_rows')
     if dates:
         marks = ', '.join('?' * len(dates))
         for d, name, raw in con.execute(f'SELECT batch_date, file_name, raw_csv FROM day_files WHERE batch_date IN ({marks})',
                                         dates).fetchall():
             days[d]['files'][name] = raw
         at = columns.index('batch_date')
-        for row in con.execute(f'SELECT * FROM daily_patients WHERE batch_date IN ({marks}) ORDER BY batch_date, row_num',
+        for row in con.execute(f'SELECT * FROM stored_rows WHERE batch_date IN ({marks}) ORDER BY batch_date, row_num',
                                dates).fetchall():
             days[row[at]]['rows'].append(list(row))
     meta = {'built_on': today(), 'dates': dates, 'empty': sorted(empty), 'columns': columns}
@@ -156,7 +156,7 @@ def dates():
 
 
 def rows(first, last):
-    """daily_patients rows from first to last (YYYY-MM-DD), as SELECT * ordered by date and row number would give
+    """stored_rows rows from first to last (YYYY-MM-DD), as SELECT * ordered by date and row number would give
     them, or None when Redis doesn't hold that whole range and the database has to be asked."""
     fields = _fields()
     if not fields:

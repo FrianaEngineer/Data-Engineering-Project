@@ -1,5 +1,5 @@
 # Daily patient snapshot for Daily patients -> Days: who is in hospital on one date, using only the
-# day files up to that date (stored in DuckDB's daily_patients). Stays follow run_patient_tracking.py's
+# day files up to that date (stored in DuckDB's stored_rows). Stays follow run_patient_tracking.py's
 # rules: a stay is a run of consecutive days, split when a released row shows a new facility or
 # admission type; a held row still counts as a day in hospital, but its values are never used, and a
 # stay with no released row isn't an admission yet. Whether a row is held comes from the latest
@@ -60,7 +60,7 @@ def checked_state(run):
 
 
 def build(date, run, facility_names):
-    rows = store.query("SELECT * FROM daily_patients WHERE batch_date <> 'MISSING' AND batch_date <= ? "
+    rows = store.query("SELECT * FROM stored_rows WHERE batch_date <> 'MISSING' AND batch_date <= ? "
                        'ORDER BY batch_date, row_num', [date])
     checked, held, _ = checked_state(run)
     rows['patient_id'] = rows['patient_id'].fillna('').str.strip()

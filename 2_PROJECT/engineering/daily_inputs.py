@@ -3,7 +3,9 @@
 # the pipeline scripts, the gates and the app all read days from here, and no daily CSV is kept on disk.
 #   day_files          one row per current day: name (dayN_patients.csv), day number, batch date, row count,
 #                      sha256 and raw_csv, the exact text that was ingested
-#   daily_patients     every row of every current day, parsed, for queries and the daily snapshot
+#   held_rows          the rows of current days that no released run has accepted; accepted ones are in core.daily_rows, and
+#                      the view stored_rows is both together: every row of every current day (stored_rows.py)
+#   daily_patients     the same rows as stored_rows, still written but read by nothing: the way back, until it is dropped
 #   archived_days      full old copies of a day, by kind: 'archived' (a day taken out of the pipeline, which can be
 #                      restored) and 'edited' (the version before a day was replaced or edited)
 #   app_settings       highest_patient_id, the highest patient number ever stored, so an ID is never given out twice
@@ -18,6 +20,7 @@
 # Nothing scans a folder: a CSV on disk is never read by the
 # pipeline and never blocks it. Every script calls require_database() before reading days.
 from collections import namedtuple
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 import hashlib, re, shutil, sys, time
@@ -29,6 +32,7 @@ import db as dbmod
 import dates
 import recent_cache
 import storage_merge
+import stored_rows
 
 ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = (lambda p: p if p.is_absolute() else ROOT / p)(Path(dbmod.settings()['DUCKDB_PATH']))  # DuckDB only
@@ -119,6 +123,25 @@ def _make_schema(con):
         con.execute(f'ALTER TABLE daily_patients ADD COLUMN {RUN_DATE} VARCHAR')
         con.execute(f'UPDATE daily_patients SET {RUN_DATE} = extract_date')
     storage_merge.merge_days(con)      # databases from before old versions moved into archived_days
+    import db_init                     # held_rows, the core tables and the view over both
+    try:
+        db_init.prepare(con)
+    except BaseException:
+        dbmod.not_done(con, 'daily_inputs')
+        raise
+
+
+# A change to a day moves rows between several tables. On Postgres it is one transaction, and waits for a core rebuild
+# that is moving them too. DuckDB has a single writer, and can't use a key again in the transaction that freed it.
+@contextmanager
+def _saving():
+    with recent_cache.writing(), connect() as con:
+        if con.backend == 'duckdb':
+            yield con
+            return
+        with con.transaction():
+            stored_rows.lock(con)
+            yield con
 
 
 # Whether there is a database to read days from: the DuckDB file, or a reachable Postgres database.
@@ -269,7 +292,7 @@ def unverified_coverage_rows(con=None):
                 "SELECT case_id, patient_id, old_value, new_value, changed_on FROM coverage_cases "
                 "WHERE status NOT IN ('verified', 'cancelled', 'draft') "
                 'ORDER BY changed_on, case_id').fetchall():
-            rows = con.execute('SELECT batch_date, coverage_type FROM daily_patients WHERE patient_id = ? AND batch_date >= ? '
+            rows = con.execute('SELECT batch_date, coverage_type FROM stored_rows WHERE patient_id = ? AND batch_date >= ? '
                                "AND batch_date <> 'MISSING' ORDER BY batch_date, row_num", [pid, start]).fetchall()
             for date, cov in rows:
                 if (cov or '').strip() != new:
@@ -441,6 +464,7 @@ def _put(con, name, raw, source, action, keep_dates=False):
                 [name, day_number(name), date, len(df), sha(raw), raw, source, datetime.now()])
     storage_merge.remember_ids(con, [raw])
     rows = df.reindex(columns=DAY_COLUMNS + [RUN_DATE]).fillna('')
+    stored_rows.hold_day(con, name, rows.values.tolist())
     rows.insert(0, 'row_num', range(1, len(rows) + 1))
     rows.insert(0, 'batch_date', date)
     rows.insert(0, 'day_number', day_number(name))
@@ -456,7 +480,7 @@ def migrate(keep=None, backup_dir=None):
     backup_dir = backup_dir or ROOT / f'data/migration_backup_{datetime.now():%Y%m%d_%H%M%S}'
     report = []
     found = legacy_files()
-    with recent_cache.writing(), connect() as con:
+    with _saving() as con:
         for f in found:
             raw = _file_text(f['path'])
             status, done = f['status'], None
@@ -532,6 +556,7 @@ def _renumber(con, shift):
         new = f'day{d.number + shift}_patients.csv'
         for table in ('day_files', 'daily_patients'):
             con.execute(f'UPDATE {table} SET file_name = ?, day_number = ? WHERE file_name = ?', [new, d.number + shift, d.name])
+        stored_rows.rename_day(con, d.name, new)
         _log(con, 'renumbered', new, f'was {d.name}')
 
 
@@ -549,7 +574,7 @@ def save_day(raw, date, source, replace=False, renumber=False, keep_dates=False)
         raise ValueError(f'{date} is already saved as {plan["existing"]}; tick "replace" to overwrite it')
     if plan['shift'] and not renumber:
         raise ValueError(f'{date} is before day 1; every day would be renumbered by +{plan["shift"]}')
-    with recent_cache.writing(), connect() as con:
+    with _saving() as con:
         if plan['shift']:
             _renumber(con, plan['shift'])
         _put(con, plan['file_name'], raw, source, 'replaced', keep_dates)
@@ -560,7 +585,7 @@ def save_day(raw, date, source, replace=False, renumber=False, keep_dates=False)
 # Overwrite an existing day in place (fixing a row, adding a column). The old version goes to history.
 def write_day(name, raw, source):
     raw = dates.normalize_csv(raw)
-    with recent_cache.writing(), connect() as con:
+    with _saving() as con:
         if not con.execute('SELECT count(*) FROM day_files WHERE file_name = ?', [name]).fetchone()[0]:
             raise ValueError(f'{name} is not in the daily inputs')
         _put(con, name, raw, source, 'edited')
@@ -570,7 +595,7 @@ def write_day(name, raw, source):
 # Take a day out of the pipeline. It is kept in archived_days and can be restored.
 def archive_day(name, reason):
     archive_id = f'{datetime.now():%Y%m%d_%H%M%S_%f}_{name.removesuffix(".csv")}'
-    with recent_cache.writing(), connect() as con:
+    with _saving() as con:
         n = con.execute('''INSERT INTO archived_days SELECT ?, file_name, day_number, batch_date, row_count, sha256,
                                raw_csv, source, ingested_at, ?, ?, 'archived' FROM day_files WHERE file_name = ?''',
                         [archive_id, datetime.now(), reason, name]).fetchone()[0]
@@ -578,6 +603,7 @@ def archive_day(name, reason):
             raise ValueError(f'{name} is not in the daily inputs')
         con.execute('DELETE FROM day_files WHERE file_name = ?', [name])
         con.execute('DELETE FROM daily_patients WHERE file_name = ?', [name])
+        stored_rows.drop_day(con, name)
         _log(con, 'archived', name, f'{reason}; kept as archived day {archive_id}')
     return archive_id
 

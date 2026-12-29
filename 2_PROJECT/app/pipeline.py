@@ -200,7 +200,7 @@ def run(on_step=None):
     if record['stopped_at']:
         status = 'FAILED'
     else:
-        total = int(store.query("SELECT count(*) AS n FROM daily_patients WHERE batch_date <> 'MISSING'")['n'].iloc[0])
+        total = int(store.query("SELECT count(*) AS n FROM stored_rows WHERE batch_date <> 'MISSING'")['n'].iloc[0])
         status = run_status(record['gold'].get('release_status', 'RED'), bool(record['failed']),
                             held_count(record['review']['held_rows']), total)
     record['status'] = status

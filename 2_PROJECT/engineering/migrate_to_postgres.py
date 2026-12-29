@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / 'engineering'))
 sys.path.insert(0, str(ROOT / 'app'))
 import db as dbmod
 import storage_merge
+import stored_rows
 
 
 def source_tables(src):
@@ -39,7 +40,7 @@ def checksums(con):
 def merged_copy(src, folder):
     """src, or when it is a file from before the tables were merged (storage_merge.py), a copy in folder with the
     merge done, so the file itself is still only read."""
-    if src.has_column('archived_days', 'kind') and src.has_column('coverage_cases', 'submitted_by') \
+    if src.has_table('stored_rows') and src.has_column('archived_days', 'kind') and src.has_column('coverage_cases', 'submitted_by') \
             and src.has_column('flags', 'times_reopened') and src.has_column('pipeline_runs', 'flags_synced_at'):
         return src
     import daily_inputs, store
@@ -67,7 +68,7 @@ def main():
     src = dbmod.connect('duckdb', duckdb_path=args.source, read_only=True)
     folder = tempfile.TemporaryDirectory()
     src = merged_copy(src, folder.name)
-    tables = [t for t in source_tables(src) if t not in storage_merge.OLD_TABLES]
+    tables = [t for t in source_tables(src) if t not in (*storage_merge.OLD_TABLES, 'held_rows')]
     counts = {t: src.one(f'SELECT count(*) FROM {t}') for t in tables}
     print(f'DuckDB {args.source or cfg["DUCKDB_PATH"]}: {len(tables)} tables')
     for t in tables:
@@ -109,6 +110,13 @@ def main():
         a, b = checksums(src), checksums(dst)
         if a != b:
             raise SystemExit(f'{len(set(a.items()) ^ set(b.items()))} checksum(s) differ; nothing was copied')
+        # Every stored row waits in held_rows until the core below takes it: which ones are accepted is in the core, and
+        # that isn't copied.
+        rows = stored_rows.every_row(src)
+        stored_rows.fill(dst, rows)
+        if stored_rows.every_row(dst) != rows:
+            raise SystemExit('the stored rows differ; nothing was copied')
+        waiting = stored_rows._waiting(src)
     src.close()
     folder.cleanup()
     print(f'\nCopied {sum(counts.values())} rows in {len(tables)} tables to {url}; counts and '
@@ -117,11 +125,7 @@ def main():
     # The core schema, from the copied days.
     import db_init, core_rules
     run = db_init.latest_released_run(dst)
-    days = db_init.released_days(run, dst) if run else []
-    verified = dst.rows("SELECT patient_id, new_value FROM coverage_cases WHERE status = 'verified'")
-    with dst.transaction():
-        results = db_init.build(dst, days, actor='migration', reset=True)
-        settled = sum(len(core_rules.accept_coverage_change(dst, p, v, 'migration')) for p, v in verified)
+    days, results, settled = db_init.rebuild(dst, run, 'migration', waiting)
     held = sum(r.counts.get('held', 0) for r in results.values())
     print(f'Core schema built from {len(days)} days: {held} rows held, '
           f'{sum(r.reviews for r in results.values())} review items, {settled} settled by verified coverage changes. '

@@ -76,7 +76,7 @@ def test_rows_the_pipeline_held_stay_out_of_the_core():
     save(D1, P1, P4)
     run('R1', held=[(D1, 'P004')])
     assert patients_on(D1) == ['P001']
-    assert core('SELECT patient_id FROM core.patients') == [('P001',)]
+    assert core('SELECT patient_id FROM core.patient_master') == [('P001',)]
     assert core('SELECT count(*) FROM core.review_items') == [(0,)]   # the pipeline's hold isn't counted twice
 
 
@@ -185,4 +185,4 @@ def test_a_row_accepted_in_review_isnt_asked_about_again_by_the_core():
     run('R1')                                             # accepted, so the pipeline released it
     assert patients_on(D2) == ['P004']
     assert core("SELECT status FROM core.review_items WHERE stage = 'identity'") == [('accepted',)]
-    assert core("SELECT sex FROM core.patients") == [('F',)]
+    assert core("SELECT sex FROM core.patient_master") == [('F',)]

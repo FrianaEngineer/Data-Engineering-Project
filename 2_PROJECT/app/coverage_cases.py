@@ -60,7 +60,7 @@ def key(c):
 # is not an edit of that day: it is compared with the patient's earlier days, so a new patient's duplicate needs
 # no form, and a patient who already had coverage needs one only if the copy kept differs from it.
 def detect(items):
-    stored = store.query("SELECT batch_date, patient_id, coverage_type FROM daily_patients WHERE batch_date <> 'MISSING' "
+    stored = store.query("SELECT batch_date, patient_id, coverage_type FROM stored_rows WHERE batch_date <> 'MISSING' "
                          'ORDER BY batch_date, row_num')
     by_date, seen_covs = {}, {}
     for d, pid, cov in stored.itertuples(index=False):
@@ -106,7 +106,7 @@ def detect(items):
 # more than once with different coverages (an unresolved duplicate) is skipped. This is the value detect()
 # compares a duplicate's kept copy with: keeping a copy that differs from it needs a coverage form.
 def recorded_coverage(pid, date):
-    df = store.query("SELECT batch_date, coverage_type FROM daily_patients WHERE trim(patient_id) = ? AND batch_date < ? "
+    df = store.query("SELECT batch_date, coverage_type FROM stored_rows WHERE trim(patient_id) = ? AND batch_date < ? "
                      "AND batch_date <> 'MISSING'", [_norm(pid), date])
     for d, covs in sorted(df.groupby('batch_date')['coverage_type'], key=lambda t: t[0], reverse=True):
         found = {_norm(c) for c in covs}
@@ -160,6 +160,13 @@ def mark_read(user):
 def _set(con, case_id, **changes):
     con.execute(f'UPDATE coverage_cases SET {", ".join(f"{c} = ?" for c in changes)} WHERE case_id = ?',
                 [*changes.values(), case_id])
+    if 'status' in changes:
+        _latest_case(con, con.one('SELECT patient_id FROM coverage_cases WHERE case_id = ?', [case_id]))
+
+
+# core.patient_master shows the status of each patient's latest case.
+def _latest_case(con, patient_id):
+    store.patient_master.work(con, [patient_id])
 
 
 # Every column but the PDF itself, which coverage_forms.pdf reads.
@@ -242,6 +249,7 @@ def submit(change, form, user, request_id=None):
                         [case_id, change['patient_id'], change['old_value'], change['new_value'], change['changed_on'],
                          'awaiting_verification', n > 1, n, user['username'], user['name'], user['role'], now, now,
                          request_id, change.get('old_value_last_seen')])
+            _latest_case(con, change['patient_id'])
         if form:
             coverage_forms.attach(con, case_id, form)
     notify(f'📋 Coverage change to verify ({case_id}): {what}, submitted by {user["name"]}.{many}{pending}',

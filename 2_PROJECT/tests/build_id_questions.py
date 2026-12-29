@@ -1,4 +1,4 @@
-# Builds tests/ask_questions_ids.json: questions on the three core tables (core.patients, core.admissions,
+# Builds tests/ask_questions_ids.json: questions on the three core tables (core.patient_master, core.admissions,
 # core.facilities) that show when a model mixes up patient_id (one per person) and admission_id (one per visit).
 #
 # Every question has two queries:
@@ -26,7 +26,7 @@ import brain
 import store
 from compare_models import norm
 
-P, A, F = 'core.patients', 'core.admissions', 'core.facilities'
+P, A, F = 'core.patient_master', 'core.admissions', 'core.facilities'
 JOIN = f'{A} a JOIN {P} p ON p.patient_id = a.patient_id'
 
 pat, adm, fac = (store.query(f'SELECT * FROM {t}') for t in (P, A, F))
@@ -197,7 +197,7 @@ for i, (cat, question, right, check, trap, mistake) in enumerate(Q, 1):
                 'expected': [[a] for a in answers], 'trap_sql': trap, 'trap_answer': wrong, 'trap_meaning': mistake})
     print(f'{i:>2}. {question} -> {" or ".join(answers)} | mixed up: {wrong} ({mistake})')
 
-doc = {'about': 'Questions on core.patients, core.admissions and core.facilities that show when a model mixes up '
+doc = {'about': 'Questions on core.patient_master, core.admissions and core.facilities that show when a model mixes up '
                 'patient_id (one per person) and admission_id (one per visit). expected is the right answer; '
                 'trap_answer is what the usual mix-up returns. Made by tests/build_id_questions.py.',
        'questions': out}

@@ -30,7 +30,7 @@ def _absences(present, start, end):
 # period (period.Period): keep only changes in it. Rows from before it are still compared, so the first change inside it
 # is found, and the counts are of the changes kept.
 def build(run, fields=FIELDS, trusted_only=True, all_patients=False, period=None):
-    rows = store.query("SELECT * FROM daily_patients WHERE batch_date <> 'MISSING' ORDER BY batch_date, row_num")
+    rows = store.query("SELECT * FROM stored_rows WHERE batch_date <> 'MISSING' ORDER BY batch_date, row_num")
     rows['patient_id'] = rows['patient_id'].fillna('').str.strip()
     rows = rows[rows['patient_id'] != '']
     present = rows.groupby('patient_id')['batch_date'].apply(lambda s: sorted(set(s))).to_dict()

@@ -70,20 +70,22 @@ def test_latest_run_in_a_period(app_db):
 @pytest.fixture
 def core(app_db):
     with store.connect() as con:
-        con.execute('CREATE SCHEMA IF NOT EXISTS core')
-        con.execute('CREATE TABLE core.patients (patient_id VARCHAR, coverage_type VARCHAR)')
-        con.execute("INSERT INTO core.patients VALUES ('P001', 'Medicare'), ('P002', 'Medicaid')")
-        con.execute('CREATE TABLE core.admissions (admission_id VARCHAR, patient_id VARCHAR, admit_date DATE)')
-        con.execute("INSERT INTO core.admissions VALUES ('A001', 'P001', '2026-11-28'), ('A002', 'P001', '2026-12-05'), "
-                    "('A003', 'P002', '2026-11-30')")
+        for pid, cov in (('P001', 'Medicare'), ('P002', 'Medicaid')):
+            con.execute("INSERT INTO core.patient_master (patient_id, birth_date, sex, region, coverage_type, source_run_id) "
+                        "VALUES (?, DATE '1980-01-01', 'F', 'South', ?, 'R')", [pid, cov])
+        con.execute("INSERT INTO core.facilities VALUES ('F001', 'North', 'R')")
+        for aid, pid, admit, left in (('A001', 'P001', '2026-11-28', '2026-11-29'), ('A002', 'P001', '2026-12-05', None),
+                                      ('A003', 'P002', '2026-11-30', None)):
+            con.execute("INSERT INTO core.admissions (admission_id, patient_id, facility_id, admit_date, discharge_date, "
+                        "admission_type, source_run_id) VALUES (?, ?, 'F001', ?, ?, 'Elective', 'R')", [aid, pid, admit, left])
 
 
 @pytest.mark.parametrize('sql, everything, week', [
     ('SELECT COUNT(*) FROM core.admissions', 3, 1),
     ('SELECT COUNT(*) FROM admissions;', 3, 1),
-    ('SELECT COUNT(*) FROM core.patients', 2, 1),
-    ('SELECT COUNT(DISTINCT core.patients.patient_id) FROM core.patients JOIN core.admissions a '
-     'ON a.patient_id = core.patients.patient_id', 2, 1),
+    ('SELECT COUNT(*) FROM core.patient_master', 2, 1),
+    ('SELECT COUNT(DISTINCT core.patient_master.patient_id) FROM core.patient_master JOIN core.admissions a '
+     'ON a.patient_id = core.patient_master.patient_id', 2, 1),
     ('WITH t AS (SELECT patient_id FROM Core.Admissions) SELECT COUNT(*) FROM t', 3, 1),
 ])
 def test_the_models_query_keeps_to_the_period(core, app_db, sql, everything, week):

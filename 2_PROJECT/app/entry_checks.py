@@ -28,7 +28,7 @@ def _text(v):
 
 def patient_records(before):
     before = pd.Timestamp(before).date().isoformat()
-    rows = store.query("SELECT * FROM daily_patients WHERE batch_date <> 'MISSING' AND batch_date < ? "
+    rows = store.query("SELECT * FROM stored_rows WHERE batch_date <> 'MISSING' AND batch_date < ? "
                        'ORDER BY batch_date, row_num', [before])
     _, held, _ = snapshot.checked_state(store.latest_run())
     out = {}

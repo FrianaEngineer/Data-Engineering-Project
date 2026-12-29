@@ -704,7 +704,7 @@ def hidden_note(n, what, key):
 # Each patient's coverage and region on their latest released daily row up to the date (rows the latest
 # run held are skipped). Patients without one keep their silver values.
 def as_of(pat, date, run):
-    rows = store.query("SELECT patient_id, batch_date, coverage_type, region FROM daily_patients "
+    rows = store.query("SELECT patient_id, batch_date, coverage_type, region FROM stored_rows "
                        "WHERE batch_date <> 'MISSING' AND batch_date <= ? ORDER BY batch_date, row_num", [date])
     held = {(r['batch_date'], r['patient_id']) for r in (run or {}).get('review', {}).get('held_rows', [])}
     rows = rows[[(d, p) not in held for d, p in zip(rows['batch_date'], rows['patient_id'])]]
@@ -2049,7 +2049,7 @@ def date_problems(change, new_start, old_end):
     if end and start <= end:
         out.append(f'The new coverage starts on **{fmt(start)}**, but the previous coverage ends on **{fmt(end)}**: they '
                    'overlap. The new coverage has to start after the previous coverage ends.')
-    last = store.query('SELECT max(batch_date) AS d FROM daily_patients WHERE patient_id = ? AND trim(coverage_type) = ? '
+    last = store.query('SELECT max(batch_date) AS d FROM stored_rows WHERE patient_id = ? AND trim(coverage_type) = ? '
                        'AND batch_date < ? AND batch_date <> \'MISSING\'',
                        [change['patient_id'], change['old_value'], change['changed_on']])['d'].iloc[0]
     if last and not pd.isna(last) and start <= pd.Timestamp(last).date():
@@ -2447,8 +2447,8 @@ def page_ingest():
 
 def page_query():
     sql = st.text_area('SQL (read-only)', 'SELECT batch_date, count(*) AS patients, count(DISTINCT facility_id) AS facilities\n'
-                       'FROM daily_patients GROUP BY 1 ORDER BY 1', height=110)
-    st.caption(f'{store.backend_label()} SQL. Tables: day_files, daily_patients, archived_days, ingest_log, pipeline_runs, '
+                       'FROM stored_rows GROUP BY 1 ORDER BY 1', height=110)
+    st.caption(f'{store.backend_label()} SQL. Tables: day_files, stored_rows, archived_days, ingest_log, pipeline_runs, '
                'flags, coverage_cases, and gold_* once a run is released.')
     st.caption(f'To keep to the chosen dates, add: `WHERE batch_date BETWEEN \'{CTX["period"].first}\' AND \'{CTX["period"].last}\'`')
     if st.button('Run query'):
@@ -3194,7 +3194,7 @@ def page_home():
 # The advice for a form sent back, from the reason the verifier gave.
 def fix_advice(case, reason):
     if reason.startswith('Effective date'):
-        last = store.query('SELECT max(batch_date) AS d FROM daily_patients WHERE patient_id = ? AND trim(coverage_type) = ? '
+        last = store.query('SELECT max(batch_date) AS d FROM stored_rows WHERE patient_id = ? AND trim(coverage_type) = ? '
                            'AND batch_date < ? AND batch_date <> \'MISSING\'',
                            [case['patient_id'], case['old_value'], case['changed_on']])['d'].iloc[0]
         after = (pd.Timestamp(last) + timedelta(days=1)).date().isoformat() if last and not pd.isna(last) else case['changed_on']

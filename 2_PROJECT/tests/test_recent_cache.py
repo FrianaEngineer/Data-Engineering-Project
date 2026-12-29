@@ -81,7 +81,7 @@ def test_resets_on_a_new_day(server, monkeypatch):
 def test_recent_days_are_read_without_the_database_and_match_it(no_database):
     add(*[day(n) for n in range(9, -1, -1)])
     name = daily_inputs.files_by_date()[day(2)][0]
-    rows = store.query('SELECT * FROM daily_patients WHERE batch_date BETWEEN ? AND ? ORDER BY batch_date, row_num',
+    rows = store.query('SELECT * FROM stored_rows WHERE batch_date BETWEEN ? AND ? ORDER BY batch_date, row_num',
                        [day(6), day(0)])
     raw = daily_inputs.text(name)
     no_database()
@@ -140,7 +140,7 @@ def test_redis_down_falls_back_and_never_serves_what_it_missed(server, monkeypat
 def test_a_restart_rebuilds_instead_of_trusting_redis(server, monkeypatch):
     add(day(0))
     with daily_inputs.connect() as con:                                # changed behind the cache's back
-        con.execute("UPDATE daily_patients SET region = 'West'")
+        con.execute("UPDATE held_rows SET region = 'West'")
     monkeypatch.setattr(recent_cache, '_fresh', set())
     assert set(store.day_rows(day(0), day(0))['region']) == {'West'}
 

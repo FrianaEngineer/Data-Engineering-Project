@@ -22,7 +22,7 @@ def snapshot():
     """Everything the app reads, from whichever backend is active."""
     with store.connect() as con:
         return {t: sorted(map(repr, con.rows(f'SELECT * FROM {t}')))
-                for t in ('day_files', 'daily_patients', 'ingest_log', 'pipeline_runs', 'archived_days',
+                for t in ('day_files', 'daily_patients', 'stored_rows', 'ingest_log', 'pipeline_runs', 'archived_days',
                           'app_settings', 'notifications')} | {
             'cases': con.rows(f'SELECT {coverage_cases.COLUMNS} FROM coverage_cases'), 'pdf': coverage_forms.pdf('CASE_P001_2026-11-02'), 'gold': con.df('SELECT * FROM gold_patients').to_dict('list')}
 

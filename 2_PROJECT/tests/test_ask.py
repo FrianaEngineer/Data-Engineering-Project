@@ -73,7 +73,8 @@ def test_reads_core_and_matches_coverage_by_visit(app_db):
         db_init.init(con)
         con.execute("INSERT INTO core.facilities VALUES ('F001', 'North Public Medical Center', 'R')")
         for pid, cov in (('P001', 'Medicare'), ('P002', 'Medicaid')):
-            con.execute("INSERT INTO core.patients VALUES (?, DATE '1980-01-01', 'F', 'South', ?, 'R')", [pid, cov])
+            con.execute("INSERT INTO core.patient_master (patient_id, birth_date, sex, region, coverage_type, source_run_id) "
+                        "VALUES (?, DATE '1980-01-01', 'F', 'South', ?, 'R')", [pid, cov])
         for aid, pid in (('A001', 'P001'), ('A002', 'P002')):
             con.execute("INSERT INTO core.admissions VALUES (?, ?, 'F001', DATE '2026-10-01', NULL, 'Elective', NULL, 'R')",
                         [aid, pid])

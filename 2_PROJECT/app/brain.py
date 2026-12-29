@@ -92,7 +92,7 @@ def available_models():
 # can't join on it. The model is never told about daily rows or held rows, and section 6 refuses any other table.
 # A column is TEXT unless 'types' says otherwise.
 TABLES = {
-    'core.patients': {
+    'core.patient_master': {
         'about': 'one row per person',
         'columns': {'patient_id': 'P001, P002, ... one per person, never changes', 'birth_date': 'date of birth',
                     'sex': 'M or F', 'region': 'where the patient lives: Northeast, South, Midwest or West',
@@ -102,7 +102,7 @@ TABLES = {
     'core.admissions': {
         'about': 'one row per visit, so one patient can have many rows',
         'columns': {'admission_id': 'A001, A002, ... one per visit, never repeats',
-                    'patient_id': 'the person, joins to core.patients; repeats for every visit',
+                    'patient_id': 'the person, joins to core.patient_master; repeats for every visit',
                     'facility_id': 'joins to core.facilities', 'admit_date': 'when the visit started',
                     'discharge_date': 'when it ended; NULL while the patient is still in hospital',
                     'admission_type': 'Elective, Emergency or Urgent',
@@ -163,10 +163,10 @@ EXAMPLES = [
     ('which patient was admission A014 for',
      "SELECT patient_id FROM core.admissions WHERE admission_id = 'A014'"),
     ('how many female patients have been admitted',
-     'SELECT COUNT(DISTINCT a.patient_id) FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id '
+     'SELECT COUNT(DISTINCT a.patient_id) FROM core.admissions a JOIN core.patient_master p ON p.patient_id = a.patient_id '
      "WHERE p.sex = 'F'"),
     ('how many admissions were for female patients',
-     "SELECT COUNT(*) FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id WHERE p.sex = 'F'"),
+     "SELECT COUNT(*) FROM core.admissions a JOIN core.patient_master p ON p.patient_id = a.patient_id WHERE p.sex = 'F'"),
     ('how many patients were admitted to the Central Public Medical Center',
      'SELECT COUNT(DISTINCT a.patient_id) FROM core.admissions a JOIN core.facilities f ON f.facility_id = '
      "a.facility_id WHERE f.facility_name = 'Central Public Medical Center'"),
@@ -174,11 +174,11 @@ EXAMPLES = [
      'SELECT COUNT(*) FROM core.admissions WHERE discharge_date IS NULL'),
     ('what was the average age at admission in October 2026',
      'SELECT ROUND(AVG(EXTRACT(YEAR FROM AGE(a.admit_date, p.birth_date))), 1) FROM core.admissions a '
-     'JOIN core.patients p ON p.patient_id = a.patient_id '
+     'JOIN core.patient_master p ON p.patient_id = a.patient_id '
      "WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01'"),
     ('how many patients were admitted in October 2026 and what were their sex and age',
      'SELECT COUNT(*) OVER () AS patients, p.patient_id, p.sex, EXTRACT(YEAR FROM AGE(MIN(a.admit_date), p.birth_date)) '
-     'AS age FROM core.admissions a JOIN core.patients p ON p.patient_id = a.patient_id '
+     'AS age FROM core.admissions a JOIN core.patient_master p ON p.patient_id = a.patient_id '
      "WHERE a.admit_date >= '2026-10-01' AND a.admit_date < '2026-11-01' "
      'GROUP BY p.patient_id, p.sex, p.birth_date ORDER BY p.patient_id'),
 ]
@@ -196,7 +196,7 @@ Tables:
 What each ID means:
 - patient_id (P004) is one person. It never changes, and it repeats in core.admissions, once for every visit.
 - admission_id (A012) is one visit. Every visit gets a new one, so it never repeats.
-- Facts about the person (birth_date, sex, region, current coverage) are in core.patients. Facts about the visit
+- Facts about the person (birth_date, sex, region, current coverage) are in core.patient_master. Facts about the visit
   (dates, length_of_stay, admission_type, facility_id) are in core.admissions. Join them on patient_id when a
   question needs both.
 
@@ -228,12 +228,12 @@ Rules:
   how many.
 {dates}- "north", "central" and "south" are facilities F001, F002 and F003.
 - For "most" or "most common", return the value and its count, biggest first. The most common region is
-  SELECT region, COUNT(*) AS n FROM core.patients GROUP BY region ORDER BY n DESC LIMIT 1.
+  SELECT region, COUNT(*) AS n FROM core.patient_master GROUP BY region ORDER BY n DESC LIMIT 1.
 - "Most common admission" means admission_type. An admission_id is unique, so it is never the most common.
 - "Most common A and B" asks two questions: find each in its own subquery, with the same filter in both, and return one
-  row. The most common sex and region is SELECT (SELECT sex FROM core.patients GROUP BY sex ORDER BY COUNT(*) DESC
-  LIMIT 1) AS sex, (SELECT region FROM core.patients GROUP BY region ORDER BY COUNT(*) DESC LIMIT 1) AS region.
-- "Coverage type" means current coverage, coverage_type in core.patients. Coverage at admission or at a facility is
+  row. The most common sex and region is SELECT (SELECT sex FROM core.patient_master GROUP BY sex ORDER BY COUNT(*) DESC
+  LIMIT 1) AS sex, (SELECT region FROM core.patient_master GROUP BY region ORDER BY COUNT(*) DESC LIMIT 1) AS region.
+- "Coverage type" means current coverage, coverage_type in core.patient_master. Coverage at admission or at a facility is
   coverage_at_admit in gold_admission_coverage, which has its own facility_id. Use the gold_ tables only for those,
   coverage at discharge, coverage changes and coverage periods.
 - Every column in the gold_ tables is text. To join gold_admission_coverage g to core.admissions a, use
@@ -432,7 +432,7 @@ def in_period(sql, period):
         return s
     between = f"BETWEEN DATE '{date.fromisoformat(period.first)}' AND DATE '{date.fromisoformat(period.last)}'"
     copies = {
-        'core.patients': f'patient_id IN (SELECT patient_id FROM core.admissions WHERE admit_date {between})',
+        'core.patient_master': f'patient_id IN (SELECT patient_id FROM core.admissions WHERE admit_date {between})',
         'core.admissions': f'admit_date {between}',
         'gold_admission_coverage': f'CAST(admit_date AS DATE) {between}',
         'gold_scd2_coverage_history': f"effective_from <= '{period.last}' AND effective_to >= '{period.first}'",

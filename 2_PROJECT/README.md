@@ -433,7 +433,9 @@ copied days.
 | Table | Contents |
 |---|---|
 | `day_files` | One row per current day: `file_name` (`dayN_patients.csv`), `day_number`, `batch_date`, `row_count`, `sha256`, `raw_csv` (exact text), `source`, `ingested_at` |
-| `daily_patients` | Every row of every current day, parsed (the 8 columns + `run_date`), for queries and the app |
+| `stored_rows` (view) | Every row of every current day, parsed (the 8 columns + `run_date`), for queries and the app: `core.daily_rows` and `held_rows` together |
+| `held_rows` | The rows no released run has accepted, exactly as entered, with `status` (`unchecked`: saved since the last released run; `held`: waiting for a person; `copy`: the same as, or replaced by, an accepted row), `reason` and `held_since`. An accepted row moves to `core.daily_rows` |
+| `daily_patients` | The same rows as `stored_rows`. Still written, but nothing reads it: it is kept as the way back until it is dropped on purpose |
 | `archived_days` | Full old copies of a day, by `kind`: `archived` (taken out of the pipeline; can be restored) and `edited` (the version before a day was replaced or edited) |
 | `ingest_log` | Every add, replace, edit, renumber, archive, restore, migration, readmission confirmation and gold release |
 | `confirmed_readmissions` | Patient/date pairs a person confirmed as real readmissions |
@@ -445,7 +447,10 @@ copied days.
 
 A database made before these tables were merged is brought up to date the first time the app opens it
 (`engineering/storage_merge.py`). The old tables (`day_file_versions`, `flag_events`, `flag_syncs`,
-`coverage_case_events`, `coverage_forms`) stay in it, unused, until they are dropped on purpose.
+`coverage_case_events`, `coverage_forms`) stay in it, unused, until they are dropped on purpose. The same goes for
+`core.patients` and `core.daily_staging` on Postgres, replaced by `core.patient_master` and `held_rows`
+(`db_init.prepare`: the rows are moved and the core is built again in one transaction, which undoes itself if any row
+would be lost or altered). Back up the database before opening it with a newer version of the app.
 
 Each day is stored as its exact CSV text and parsed the same way a file would be, so scripts see a day exactly as
 they would see the CSV. Day names follow the date: `dayN` is day 1's date + (N − 1) days.
@@ -509,7 +514,7 @@ keeps a copy of the SCD audit trail in the run record before medallion overwrite
 
 ### Core schema (`db/`)
 
-A relational schema for `facilities`, `patients`, `admissions` and the daily rows, in the same database as the
+A relational schema for `facilities`, `patient_master`, `admissions` and the daily rows, in the same database as the
 app's tables. The hospital rules are enforced in the database and in `engineering/core_rules.py`.
 
 **The order data goes through:**
@@ -530,7 +535,8 @@ app's tables. The hospital rules are enforced in the database and in `engineerin
    database*. Accepted rows never hold bad data: *Technical tools → Ingest → Core integrity* checks the core tables.
 
 The core is rebuilt from the released rows after each released run. Review decisions, discharge answers and the
-facilities list are kept and re-applied. Before Save, **Checks before saving** shows what the checks would hold
+facilities list are kept and re-applied. The rows it has accepted go back to `held_rows` first, and afterwards the stored
+rows are compared with the ones from before: if any is missing or different, the rebuild is undone. Before Save, **Checks before saving** shows what the checks would hold
 in the file. It keeps nothing.
 
 On **Daily patients → Add a day**, the *Core database* panel shows:
@@ -553,8 +559,15 @@ On DuckDB the core tables are in the app's own `data/warehouse.duckdb`.
 | `db/postgres_schema.sql` | Tables and constraints, plus the Postgres-only ones: one open admission per patient, no overlapping stays (`EXCLUDE`), and roles `app_admin` / `app_staff` (only the admin changes facilities) |
 | `db/duckdb_schema.sql` | The same tables and columns for DuckDB |
 | `db/views.sql` | `facility_census`, `facility_daily_census`, `pending_discharges`, `daily_prefill`, `open_reviews` |
+| `db/staging.sql` | The temporary table and views an upload is compared in; nothing in it is kept |
 | `db/ingest_day.sql` | The upload rules, step by step (see the header of the file) |
 | `db/invariants.sql` | Checks run before every upload commits. On DuckDB they stand in for the Postgres-only constraints |
+
+**The master patient table** (`core.patient_master`, `engineering/patient_master.py`) has one row per patient: the trusted
+details (birth date, sex, region, current coverage), and what follows from the other tables: coverage periods, where the
+patient is now, first, last and total admissions, days in hospital, last day seen, open flags and the state of the latest
+coverage case. It is worked out again whenever one of those changes. `updated_at` is when the patient last changed.
+*Ask the data* uses only the trusted details, since the totals cover all dates and not the period chosen on the page.
 
 **Switching backend.** Copy `.env.example` to `.env` and set `DB_BACKEND=duckdb` or `DB_BACKEND=postgres`. An
 environment variable of the same name overrides the file. `engineering/db.py` gives both backends the same calls.
@@ -571,7 +584,7 @@ uv run python 2_PROJECT/engineering/db_init.py --backend postgres --seed   # tab
 
 - **Unknown facility.** A `facility_id` that isn't in `facilities` is an error in the daily csv. The row is held
   for review and the rest of the file loads.
-- **New patient.** Added to `patients`, and an admission is opened.
+- **New patient.** Added to `patient_master`, and an admission is opened.
 - **Transfer.** P004 in F001 on day 1 and in F002 on day 2: the F001 admission closes on day 1 and a new F002
   admission opens on day 2, so F001's count drops by 1 and F002's rises by 1.
 - **Duplicates.** The same patient twice in a file, or a day uploaded again with different values. Identical
@@ -580,8 +593,8 @@ uv run python 2_PROJECT/engineering/db_init.py --backend postgres --seed   # tab
 - **Same day uploaded again.** The same file changes nothing. A re-upload with an extra patient (for example,
   the admin's day 1 after the receptionist's) is checked against `admissions`, and only patients not already
   admitted on that day are added.
-- **Changed patient details.** If a known patient's details differ from `patients` on a later day, the row still
-  loads, but `patients` is only updated when a reviewer accepts the change.
+- **Changed patient details.** If a known patient's details differ from `patient_master` on a later day, the row still
+  loads, but `patient_master` is only updated when a reviewer accepts the change.
 - **Missing patient.** Nobody is discharged automatically. A patient missing from the latest day appears in
   `pending_discharges` for the app to ask about. `confirm_discharge` closes the admission on the last day seen.
   `decline_discharge` keeps it open and logs a `missing_from_day` review.

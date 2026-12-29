@@ -7,7 +7,7 @@
 # saves exactly what was asked. If the day changed after the request was made, it can't be approved (it
 # would overwrite that change): it has to be rejected and asked for again. One request per day can wait at
 # a time, and a day with a waiting request can't be saved until it is decided or withdrawn.
-# Whether a row was entered before today comes from the stored rows (daily_patients.run_date), never from
+# Whether a row was entered before today comes from the stored rows (stored_rows.run_date), never from
 # run_date values in the incoming file, so writing today's date into an old row doesn't unlock it.
 from collections import Counter
 from datetime import datetime
@@ -39,7 +39,7 @@ def _norm(v):
 
 # A day's stored rows as (values, run_date), values in DAY_COLUMNS order.
 def _stored(con, name):
-    rows = con.execute(f'SELECT {", ".join(DAY_COLUMNS)}, run_date FROM daily_patients WHERE file_name = ? '
+    rows = con.execute(f'SELECT {", ".join(DAY_COLUMNS)}, run_date FROM stored_rows WHERE file_name = ? '
                        'ORDER BY row_num', [name]).fetchall()
     return [(tuple(_norm(v) for v in r[:-1]), _norm(r[-1])) for r in rows]
 
@@ -86,7 +86,7 @@ def _free_copies(con, date, before, after):
     for pid, n in Counter(v[i] for v, _ in before).items():
         if n < 2 or not pid:
             continue
-        if con.execute("SELECT 1 FROM daily_patients WHERE patient_id = ? AND batch_date < ? AND batch_date <> 'MISSING' "
+        if con.execute("SELECT 1 FROM stored_rows WHERE patient_id = ? AND batch_date < ? AND batch_date <> 'MISSING' "
                        'LIMIT 1', [pid, date]).fetchone():
             continue
         kept = Counter(v for v, _ in after if v[i] == pid)
