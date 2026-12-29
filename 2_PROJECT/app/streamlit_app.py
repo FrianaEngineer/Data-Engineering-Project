@@ -646,7 +646,9 @@ def hero(title, value, sub='', color=None, size='2rem'):
 # drops a widget's value whenever a page run ends before drawing it (as opening another page from a button does).
 def current_period():
     s = st.session_state
-    return period.make(s.get('period_kept', period.ALL), snapshot.available_dates(), approvals.today(), s.get('period_dates'))
+    choice = s.get('period_kept', period.ALL)
+    return period.make(choice, snapshot.available_dates(), approvals.today(), s.get('period_dates'),
+                       store.recent_dates() if choice == 'Last 7 days' else ())
 
 
 def set_period(choice):
@@ -1802,14 +1804,12 @@ def day_changes(run, date, start=None):
             data.insert(0, 'date', list(on))
         return data
 
-    rows = store.query('SELECT * FROM daily_patients WHERE batch_date BETWEEN ? AND ? ORDER BY batch_date, row_num',
-                       [start, date])
+    rows = store.day_rows(start, date)
     gone = [(d, e) for d, e in day_evs if e['event'] == 'Discharged']
     left = []
     if gone:
-        last_rows = store.query('SELECT * FROM daily_patients WHERE ' + ' OR '.join(
-            ['(patient_id = ? AND batch_date = ?)'] * len(gone)) + ' ORDER BY row_num',
-            [x for _, e in gone for x in (e['patient_id'], e['date'])]).drop_duplicates(['patient_id', 'batch_date'], keep='last')
+        left_on = [e['date'] for _, e in gone]
+        last_rows = store.day_rows(min(left_on), max(left_on)).drop_duplicates(['patient_id', 'batch_date'], keep='last')
         # The discharge is only known from the next day's file (the patient is missing from it), so the row is dated
         # that day and entered when that day's data was. The other values are the patient's last ones.
         for d, e in gone:
@@ -2011,8 +2011,8 @@ def _form_list(forms, key):
 def record_values(change, row=None):
     pid = change['patient_id']
     if row is None:
-        row = store.query('SELECT * FROM daily_patients WHERE patient_id = ? AND batch_date = ? ORDER BY row_num LIMIT 1',
-                          [pid, change['changed_on']])
+        row = store.day_rows(change['changed_on'], change['changed_on'])
+        row = row[row['patient_id'] == pid]
         row = row.iloc[0].to_dict() if len(row) else {}
     names = pipeline.read_csv('data/bronze/facilities.csv')
     names = dict(zip(names['facility_id'], names['facility_name'])) if 'facility_name' in names else {}

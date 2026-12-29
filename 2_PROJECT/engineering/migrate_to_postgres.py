@@ -103,6 +103,8 @@ def main():
     print(f'Core schema built from {len(days)} days: {held} rows held, '
           f'{sum(r.reviews for r in results.values())} review items, {settled} settled by verified coverage changes. '
           f'Integrity: {core_rules.audit(dst) or "clean"}.')
+    import recent_cache
+    recent_cache.clear()       # the copied days replace whatever Redis held for this database
     print('Next: set DB_BACKEND=postgres in 2_PROJECT/.env and restart the app.')
     dst.close()
 

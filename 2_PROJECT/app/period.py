@@ -1,5 +1,7 @@
 # The time period picked at the top of every page (streamlit_app.py draws the bar). Pure date logic, no Streamlit, so
-# it can be tested on its own. "Today", "Last 7 days" and "This month" are real calendar dates, ending today.
+# it can be tested on its own. "Today" and "This month" are real calendar dates, ending today.
+# "Last 7 days" is the last 7 days that have patients, so it starts further back when some dates have none; it also ends
+# today, so what was done since the last of them (a run, a request) is still in it.
 #   first, last  the first and last date in the period, as YYYY-MM-DD
 #   day          the date "as of" figures use: the last stored day in the period (its last date when none is stored)
 #   everything   All dates was picked, so nothing is left out, whatever its date
@@ -41,12 +43,13 @@ class Period:
         return f'on {self.first}' if self.first == self.last else f'from {self.first} to {self.last}'
 
 
-# stored: the stored days, oldest first. picked: (first, last) dates for "Pick dates".
-def make(choice, stored, today, picked=None):
+# stored: the stored days, oldest first. recent: the last 7 with patients (store.recent_dates()). picked: (first, last) dates for "Pick dates".
+def make(choice, stored, today, picked=None, recent=()):
     today = date.fromisoformat(str(today))
     first = last = today
     if choice == 'Last 7 days':
-        first = today - timedelta(days=6)
+        first = min([today - timedelta(days=6), *map(date.fromisoformat, recent[:1])])
+        stored = recent or stored       # a day saved without patients isn't one of the 7
     elif choice == 'This month':
         first = today.replace(day=1)
     elif choice == CUSTOM and picked:

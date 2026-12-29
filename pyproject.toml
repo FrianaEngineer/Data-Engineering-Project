@@ -13,7 +13,13 @@ dependencies = [
     "reportlab>=5.1.0",
     "psycopg[binary]>=3.2",
     "openai>=3.65.0",
+    "redis>=5",
 ]
 
 [tool.uv]
 package = false
+
+[dependency-groups]
+dev = [
+    "fakeredis>=2.26",
+]

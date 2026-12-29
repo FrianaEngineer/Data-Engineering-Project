@@ -30,6 +30,14 @@ def test_picked_dates_and_no_stored_days():
     assert period.make(period.ALL, [], '2026-12-10').day == '2026-12-10'
 
 
+def test_last_7_days_reaches_back_past_empty_days():
+    recent = ['2026-11-20', '2026-11-28', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-05']
+    p = period.make('Last 7 days', ['2026-11-01'] + recent + ['2026-12-09'], '2026-12-10', recent=recent)
+    assert (p.first, p.last, p.day, list(p.days)) == ('2026-11-20', '2026-12-10', '2026-12-05', recent)
+    few = period.make('Last 7 days', ['2026-12-09'], '2026-12-10', recent=['2026-12-09'])
+    assert (few.first, few.days) == ('2026-12-04', ('2026-12-09',))
+
+
 def test_rows_keep_both_ends_times_and_values_that_are_not_dates():
     p = period.make('Last 7 days', STORED, '2026-12-10')
     df = pd.DataFrame({'d': ['2026-12-03', '2026-12-04', '2026-12-10 23:59:00', '2026-12-11', 'all days', '', None]})

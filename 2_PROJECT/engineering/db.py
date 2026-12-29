@@ -4,6 +4,7 @@
 #   DATABASE_URL       postgresql://localhost:5432/de_project         (postgres)
 #   DUCKDB_PATH        data/warehouse.duckdb, relative to 2_PROJECT    (duckdb)
 #   TEST_DATABASE_URL  the Postgres database the tests may wipe
+#   REDIS_URL          redis://localhost:6379/0, for the last 7 days (recent_cache.py); empty (default) = no cache
 # On Postgres the app's tables live in schema `app` and the core schema in `core`, in one database; every
 # connection searches app, core, public, so the app's SQL names tables without a schema. On DuckDB the app's
 # tables are in `main` and the core in `core`, in one file.
@@ -38,7 +39,7 @@ def _read_env_file(path=ROOT / '.env'):
 def settings():
     merged = {'DB_BACKEND': 'duckdb', 'DATABASE_URL': 'postgresql://localhost:5432/de_project',
               'DUCKDB_PATH': 'data/warehouse.duckdb',
-              'TEST_DATABASE_URL': 'postgresql://localhost:5432/de_project_test'}
+              'TEST_DATABASE_URL': 'postgresql://localhost:5432/de_project_test', 'REDIS_URL': ''}
     merged.update(_read_env_file())
     merged.update({k: v for k, v in os.environ.items() if k in merged})
     merged['DB_BACKEND'] = merged['DB_BACKEND'].lower()

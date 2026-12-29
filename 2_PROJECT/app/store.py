@@ -16,7 +16,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'engineering'))
-import daily_inputs
+import daily_inputs, recent_cache
 # Streamlit only reloads edited modules inside app/, so pick up edits to engineering/daily_inputs.py here.
 importlib.reload(daily_inputs)
 from daily_inputs import (DAY_COLUMNS, DB_PATH, day_number, files_by_date, plan_day, archive_day, restore_day,
@@ -193,12 +193,30 @@ def ingest_log(limit=200):
     return query('SELECT * FROM ingest_log ORDER BY logged_at DESC LIMIT ?', [limit])
 
 
+# The last 7 days come from Redis (engineering/recent_cache.py), older ones from the database.
 def read_day(name):
-    return daily_inputs.read(name)
+    return parse_csv(day_text(name))
 
 
 def day_text(name):
-    return daily_inputs.text(name)
+    cached = recent_cache.text(name)
+    return daily_inputs.text(name) if cached is None else cached
+
+
+# The stored rows from first to last (YYYY-MM-DD), by date and row number: from Redis when it holds the whole range.
+def day_rows(first, last):
+    cached = recent_cache.rows(first, last)
+    return cached if cached is not None else query(
+        'SELECT * FROM daily_patients WHERE batch_date BETWEEN ? AND ? ORDER BY batch_date, row_num', [first, last])
+
+
+# The last 7 dates that have patients, oldest first: the ones Redis holds, or worked out from the database without it.
+def recent_dates():
+    held = recent_cache.dates()
+    if held:
+        return held
+    with connect() as con:
+        return recent_cache.latest_dates(con)
 
 
 # Every day's raw CSV as {name: text}, in day order, over one connection.

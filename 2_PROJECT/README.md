@@ -20,6 +20,8 @@ All data in this repository is synthetic.
 
 ## Contents
 
+- [Architecture](#architecture)
+
 1. [Main workflow vs. older demos](#main-workflow-vs-older-demos)
 2. [Prerequisites](#prerequisites)
 3. [Installation](#installation)
@@ -34,6 +36,12 @@ All data in this repository is synthetic.
 12. [Checks and tests](#checks-and-tests)
 13. [Running the pipeline from the command line](#running-the-pipeline-from-the-command-line)
 14. [Troubleshooting](#troubleshooting)
+
+---
+
+## Architecture
+
+![The app reads the last 7 days from Redis and older days from Postgres; saves go to Postgres and then through the pipeline](docs/architecture.svg)
 
 ---
 
@@ -58,6 +66,7 @@ All data in this repository is synthetic.
   | pandas | >= 2.2 |
   | duckdb | >= 1.1 |
   | psycopg[binary] | >= 3.2 |
+  | redis | >= 5 |
   | pytest | >= 8 |
   | streamlit | >= 1.66.1 |
   | plotly | >= 7.1.0 |
@@ -97,7 +106,7 @@ Without uv (standard `venv` + `pip`):
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "pandas>=2.2" "duckdb>=1.1" "pytest>=8" "streamlit>=1.66.1" "plotly>=7.1.0"
+pip install "pandas>=2.2" "duckdb>=1.1" "pytest>=8" "streamlit>=1.66.1" "plotly>=7.1.0" "redis>=5"
 ```
 
 ---
@@ -142,6 +151,7 @@ app/
   flags.py              Persistent flag tracking (first flagged, open for, needs review, resolved)
 engineering/
   daily_inputs.py       DuckDB storage of daily inputs (shared by the app and every script)
+  recent_cache.py       The last 7 days with data, kept in Redis
   patient_checks.py     Shared row checks and CSV parsing
   migrate_daily_inputs.py  One-off import of old daily CSVs into DuckDB
   incremental/incremental_load.py   Compares each day with the day before; writes held rows and review flags
@@ -440,6 +450,25 @@ they would see the CSV. Day names follow the date: `dayN` is day 1's date + (N â
 In outputs such as `outputs/quarantine.csv`, a day is labelled `data/fixtures/dayN_patients.csv`. This is a label
 only; the data comes from the database, not from a file at that path.
 
+### The last 7 days in Redis (`engineering/recent_cache.py`)
+
+The 7 most recent stored days are also kept in Redis, so the app reads them without a database query. The database
+keeps every day, those 7 included, and stays the only authoritative copy.
+
+- **Which days:** the last 7 calendar days when all of them have data. A date with no data is skipped and an older one
+  takes its place, so there are always 7 (fewer only while fewer are stored). A saved day in which no row names a
+  patient counts as no data. A day dated after today waits for its date.
+- **Daily reset:** the first read on a new date replaces the whole set. To do it at a set time instead, run
+  `uv run python 2_PROJECT/engineering/recent_cache.py` from cron.
+- **Changes:** adding, editing, archiving or restoring a day clears the set first and rebuilds it afterwards. Changing
+  rows directly in SQL doesn't: run the command above after that.
+- **Who reads it:** the app's day views, when every date asked for is in Redis. A longer range comes from the database,
+  and so does everything the pipeline, gates, approvals and core read.
+- **Redis off or down:** the app reads the database instead, and tries Redis again after 30 seconds.
+
+Set `REDIS_URL` in `2_PROJECT/.env` (a hosted app sets it as a root-level secret). Local setup, once:
+`brew install redis && brew services start redis`.
+
 ### Uploaded inputs, fixture files and database records
 
 - **Uploads and manual entries** go straight into the database. No CSV copy is written to disk.
@@ -639,7 +668,9 @@ is shown in the Days table and the day's data table.
 - One bar at the top of every page picks the dates for the whole app: **Today**, **Last 7 days**, **This month**,
   **All dates** (the default) or **Pick dates** (a calendar: click a start date, then an end date).
 - The choice stays on every page until you change it. Signing out or reloading the browser page resets it.
-- Today, Last 7 days and This month are calendar dates ending today, even when today's roster isn't stored yet.
+- Today and This month are calendar dates ending today, even when today's roster isn't stored yet.
+- Last 7 days is the last 7 days that **have patients**, the same ones Redis holds. It starts further back when some dates
+  have none, and ends today, so runs and requests made since are included.
 - Summary and Home count admissions that **started** in the period; average stay uses stays that **ended** in it.
   "In hospital", coverage and region are as of the period's last stored day, where a stay counts as discharged only if
   its `discharge_date` is **before** that day.

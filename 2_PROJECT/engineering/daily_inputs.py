@@ -12,7 +12,9 @@
 # Each day keeps the label it had as a file, data/fixtures/dayN_patients.csv, as its source in
 # outputs/quarantine.csv and the other outputs, so those files keep the same format and values.
 # Days get in only by being added (the app, or migrate() / engineering/migrate_daily_inputs.py when run on
-# purpose for old CSVs in data/fixtures). Nothing scans a folder: a CSV on disk is never read by the
+# purpose for old CSVs in data/fixtures). Every change to a day runs inside recent_cache.writing(), which keeps the
+# copy of the last 7 days in Redis in step (recent_cache.py); everything read from this module is the database.
+# Nothing scans a folder: a CSV on disk is never read by the
 # pipeline and never blocks it. Every script calls require_database() before reading days.
 from collections import namedtuple
 from datetime import datetime, timedelta
@@ -24,6 +26,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import db as dbmod
 import dates
+import recent_cache
 
 ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = (lambda p: p if p.is_absolute() else ROOT / p)(Path(dbmod.settings()['DUCKDB_PATH']))  # DuckDB only
@@ -442,7 +445,7 @@ def migrate(keep=None, backup_dir=None):
     backup_dir = backup_dir or ROOT / f'data/migration_backup_{datetime.now():%Y%m%d_%H%M%S}'
     report = []
     found = legacy_files()
-    with connect() as con:
+    with recent_cache.writing(), connect() as con:
         for f in found:
             raw = _file_text(f['path'])
             status, done = f['status'], None
@@ -533,7 +536,7 @@ def save_day(raw, date, source, replace=False, renumber=False, keep_dates=False)
         raise ValueError(f'{date} is already saved as {plan["existing"]}; tick "replace" to overwrite it')
     if plan['shift'] and not renumber:
         raise ValueError(f'{date} is before day 1; every day would be renumbered by +{plan["shift"]}')
-    with connect() as con:
+    with recent_cache.writing(), connect() as con:
         if plan['shift']:
             _renumber(con, plan['shift'])
         _put(con, plan['file_name'], raw, source, 'replaced', keep_dates)
@@ -544,7 +547,7 @@ def save_day(raw, date, source, replace=False, renumber=False, keep_dates=False)
 # Overwrite an existing day in place (fixing a row, adding a column). The old version goes to history.
 def write_day(name, raw, source):
     raw = dates.normalize_csv(raw)
-    with connect() as con:
+    with recent_cache.writing(), connect() as con:
         if not con.execute('SELECT count(*) FROM day_files WHERE file_name = ?', [name]).fetchone()[0]:
             raise ValueError(f'{name} is not in the daily inputs')
         _put(con, name, raw, source, 'edited')
@@ -554,7 +557,7 @@ def write_day(name, raw, source):
 # Take a day out of the pipeline. It is kept in archived_days and can be restored.
 def archive_day(name, reason):
     archive_id = f'{datetime.now():%Y%m%d_%H%M%S_%f}_{name.removesuffix(".csv")}'
-    with connect() as con:
+    with recent_cache.writing(), connect() as con:
         n = con.execute('''INSERT INTO archived_days SELECT ?, file_name, day_number, batch_date, row_count, sha256,
                                raw_csv, source, ingested_at, ?, ? FROM day_files WHERE file_name = ?''',
                         [archive_id, datetime.now(), reason, name]).fetchone()[0]
