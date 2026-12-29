@@ -61,7 +61,9 @@ def read_days(files, held):
     for f in files:
         raw, _ = daily_inputs.read(f)
         rows.append(raw.assign(source_file=f.source, day=f.number))
-    daily = pd.concat(rows, ignore_index=True)
+    return place_rows(pd.concat(rows, ignore_index=True), held)
+
+def place_rows(daily, held):
     daily['date'] = pd.to_datetime(daily['extract_date'], format='%Y-%m-%d', errors='coerce')
     daily['held'] = [(f, k) in held for f, k in zip(daily['source_file'], daily['patient_id'])]
     daily = daily[(daily['patient_id'].map(as_text) != MISSING) & daily['date'].notna()]
@@ -69,10 +71,11 @@ def read_days(files, held):
 
 # Build the bronze patients and admissions tables from the given daily files, leaving out held rows.
 # Returns the two tables, the daily rows, and the stays that were held whole.
-def build_bronze(files, held):
-    daily = read_days(files, held)
+# daily, last_date: some patients' rows (as read_days gives them) and the latest stored date, for the quick check.
+def build_bronze(files, held, daily=None, last_date=None):
+    daily = read_days(files, held) if daily is None else daily
     released = daily[~daily['held']]
-    last_date = daily['date'].max()
+    last_date = daily['date'].max() if last_date is None else last_date
 
     patients = released.groupby('patient_id', sort=True).last().reset_index()
     patients['source_run_id'] = 'RUN_D' + patients['day'].astype(str)
@@ -169,44 +172,46 @@ def test_up_to_day(files, admissions, held):
         check(f'up to day {n}: finished admissions match the full build', same)
 
 # ---------------------------------------------------------------- run
-daily_inputs.require_database()
-files = daily_inputs.days()
-if not files:
-    sys.exit('no days in the daily inputs')
-require_valid_dates()
+# Under a main guard because the quick check (engineering/quick_check.py) uses build_bronze above.
+if __name__ == '__main__':
+    daily_inputs.require_database()
+    files = daily_inputs.days()
+    if not files:
+        sys.exit('no days in the daily inputs')
+    require_valid_dates()
 
-days = run_incremental()
-quarantine = read_csv(OUT / 'quarantine.csv')
-review = read_csv(OUT / 'human_review.csv')
-held = set(zip(quarantine['source_file'], quarantine['patient_id']))
+    days = run_incremental()
+    quarantine = read_csv(OUT / 'quarantine.csv')
+    review = read_csv(OUT / 'human_review.csv')
+    held = set(zip(quarantine['source_file'], quarantine['patient_id']))
 
-patients, admissions, daily, held_stays = build_bronze(files, held)
-patients.to_csv(BRONZE / 'patients.csv', index=False)
-admissions.to_csv(BRONZE / 'admissions.csv', index=False)
+    patients, admissions, daily, held_stays = build_bronze(files, held)
+    patients.to_csv(BRONZE / 'patients.csv', index=False)
+    admissions.to_csv(BRONZE / 'admissions.csv', index=False)
 
-# Days incremental_load.py didn't release as GREEN, with the summary it printed for them.
-flagged = {day: out for day, out in days.items() if out['release_status'] != 'GREEN'}
-print('incremental_load.py — days not GREEN:')
-print(json.dumps(flagged, indent=2) if flagged else '  none, every day is GREEN')
-worst = 'RED' if any(o['release_status'] == 'RED' for o in days.values()) else ('YELLOW' if flagged else 'GREEN')
-summary = {
-    'release_status': worst,
-    'days_checked': len(files),
-    'up_to': daily['extract_date'].max(),
-    'held_rows': [{'file': Path(r.source_file).name, 'patient_id': r.patient_id, 'reason': r.reason, 'detail': r.detail}
-                  for r in quarantine.itertuples()],
-    'held_stays': held_stays,
-    'human_review': [{'patient_id': r.patient_id, 'event': r.event, 'extract_date': r.extract_date} for r in review.itertuples()],
-    'decision_ready_rows': int((~daily['held']).sum()),
-    'bronze': {'patients': len(patients), 'admissions': len(admissions),
-               'still_in_hospital': int((admissions['discharge_date'] == '').sum())},
-}
-print('patient tracking summary:')
-print(json.dumps(summary, indent=2))
-# The same JSON as printed above, saved for later: the days not GREEN and the summary.
-(OUT / 'patient_tracking_summary.json').write_text(
-    json.dumps({'incremental_days_not_green': flagged, 'summary': summary}, indent=2))
+    # Days incremental_load.py didn't release as GREEN, with the summary it printed for them.
+    flagged = {day: out for day, out in days.items() if out['release_status'] != 'GREEN'}
+    print('incremental_load.py — days not GREEN:')
+    print(json.dumps(flagged, indent=2) if flagged else '  none, every day is GREEN')
+    worst = 'RED' if any(o['release_status'] == 'RED' for o in days.values()) else ('YELLOW' if flagged else 'GREEN')
+    summary = {
+        'release_status': worst,
+        'days_checked': len(files),
+        'up_to': daily['extract_date'].max(),
+        'held_rows': [{'file': Path(r.source_file).name, 'patient_id': r.patient_id, 'reason': r.reason, 'detail': r.detail}
+                      for r in quarantine.itertuples()],
+        'held_stays': held_stays,
+        'human_review': [{'patient_id': r.patient_id, 'event': r.event, 'extract_date': r.extract_date} for r in review.itertuples()],
+        'decision_ready_rows': int((~daily['held']).sum()),
+        'bronze': {'patients': len(patients), 'admissions': len(admissions),
+                   'still_in_hospital': int((admissions['discharge_date'] == '').sum())},
+    }
+    print('patient tracking summary:')
+    print(json.dumps(summary, indent=2))
+    # The same JSON as printed above, saved for later: the days not GREEN and the summary.
+    (OUT / 'patient_tracking_summary.json').write_text(
+        json.dumps({'incremental_days_not_green': flagged, 'summary': summary}, indent=2))
 
-test_bronze(patients, admissions, daily, files)
-test_up_to_day(files, admissions, held)
-sys.exit(0 if all(results) else 1)
+    test_bronze(patients, admissions, daily, files)
+    test_up_to_day(files, admissions, held)
+    sys.exit(0 if all(results) else 1)

@@ -152,6 +152,8 @@ app/
 engineering/
   daily_inputs.py       DuckDB storage of daily inputs (shared by the app and every script)
   recent_cache.py       The last 7 days with data, kept in Redis
+  quick_check.py        Checks only patients with a new or edited row; the full run stays the default
+  part_of_days.py       Lets incremental_load.py and scd_demo.py check just those rows (--only)
   patient_checks.py     Shared row checks and CSV parsing
   migrate_daily_inputs.py  One-off import of old daily CSVs into DuckDB
   incremental/incremental_load.py   Compares each day with the day before; writes held rows and review flags
@@ -289,6 +291,22 @@ On **Gates & pipeline run**, click **▶ Run full pipeline** (disabled while a b
 - A step is skipped only if a step it needs failed or was skipped; everything else still runs.
 - CDC is skipped until both `day1_patients.csv` and `day2_patients.csv` exist.
 - When the run finishes, the app opens **Rows to review**.
+
+**Full run or quick check.** Steps 1 and 3 read every row of every day. The quick check
+(`engineering/quick_check.py`) does the same two steps for only the patients who need it, with the same rules, and keeps
+everyone else's results from the run before:
+
+- anyone with a new, edited or removed row, checked against all of their own rows (their later days can depend on it)
+- when a day is added or taken out: everyone on it and on the days next to it. Who was there the day before is read from
+  Redis, or from the database while Redis is down
+- anyone with a decision made since: a coverage change, a confirmed readmission or an accepted row
+
+The full run is the default. An Admin chooses what automatic runs use under **How automatic runs check the data** on
+this page, and can switch back at any time; the app never switches by itself. **▶ Run full pipeline** always checks
+everything. During a full run the quick check runs next to it on a copy of the last results, and the page lists what only
+one of them found. If the quick check can't build on the last run (it failed, days were renumbered, the output files or
+the rules changed, ...), a full run is done instead and the run says why. The gates and the core's own update still read
+every day.
 
 **Run status** (the *Last run* pill at the top right of every page, and on Rows to review and Summary):
 
@@ -471,7 +489,8 @@ keeps every day, those 7 included, and stays the only authoritative copy.
 - **Changes:** adding, editing, archiving or restoring a day clears the set first and rebuilds it afterwards. Changing
   rows directly in SQL doesn't: run the command above after that.
 - **Who reads it:** the app's day views, when every date asked for is in Redis. A longer range comes from the database,
-  and so does everything the pipeline, gates, approvals and core read.
+  and so does everything the pipeline, gates, approvals and core read. The one exception is the quick check, which reads
+  here who was in hospital the day before a new day.
 - **Redis off or down:** the app reads the database instead, and tries Redis again after 30 seconds.
 
 Set `REDIS_URL` in `2_PROJECT/.env` (a hosted app sets it as a root-level secret). Local setup, once:

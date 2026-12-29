@@ -1385,6 +1385,7 @@ def page_gates():
                     day_editor(n, f'cols_{n}', add_columns=gone, source='missing columns added in app')
 
     st.divider()
+    how_runs_check()
     st.subheader('Run the full pipeline')
     ui.show(pd.DataFrame([{'step': n, 'script': s, 'does': w, 'needs': ', '.join(nd), 'builds gold': core}
                                for n, s, w, nd, core in pipeline.STEPS]), hide_index=True, width='stretch')
@@ -1397,19 +1398,79 @@ def page_gates():
                    'run it automatically.')
     if st.button('▶ Run full pipeline', type='primary', disabled=bool(blocking) or not auth.can('pipeline.run')):
         auth.require('pipeline.run')
-        run_pipeline()
+        run_pipeline(how='full')
         st.session_state['goto'] = 'issues'
         st.rerun()
 
 
-def run_pipeline(label='Running pipeline…'):
+# The admin's choice between the full run and the quick check, with what comparing the two has shown so far. The page only
+# ever changes it from this button.
+CHECK_NAMES = {'full': 'Full run', 'quick': 'Quick check'}
+
+
+def how_runs_check():
+    st.subheader('How automatic runs check the data')
+    how, seen = pipeline.how_to_check(), pipeline.comparisons()
+    st.markdown(f'**In use now: {CHECK_NAMES[how]}.** A run starts by itself after every saved change.\n'
+                '- **Full run**: checks every row of every day again.\n'
+                '- **Quick check**: checks only patients with a new or edited row, against their own earlier rows and the '
+                'day before. Everyone else keeps their result from the last run. If it can\'t be used, a full run is '
+                'done instead.\n\n'
+                '**▶ Run full pipeline** below always checks everything, and compares the two.')
+    differ = [c for c in seen if not c['same']]
+    if not seen:
+        st.info('Not compared yet. From the second full run on, the quick check runs next to it and the result is shown here.')
+    elif differ:
+        st.warning(f'{len(seen)} run(s) compared: {len(seen) - len(differ)} the same, {len(differ)} different (below).')
+        ui.show(pd.DataFrame([{
+            'run': c['run_id'], 'only the full run found': _found(c['only_full']),
+            'only the quick check found': _found(c['only_quick']),
+            'other differences': c.get('error') and f'the quick check failed: {c["error"]}' or ', '.join(c['files']) or '—',
+        } for c in differ]), hide_index=True, width='stretch')
+    else:
+        st.success(f'{len(seen)} run(s) compared, all the same. In {sum(bool(c["patients"]) for c in seen)} of them the '
+                   'quick check had new or edited rows to check.')
+    if not auth.can('pipeline.run'):
+        st.caption('Only an Admin can change this.')
+        return
+    other = 'quick' if how == 'full' else 'full'
+    if st.button(f'Switch to the {CHECK_NAMES[other].lower()}', key='switch_check'):
+        auth.require('pipeline.run')
+        pipeline.choose_check(other, auth.user()['username'])
+        flash(f'Automatic runs now use the {CHECK_NAMES[other].lower()}.')
+        st.rerun()
+
+
+def _found(rows):
+    return '; '.join(f'{pid} {date} {issues.issue_label(rule)}' for pid, date, rule in rows) or '—'
+
+
+# What a finished run checked, in the status box: how much, who is gone since the day before, and whether the quick
+# check next to a full run agreed.
+def _say_check(box, record):
+    c = record.get('check', {})
+    if c.get('how') == 'quick':
+        box.write(f'Quick check: {c["patients"]} patient(s) checked, for {c["edits"]} new or edited row(s).')
+        if c['left']:
+            box.write(f'There the day before, not on the new day: {", ".join(c["left"])}.')
+    elif c.get('why'):
+        box.write(f'Full run instead of the quick check: {c["why"]}.')
+    compared = c.get('compared')
+    if compared and not compared['same'] and auth.can('pipeline.run'):
+        flash('The quick check and the full run did not agree on this run. The full run\'s results are used. See '
+              '**Gates & pipeline run**.', 'warning')
+
+
+# how: 'full' for a run that checks every day; by default what the admin chose (how_runs_check).
+def run_pipeline(label='Running pipeline…', how=None):
     with st.status(label, expanded=True) as box:
         def on_step(i, name, step):
             if step['skipped']:
                 box.write(f'⏭️ {i + 1}/{len(pipeline.STEPS)} {name} — skipped: {step["skipped"]}')
             else:
                 box.write(f'{"✅" if step["returncode"] == 0 else "⛔"} {i + 1}/{len(pipeline.STEPS)} {name} ({step["seconds"]}s)')
-        record = pipeline.run(on_step)
+        record = pipeline.run(on_step, how)
+        _say_check(box, record)
         box.update(label=f'Finished: {record["status"]}', state='complete' if record['status'] != 'FAILED' else 'error')
     return record
 
@@ -1464,7 +1525,7 @@ def run_confirmed_readmission():
                  + '; '.join(blocking) + '. Fix them on **Gates & pipeline run**.')
         return
     store.confirm_readmission(pid, date)
-    record = run_pipeline(f'{pid} confirmed as readmitted on {date}. Running the full pipeline…')
+    record = run_pipeline(f'{pid} confirmed as readmitted on {date}. Running the pipeline…')
     flash(f'{pid} on {date} confirmed as a real readmission. Pipeline run finished: {record["status"]}.')
     st.rerun()
 
@@ -1477,7 +1538,7 @@ def rerun_checks(why):
         st.warning(f'{why}, but the pipeline can\'t run yet. Blocked by: ' + '; '.join(blocking)
                    + '. Fix them on **Gates & pipeline run**; the pipeline runs again after the next change.')
         return
-    record = run_pipeline(f'{why}. Running the full pipeline…')
+    record = run_pipeline(f'{why}. Running the pipeline…')
     flash(f'Pipeline ran after the change: {STATUS_ICON.get(record["status"], "")} {record["status"]}. '
           'Issues that are gone are no longer listed.', 'success' if record['status'] != 'FAILED' else 'error')
     st.rerun()

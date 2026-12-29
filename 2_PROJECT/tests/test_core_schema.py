@@ -41,6 +41,9 @@ def db(request, tmp_path):
         if not url:
             pytest.skip('Postgres test database not reachable')
         conn = dbmod.connect('postgres', url=url)
+        # Another test's days would count as stored here.
+        conn.execute('DROP SCHEMA IF EXISTS app CASCADE; CREATE SCHEMA app')
+        dbmod.forget_schemas()
     else:
         conn = dbmod.connect('duckdb', duckdb_path=tmp_path / 'warehouse_test.duckdb')
     init(conn, reset=True)

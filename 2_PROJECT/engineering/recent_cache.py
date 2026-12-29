@@ -8,7 +8,8 @@
 #   Database     stays the only authoritative copy and keeps every day, these 7 included. Older days are only there.
 #   Writes       daily_inputs.py clears the set before it changes a day and rebuilds it afterwards (writing(), below).
 #   Off / down   with no REDIS_URL, or when Redis can't be reached, every read goes to the database as before.
-# The pipeline, gates, approvals and core never read from here: they decide what is trusted, so they use the database.
+# The full run, gates, approvals and core never read from here: they decide what is trusted, so they use the database. The
+# quick check (quick_check.py) reads one thing from here: who was there on the day before a new one.
 #
 # In Redis, per database (<id> is a hash of the database's address, so a test never shares a set with the app):
 #   patients:recent:<id>          hash: 'meta' -> {built_on, dates, empty, columns}, and one field per date -> {files, rows}

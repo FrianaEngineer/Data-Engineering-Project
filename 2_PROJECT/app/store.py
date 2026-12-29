@@ -192,6 +192,14 @@ def set_setting(name, value, by):
         daily_inputs._log(con, 'setting', name, f'{value} by {by}')
 
 
+# The same table for something the app itself keeps, which isn't an admin's choice and so isn't logged as one.
+def keep_setting(name, value):
+    with connect() as con:
+        con.execute(SETTINGS_TABLE)
+        con.execute('INSERT INTO app_settings VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET '
+                    'value = excluded.value, updated_at = excluded.updated_at', [name, value, 'app', datetime.now()])
+
+
 def query(sql, params=None):
     with connect() as con:
         return con.execute(sql, params or []).df()
