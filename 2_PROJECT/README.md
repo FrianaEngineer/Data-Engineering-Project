@@ -434,15 +434,18 @@ copied days.
 |---|---|
 | `day_files` | One row per current day: `file_name` (`dayN_patients.csv`), `day_number`, `batch_date`, `row_count`, `sha256`, `raw_csv` (exact text), `source`, `ingested_at` |
 | `daily_patients` | Every row of every current day, parsed (the 8 columns + `run_date`), for queries and the app |
-| `day_file_versions` | Every earlier version of a day, saved whenever it is replaced or edited, or when a migration conflict is resolved |
-| `archived_days` | Days taken out of the pipeline; can be restored |
+| `archived_days` | Full old copies of a day, by `kind`: `archived` (taken out of the pipeline; can be restored) and `edited` (the version before a day was replaced or edited) |
 | `ingest_log` | Every add, replace, edit, renumber, archive, restore, migration, readmission confirmation and gold release |
 | `confirmed_readmissions` | Patient/date pairs a person confirmed as real readmissions |
-| `pipeline_runs` | One row per app pipeline run, with the full run record (steps, logs, status, review rows, changes) |
-| `flags` | One row per patient issue ever flagged: patient, data date, rule, check (intake / scd), state (open / needs_review / resolved), first flagged, last seen, correction saved at, verified at, resolved at, how it was resolved, review note |
-| `flag_events` | Every `flagged`, `reopened`, `raised again`, `needs_review`, `resolved` and `resolved manually` event for each flag |
-| `flag_syncs` | Every run compared with the flags, and which checks (intake, scd) it re-ran over every day |
+| `pipeline_runs` | One row per app pipeline run, with the full run record (steps, logs, status, review rows, changes), the number of days checked, and how many flags it found, opened, resolved and sent to review |
+| `flags` | One row per patient issue ever flagged: patient, data date, rule, check (intake / scd), state (open / needs_review / resolved), first flagged, last seen, correction saved at, verified at, sent to review at, resolved at, how and by whom it was resolved, times reopened, review note. A step that happens again replaces its earlier time |
+| `coverage_cases` | One row per coverage change sent for verification: `old_value`, `new_value`, `submitted_by`, `verified_by`, the newest time of each step, `times_sent_back` with the last reason, and `latest_pdf` (only the newest form is kept) |
+| `app_settings` | Switches an admin sets, and `highest_patient_id`, so a patient ID is never given out twice |
 | `gold_*` | Last released gold: `gold_decision_ready_admissions`, `gold_patients`, `gold_facilities`, `gold_admission_coverage`, `gold_scd2_coverage_history` (each with a `run_id` column). Written only for GREEN/YELLOW runs |
+
+A database made before these tables were merged is brought up to date the first time the app opens it
+(`engineering/storage_merge.py`). The old tables (`day_file_versions`, `flag_events`, `flag_syncs`,
+`coverage_case_events`, `coverage_forms`) stay in it, unused, until they are dropped on purpose.
 
 Each day is stored as its exact CSV text and parsed the same way a file would be, so scripts see a day exactly as
 they would see the CSV. Day names follow the date: `dayN` is day 1's date + (N − 1) days.
@@ -689,7 +692,7 @@ What exists today:
 
 - **Rows to review**: one card per patient issue, with explanation, correction steps and an inline editor.
 - **Readmission confirmation** for `re-added` flags (stored in `confirmed_readmissions`).
-- **Version history** of every day (`day_file_versions`, shown under Admin → Day history).
+- **Version history** of every day (`archived_days`, kind `edited`, shown under Admin → Day history).
 - **Archive / restore** of days (nothing is deleted).
 - **Ingest log** of every data change and release.
 - **Run history** with each run's full record, step logs and file-level changes.
@@ -698,7 +701,7 @@ What exists today:
 
 ### Flag tracking
 
-Every patient issue a pipeline run raises is saved in DuckDB (`flags`, `flag_events`, `flag_syncs`). These are the
+Every patient issue a pipeline run raises is saved in DuckDB (`flags`, and the counts of each run in `pipeline_runs`). These are the
 same issues shown as cards on **Rows to review**. Flags survive app restarts and pipeline reruns. Code:
 `app/flags.py`, called at the end of every app pipeline run.
 
@@ -737,7 +740,7 @@ day:
 
 A failed or incomplete run can add new flags or refresh *last seen*, but never resolves a flag or moves it to
 *needs review*. Its empty review lists are not taken as "fixed". Rows to review then lists those flags under
-*"open flag(s) from earlier runs were not re-checked by this run"*, and `flag_syncs.checked` records which checks
+*"open flag(s) from earlier runs were not re-checked by this run"*, and `pipeline_runs.checks_rerun` records which checks
 the run re-ran.
 
 **When an issue is resolved automatically.** A run that re-checked the flag no longer raises it, **and** there is
@@ -760,8 +763,8 @@ A later edit does not auto-resolve a *needs review* flag, because the issue had 
 issue is raised again, the flag goes back to *open*.
 
 **Resolving by review.** On **Admin → Flags → Needs review**, pick the flag, write what you checked (required), and
-click **Mark resolved**. The flag becomes *Resolved by review* with the time you resolved it, an event in
-`flag_events` and an entry in the ingest log. Only *needs review* flags can be resolved by hand; an open flag is
+click **Mark resolved**. The flag becomes *Resolved by review* with the time you resolved it, your
+name and the note, and an entry in the ingest log. Only *needs review* flags can be resolved by hand; an open flag is
 still raised by the data, so it has to be corrected (or, for `re-added`, confirmed).
 
 **Timestamps.** All come from the database. None are typed in or estimated:
@@ -780,7 +783,7 @@ rounded to the nearest hour with half an hour rounding up: under 30 minutes show
 deadline or "overdue" state is defined.
 
 **Reopened flags.** If a resolved issue is raised again, the same flag is reopened. *First flagged* stays as it
-was, *open for* restarts from the reopening, and the earlier resolution is kept in `flag_events`.
+was, *open for* restarts from the reopening, `times_reopened` goes up by one, and the earlier resolution is replaced.
 
 **Where to see it:**
 
@@ -827,7 +830,7 @@ The database in this repository had no flags yet when this was added.
 - **A readmission confirmation cannot be undone in the app.** `daily_inputs.confirm_readmission(..., confirmed=False)`
   exists in code but no page calls it.
 - **Day history shows metadata only** (file, date, hash, source, times). The earlier text is stored in
-  `day_file_versions.raw_csv` and can be read through Admin → Query DuckDB.
+  `archived_days.raw_csv` (kind `edited`) and can be read through Admin → Query DuckDB.
 - **Query DuckDB** runs your SQL inside a transaction that is always rolled back, so changes are not kept. It is
   intended for `SELECT` queries.
 - **Rows to review reflects the latest app run only.** Running scripts from the command line updates the files on

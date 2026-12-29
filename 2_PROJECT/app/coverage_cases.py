@@ -7,7 +7,9 @@
 #   awaiting_verification / returned -> cancelled           (the roster change it was for was rejected or withdrawn
 #                                                            on Approvals, so there is nothing left to verify)
 # A case is one coverage change: patient, old and new coverage, and the first day with the new coverage.
-# Its log (coverage_case_events) keeps every submission, decision with its reason, resubmission and rerun.
+# It is one row: who sent it, who verified it, the newest time of each step (sent, sent back with the reason, sent again,
+# verified, pipeline rerun, cancelled), how many times it was sent back, and the newest form. log() lists those steps.
+# A form stored before cases existed can have a 'draft' case: nobody sent it, so nothing waits on it.
 # A patient whose coverage has changed more than once is marked on the case and in the verifier's notice.
 # Notifications are kept in DuckDB too, addressed to a person (the submitter) or a role (the verifiers).
 # Until a case is verified, the pipeline holds the patient's rows with the new coverage (rule coverage_unverified,
@@ -17,7 +19,7 @@ from datetime import datetime
 
 import pandas as pd
 
-import store
+import coverage_forms, store
 from store import parse_csv, batch_date
 import changes
 
@@ -36,9 +38,9 @@ REASONS = [
 ]
 DECISIONS = ['Verified', 'Correction needed', 'Unable to verify']
 STATUS_LABEL = {'awaiting_verification': 'Waiting for verification', 'verified': 'Verified',
-                'returned': 'Sent back for correction', 'cancelled': 'Cancelled: roster change not approved'}
+                'returned': 'Sent back for correction', 'cancelled': 'Cancelled: roster change not approved', 'draft': 'Form only, never sent'}
 # A case in one of these is finished: nothing to verify, and it holds no rows.
-CLOSED = ('verified', 'cancelled')
+CLOSED = ('verified', 'cancelled', 'draft')
 
 
 def _norm(v):
@@ -115,7 +117,7 @@ def recorded_coverage(pid, date):
 
 # A roster change that was rejected or withdrawn on Approvals was never saved, so the coverage cases sent with it
 # have nothing left to verify: each one still open is cancelled (it holds no rows and leaves the verifier's queue)
-# and its submitter is told. A case already verified is left as it is, with the outcome added to its log.
+# and its submitter is told. A case already verified is left as it is (the request itself keeps its outcome).
 # Returns the cancelled case IDs.
 def cancel_for_request(request_id, user, outcome):
     linked = cases('WHERE request_id = ?', [request_id])
@@ -124,15 +126,13 @@ def cancel_for_request(request_id, user, outcome):
         for c in linked.to_dict('records'):
             note = f'roster change {request_id} was {outcome}, so this coverage change was never saved'
             if c['status'] in CLOSED:
-                _event(con, c['case_id'], user, f'request {outcome}', c['status'], detail=note)
                 continue
-            con.execute("UPDATE coverage_cases SET status = 'cancelled', updated_at = ? WHERE case_id = ?",
-                        [datetime.now(), c['case_id']])
-            _event(con, c['case_id'], user, 'cancelled', 'cancelled', detail=note)
+            now = datetime.now()
+            _set(con, c['case_id'], status='cancelled', updated_at=now, cancelled_at=now, cancelled_name=user['name'])
             done.append(c['case_id'])
     for cid in done:
         c = linked[linked['case_id'] == cid].iloc[0]
-        notify(f'{cid} cancelled: {note}.', cid, to_user=c['created_by'])
+        notify(f'{cid} cancelled: {note}.', cid, to_user=c['submitted_by'])
         notify(f'{cid} cancelled: {note}. Nothing to verify.', cid, to_role='verifier')
     return done
 
@@ -157,24 +157,53 @@ def mark_read(user):
 
 
 # ---------------------------------------------------------------- cases
-def _event(con, case_id, user, event, status, reason='', detail='', form_id=None):
-    con.execute('INSERT INTO coverage_case_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [case_id, datetime.now(), user['username'], user['name'], user['role'], event, status, reason, detail,
-                 form_id])
+def _set(con, case_id, **changes):
+    con.execute(f'UPDATE coverage_cases SET {", ".join(f"{c} = ?" for c in changes)} WHERE case_id = ?',
+                [*changes.values(), case_id])
+
+
+# Every column but the PDF itself, which coverage_forms.pdf reads.
+COLUMNS = ', '.join(['case_id', 'patient_id', 'old_value', 'new_value', 'changed_on', 'status', 'multiple_changes', 'change_count',
+                     'submitted_by', 'submitted_name', 'submitted_role', 'submitted_at', 'updated_at', 'request_id']
+                    + [c for c, _ in store.storage_merge.CASE_COLUMNS if c != 'latest_pdf'])
 
 
 def cases(where='', params=()):
-    return store.query(f'SELECT * FROM coverage_cases {where} ORDER BY created_at DESC', list(params))
+    return store.query(f'SELECT {COLUMNS} FROM coverage_cases {where} ORDER BY submitted_at DESC', list(params))
 
 
 def get(case_id):
-    df = store.query('SELECT * FROM coverage_cases WHERE case_id = ?', [case_id])
+    df = store.query(f'SELECT {COLUMNS} FROM coverage_cases WHERE case_id = ?', [case_id])
     return df.iloc[0].to_dict() if len(df) else None
 
 
+# The steps of one case, or of every case, oldest first, read from the case's own dated columns. A step that happened
+# more than once is listed at its newest time.
+LOG_COLUMNS = ['case_id', 'event_at', 'actor', 'actor_name', 'actor_role', 'event', 'status', 'reason', 'detail']
+
+
 def log(case_id=None):
-    return store.query('SELECT * FROM coverage_case_events' + (' WHERE case_id = ?' if case_id else '')
-                       + ' ORDER BY event_at', [case_id] if case_id else [])
+    out = []
+    for c in (cases('WHERE case_id = ?', [case_id]) if case_id else cases()).to_dict('records'):
+        c = {k: None if pd.isna(v) else v for k, v in c.items()}
+        sender = (c['submitted_by'], c['submitted_name'], c['submitted_role'])
+        back, many = c['times_sent_back'] or 0, ''
+        if back > 1:
+            many = f' (sent back {int(back)} times; this is the last one)'
+        steps = [
+            (c['submitted_at'], *sender, 'submitted' if sender[0] else 'form stored', 'awaiting_verification' if sender[0] else 'draft',
+             '', f'coverage change {c["patient_id"]}: {c["old_value"]} → {c["new_value"]} on {c["changed_on"]}'),
+            (c['sent_back_at'], c['sent_back_by'], c['sent_back_name'], None, c['sent_back_decision'], 'returned',
+             c['sent_back_reason'], (c['sent_back_notes'] or '') + many),
+            (c['resubmitted_at'], *sender, 'resubmitted', 'awaiting_verification', '', c['resubmitted_note']),
+            (c['verified_at'], c['verified_by'], c['verified_name'], None, 'verified', 'verified', '', ''),
+            (c['rerun_at'], c['verified_by'], c['verified_name'], None,
+             'pipeline not rerun' if (c['rerun_result'] or '').startswith('blocked') else 'pipeline rerun', 'verified', '',
+             c['rerun_result']),
+            (c['cancelled_at'], None, c['cancelled_name'], None, 'cancelled', 'cancelled', '',
+             f'the roster change it was for ({c["request_id"]}) was not approved')]
+        out += [(c['case_id'], *s) for s in steps if s[0] is not None]
+    return pd.DataFrame(out, columns=LOG_COLUMNS).sort_values('event_at', kind='stable').reset_index(drop=True)
 
 
 # How many different coverage changes the patient has: in the stored days (held rows included) and in cases.
@@ -185,9 +214,9 @@ def change_count(pid):
     return len(found)
 
 
-# A coverage change with its form, sent to the verifiers. A change that already has an open case gets the new
-# form added to that case instead. request_id: the change is still waiting for maker/checker approval.
-def submit(change, form_id, user, request_id=None):
+# A coverage change with its form (coverage_forms.check, or None), sent to the verifiers. A change that already has an
+# open case gets the new form on that case instead, in the place of the one before. request_id: the change is still waiting for maker/checker approval.
+def submit(change, form, user, request_id=None):
     open_ = cases("WHERE patient_id = ? AND old_value = ? AND new_value = ? AND changed_on = ? "
                   "AND status NOT IN ('verified', 'cancelled')",
                   list(key(change)))
@@ -199,18 +228,22 @@ def submit(change, form_id, user, request_id=None):
     with store.connect() as con:
         if len(open_):
             case_id = open_.iloc[0]['case_id']
-            con.execute("UPDATE coverage_cases SET status = 'awaiting_verification', updated_at = ?, change_count = ?, "
-                        'multiple_changes = ? WHERE case_id = ?', [now, n, n > 1, case_id])
-            _event(con, case_id, user, 'form added', 'awaiting_verification', detail='another form for the same change',
-                   form_id=form_id)
+            _set(con, case_id, status='awaiting_verification', updated_at=now, change_count=n, multiple_changes=n > 1)
+            if open_.iloc[0]['status'] == 'draft':
+                _set(con, case_id, submitted_by=user['username'], submitted_name=user['name'], submitted_role=user['role'],
+                     submitted_at=now, request_id=request_id)
+            elif open_.iloc[0]['status'] == 'returned':
+                _set(con, case_id, resubmitted_at=now, resubmitted_note='another form for the same change')
         else:
             case_id = store.new_case_id(con, change['patient_id'], change['changed_on'])
-            con.execute('INSERT INTO coverage_cases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            con.execute('INSERT INTO coverage_cases (case_id, patient_id, old_value, new_value, changed_on, status, '
+                        'multiple_changes, change_count, submitted_by, submitted_name, submitted_role, submitted_at, updated_at, '
+                        'request_id, old_value_last_seen, times_sent_back) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
                         [case_id, change['patient_id'], change['old_value'], change['new_value'], change['changed_on'],
                          'awaiting_verification', n > 1, n, user['username'], user['name'], user['role'], now, now,
-                         request_id])
-            _event(con, case_id, user, 'submitted', 'awaiting_verification', detail=f'coverage change {what}' + pending,
-                   form_id=form_id)
+                         request_id, change.get('old_value_last_seen')])
+        if form:
+            coverage_forms.attach(con, case_id, form)
     notify(f'📋 Coverage change to verify ({case_id}): {what}, submitted by {user["name"]}.{many}{pending}',
            case_id, to_role='verifier')
     return case_id
@@ -222,7 +255,7 @@ def check_decision(case_id, user, decision, reason='', notes=''):
     c = get(case_id)
     if c is None or c['status'] != 'awaiting_verification':
         raise ValueError(f'{case_id} is not waiting for verification.')
-    if user['username'] == c['created_by']:
+    if user['username'] == c['submitted_by']:
         raise ValueError('You submitted this change, so someone else has to verify it.')
     if decision not in DECISIONS:
         raise ValueError(f'Choose one of: {", ".join(DECISIONS)}.')
@@ -233,14 +266,21 @@ def check_decision(case_id, user, decision, reason='', notes=''):
     return c
 
 
-# The verifier's decision, after check_decision. form_id: the copy of the form with section 5 filled in.
-def decide(case_id, user, decision, reason='', notes='', form_id=None):
+# The verifier's decision, after check_decision. form: the copy of the form with section 5 filled in, or None.
+def decide(case_id, user, decision, reason='', notes='', form=None):
     c = check_decision(case_id, user, decision, reason, notes)
     status = 'verified' if decision == 'Verified' else 'returned'
     with store.connect() as con:
-        con.execute('UPDATE coverage_cases SET status = ?, updated_at = ? WHERE case_id = ?', [status, datetime.now(), case_id])
-        _event(con, case_id, user, decision.lower(), status, reason if decision != 'Verified' else '',
-               (notes or '').strip(), form_id)
+        now = datetime.now()
+        _set(con, case_id, status=status, updated_at=now)
+        if status == 'verified':
+            _set(con, case_id, verified_at=now, verified_by=user['username'], verified_name=user['name'])
+        else:
+            _set(con, case_id, sent_back_at=now, sent_back_by=user['username'], sent_back_name=user['name'],
+                 sent_back_decision=decision.lower(), sent_back_reason=reason, sent_back_notes=(notes or '').strip(),
+                 times_sent_back=(0 if pd.isna(c['times_sent_back']) else int(c['times_sent_back'])) + 1)
+        if form:
+            coverage_forms.attach(con, case_id, form, copy=True)
     what = f'{c["patient_id"]}: {c["old_value"]} → {c["new_value"]} on {c["changed_on"]}'
     if decision == 'Verified':   # the core schema's matching patient-details review is accepted (core_sync.py)
         import core_sync
@@ -248,7 +288,7 @@ def decide(case_id, user, decision, reason='', notes='', form_id=None):
     if decision != 'Verified':
         notify(f'↩️ Not approved ({case_id}, {decision}): {what}. Reason: {reason}.'
                + (f' Notes: {notes.strip()}.' if (notes or '').strip() else '')
-               + ' Fix it and send it back on Insurance changes.', case_id, to_user=c['created_by'])
+               + ' Fix it and send it back on Insurance changes.', case_id, to_user=c['submitted_by'])
     return c
 
 
@@ -257,27 +297,26 @@ def verified_and_rerun(case_id, user, run_status, blocked=''):
     c = get(case_id)
     what = f'{c["patient_id"]}: {c["old_value"]} → {c["new_value"]} on {c["changed_on"]}'
     with store.connect() as con:
-        _event(con, case_id, user, 'pipeline rerun' if not blocked else 'pipeline not rerun', c['status'],
-               detail=f'pipeline finished {run_status}' if not blocked else f'blocked by {blocked}')
+        _set(con, case_id, rerun_at=datetime.now(),
+             rerun_result=f'pipeline finished {run_status}' if not blocked else f'blocked by {blocked}')
     notify(f'✅ Verified ({case_id}): {what}, by {user["name"]}. '
            + (f'The pipeline has been rerun ({run_status}): the new coverage is now used.' if not blocked else
               f'The pipeline could not be rerun (blocked by {blocked}); an Admin has to fix that first.'),
-           case_id, to_user=c['created_by'])
+           case_id, to_user=c['submitted_by'])
 
 
 # The submitter sends a returned case back, saying what they fixed (and maybe with a corrected form).
-def resubmit(case_id, user, fixed, form_id=None):
+def resubmit(case_id, user, fixed, form=None):
     c = get(case_id)
     if c is None or c['status'] != 'returned':
         raise ValueError(f'{case_id} has not been sent back for correction.')
     if not (fixed or '').strip():
         raise ValueError('Say what you fixed.')
-    last = log(case_id)
-    last = last[last['event'].isin(['correction needed', 'unable to verify'])].iloc[-1]
     with store.connect() as con:
-        con.execute("UPDATE coverage_cases SET status = 'awaiting_verification', updated_at = ? WHERE case_id = ?",
-                    [datetime.now(), case_id])
-        _event(con, case_id, user, 'resubmitted', 'awaiting_verification', last['reason'], fixed.strip(), form_id)
+        now = datetime.now()
+        _set(con, case_id, status='awaiting_verification', updated_at=now, resubmitted_at=now, resubmitted_note=fixed.strip())
+        if form:
+            coverage_forms.attach(con, case_id, form)
     notify(f'🔁 Sent back for verification ({case_id}): {c["patient_id"]}: {c["old_value"]} → {c["new_value"]} on '
-           f'{c["changed_on"]}, by {user["name"]}. It was returned for "{last["reason"]}"; fixed: {fixed.strip()}.'
-           + (' A corrected form is attached.' if form_id else ''), case_id, to_role='verifier')
+           f'{c["changed_on"]}, by {user["name"]}. It was returned for "{c["sent_back_reason"]}"; fixed: {fixed.strip()}.'
+           + (' A corrected form is attached.' if form else ''), case_id, to_role='verifier')

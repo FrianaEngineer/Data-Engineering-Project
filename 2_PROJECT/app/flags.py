@@ -2,9 +2,11 @@
 # Every patient issue a pipeline run raises (the cards on Rows to review: intake's held rows
 # and human-review flags, and scd_demo.py's coverage issue) is kept in DuckDB, keyed by patient, data date and
 # rule, so it survives app restarts and pipeline reruns (tables created in store.py):
-#   flags        one row per issue: first flagged, last seen, state, and how it was resolved
-#   flag_events  every flagged / reopened / needs_review / resolved event, so a flag keeps its history
-#   flag_syncs   every run that was compared with the flags, and which checks it re-ran over every day
+#   flags          one row per issue: when it was first flagged, last opened, last seen, sent to review and resolved,
+#                  how and by whom it was resolved, and how many times it was reopened. When a step happens again,
+#                  its newest time replaces the earlier one
+#   pipeline_runs  for every run that was compared with the flags: when, which checks it re-ran over every day, and
+#                  how many flags it found, opened, resolved and sent to review
 # States: open (still raised), needs_review (no longer raised, but nothing shows it was fixed), resolved.
 # Seeing an issue again never adds a second row or resets first_flagged_at. A flag is resolved automatically
 # only when a run that re-ran its check (intake or SCD) over every day no longer raises it AND there is
@@ -54,7 +56,7 @@ def _run_day_files(con, run_id):
 
 # A day's text by its content hash, from any version the database still holds.
 def _text_by_sha(con, sha):
-    for table in ('day_files', 'day_file_versions', 'archived_days'):
+    for table in ('day_files', 'archived_days'):
         row = con.execute(f'SELECT raw_csv FROM {table} WHERE sha256 = ? LIMIT 1', [sha]).fetchone()
         if row:
             return row[0]
@@ -75,7 +77,8 @@ def _rows(text, pid):
 # last seen whose rows for the patient already match the version the verifying run checked. Later saves that
 # didn't touch the patient don't move it.
 def _correction_saved_at(con, date, pid, rows_now, since, whole_day):
-    versions = con.execute('''SELECT raw_csv, ingested_at FROM day_file_versions WHERE batch_date = ? AND ingested_at > ?
+    versions = con.execute('''SELECT raw_csv, ingested_at FROM archived_days
+                              WHERE kind = 'edited' AND batch_date = ? AND ingested_at > ?
                               UNION ALL SELECT raw_csv, ingested_at FROM day_files WHERE batch_date = ?
                               ORDER BY ingested_at''', [date, since, date]).fetchall()
     current = con.execute('SELECT raw_csv FROM day_files WHERE batch_date = ?', [date]).fetchone()[0]
@@ -90,15 +93,14 @@ def _correction_saved_at(con, date, pid, rows_now, since, whole_day):
 def _outcome(con, flag, now_days, run_id):
     pid, date, rule = flag['patient_id'], flag['batch_date'], flag['rule']
     if rule == 'coverage_changed_multiple_times':
-        row = con.execute('''SELECT c.case_id, e.actor_name, e.event_at FROM coverage_cases c JOIN coverage_case_events e
-                             ON e.case_id = c.case_id WHERE c.patient_id = ? AND c.status = 'verified' AND e.event = 'verified'
-                             AND e.event_at > ? ORDER BY e.event_at DESC LIMIT 1''', [pid, flag['last_seen_at']]).fetchone()
+        row = con.execute('''SELECT case_id, verified_name, verified_at FROM coverage_cases WHERE patient_id = ?
+                             AND status = 'verified' AND verified_at > ? ORDER BY verified_at DESC LIMIT 1''', [pid, flag['last_seen_at']]).fetchone()
         if row:
             return 'resolved', 'coverage_verified', f'Coverage change verified ({row[0]}, by {row[1]})', row[2]
     if rule == 'coverage_unverified':
-        row = con.execute('''SELECT c.case_id, e.actor_name, e.event_at FROM coverage_cases c JOIN coverage_case_events e
-                             ON e.case_id = c.case_id WHERE c.patient_id = ? AND c.changed_on <= ? AND c.status = 'verified'
-                             AND e.event = 'verified' ORDER BY e.event_at DESC LIMIT 1''', [pid, date]).fetchone()
+        row = con.execute('''SELECT case_id, verified_name, verified_at FROM coverage_cases WHERE patient_id = ?
+                             AND changed_on <= ? AND status = 'verified' AND verified_at IS NOT NULL
+                             ORDER BY verified_at DESC LIMIT 1''', [pid, date]).fetchone()
         if row:
             return 'resolved', 'coverage_verified', f'Coverage change verified ({row[0]}, by {row[1]})', row[2]
     if rule == 're-added':
@@ -142,7 +144,7 @@ def _outcome(con, flag, now_days, run_id):
             'have been fixed. Review it and resolve it here if nothing more is needed.', None)
 
 
-# Compare one finished run with the stored flags. Safe to call twice for the same run.
+# Compare one finished run, already saved with store.save_run, with the stored flags. Safe to call twice for the same run.
 def sync(record):
     run_id = record['run_id']
     at = pd.Timestamp(record['started_at']).to_pydatetime()
@@ -151,32 +153,25 @@ def sync(record):
     done = checked(record)
     opened = resolved = review = 0
     with store.connect() as con:
-        if con.execute('SELECT count(*) FROM flag_syncs WHERE run_id = ?', [run_id]).fetchone()[0]:
+        if con.execute('SELECT count(*) FROM pipeline_runs WHERE run_id = ? AND flags_synced_at IS NOT NULL', [run_id]).fetchone()[0]:
             return
-        event = lambda fid, what, detail: con.execute(
-            'INSERT INTO flag_events (flag_id, event_at, run_id, event, detail) VALUES (?, ?, ?, ?, ?)',
-            [fid, at, run_id, what, detail])
         stored = {r['flag_id']: r for r in con.execute('SELECT * FROM flags').df().to_dict('records')}
         for fid, i in found.items():
             detail = ' | '.join(issues.short_paths(d) for d in i['details'])
             old = stored.get(fid)
             if old is None:
                 con.execute('''INSERT INTO flags (flag_id, patient_id, batch_date, rule, file_name, held, detail, status,
-                               source, first_flagged_at, first_flagged_run, opened_at, last_seen_at, last_seen_run)
-                               VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)''',
+                               source, first_flagged_at, first_flagged_run, opened_at, last_seen_at, last_seen_run, times_reopened)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, 0)''',
                             [fid, i['patient_id'], i['date'], i['rule'], i['file'], i['held'], detail, i['check'],
                              at, run_id, at, at, run_id])
-                event(fid, 'flagged', detail)
                 opened += 1
                 continue
             if old['status'] == 'resolved':
                 con.execute('''UPDATE flags SET opened_at = ?, correction_saved_at = NULL, verified_at = NULL,
-                               resolved_at = NULL, resolved_run = NULL, resolution = NULL, resolution_method = NULL
-                               WHERE flag_id = ?''', [at, fid])
-                event(fid, 'reopened', f'raised again after being resolved ({old["resolution"]})')
+                               resolved_at = NULL, resolved_run = NULL, resolution = NULL, resolution_method = NULL,
+                               resolved_by = NULL, times_reopened = coalesce(times_reopened, 0) + 1 WHERE flag_id = ?''', [at, fid])
                 opened += 1
-            elif old['status'] == 'needs_review':
-                event(fid, 'raised again', 'raised again while waiting for review; open again')
             con.execute('''UPDATE flags SET status = 'open', review_note = NULL, last_seen_at = ?, last_seen_run = ?,
                            held = ?, detail = ?, file_name = ? WHERE flag_id = ?''',
                         [at, run_id, i['held'], detail, i['file'] or old['file_name'], fid])
@@ -190,19 +185,18 @@ def sync(record):
                 con.execute('''UPDATE flags SET status = 'resolved', correction_saved_at = ?, verified_at = ?, resolved_at = ?,
                                resolved_run = ?, resolution = ?, resolution_method = ? WHERE flag_id = ?''',
                             [saved, at, at, run_id, text, method, fid])
-                event(fid, 'resolved', text)
                 resolved += 1
             else:
-                con.execute("UPDATE flags SET status = 'needs_review', review_note = ? WHERE flag_id = ?", [text, fid])
-                event(fid, 'needs_review', text)
+                con.execute("UPDATE flags SET status = 'needs_review', needs_review_at = ?, review_note = ? WHERE flag_id = ?",
+                            [at, text, fid])
                 review += 1
-        con.execute('INSERT INTO flag_syncs (run_id, synced_at, complete, detected, opened, resolved, checked, needs_review) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                    [run_id, datetime.now(), complete(record), len(found), opened, resolved, ', '.join(sorted(done)), review])
+        con.execute('UPDATE pipeline_runs SET flags_synced_at = ?, checks_complete = ?, flags_found = ?, flags_opened = ?, '
+                    'flags_resolved = ?, checks_rerun = ?, flags_need_review = ? WHERE run_id = ?',
+                    [datetime.now(), complete(record), len(found), opened, resolved, ', '.join(sorted(done)), review, run_id])
 
 
-# A person resolves a flag waiting for review. note says what they checked; it is required.
-def resolve_manually(flag_id, note):
+# A person resolves a flag waiting for review. note says what they checked; it is required. by: their name.
+def resolve_manually(flag_id, note, by=None):
     note = (note or '').strip()
     if not note:
         raise ValueError('Say what you checked before resolving the flag.')
@@ -213,10 +207,8 @@ def resolve_manually(flag_id, note):
             raise ValueError(f'{flag_id} is not waiting for review')
         text = f'Resolved by review: {note}'
         con.execute('''UPDATE flags SET status = 'resolved', resolved_at = ?, resolved_run = NULL, resolution = ?,
-                       resolution_method = 'manual', correction_saved_at = NULL, verified_at = NULL WHERE flag_id = ?''',
-                    [now, text, flag_id])
-        con.execute('INSERT INTO flag_events (flag_id, event_at, run_id, event, detail) VALUES (?, ?, NULL, ?, ?)',
-                    [flag_id, now, 'resolved manually', note])
+                       resolution_method = 'manual', correction_saved_at = NULL, verified_at = NULL, resolved_by = ? WHERE flag_id = ?''',
+                    [now, text, by, flag_id])
         store._log(con, 'flag resolved manually', '', f'{flag_id}: {note}')
 
 
@@ -242,11 +234,8 @@ def by_key():
     return {r['flag_id']: r for r in all_flags().to_dict('records')}
 
 
-def history(flag_id=None):
-    return store.query('SELECT * FROM flag_events ' + ('WHERE flag_id = ? ' if flag_id else '')
-                       + 'ORDER BY event_at, flag_id', [flag_id] if flag_id else [])
-
-
+# The last run compared with the flags.
 def last_sync():
-    df = store.query('SELECT * FROM flag_syncs ORDER BY synced_at DESC LIMIT 1')
+    df = store.query('SELECT run_id, checks_rerun FROM pipeline_runs WHERE flags_synced_at IS NOT NULL '
+                     'ORDER BY flags_synced_at DESC LIMIT 1')
     return df.iloc[0].to_dict() if len(df) else None

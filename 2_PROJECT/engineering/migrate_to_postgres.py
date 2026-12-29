@@ -12,12 +12,13 @@
 # The core schema isn't copied: it is built again from the copied days the latest released pipeline run let
 # through (db_init.released_days), checking every row on the way in. Verified coverage changes are then accepted, as in the app.
 from pathlib import Path
-import argparse, hashlib, os, sys
+import argparse, hashlib, os, shutil, sys, tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'engineering'))
 sys.path.insert(0, str(ROOT / 'app'))
 import db as dbmod
+import storage_merge
 
 
 def source_tables(src):
@@ -29,10 +30,29 @@ def checksums(con):
     """sha256 of every day's raw CSV and every form's PDF, as {(table, key): hash}."""
     out = {('day_files', n): hashlib.sha256((t or '').encode()).hexdigest()
            for n, t in con.rows('SELECT file_name, raw_csv FROM day_files')}
-    if con.has_table('coverage_forms'):
-        out.update({('coverage_forms', f): hashlib.sha256(bytes(p or b'')).hexdigest()
-                    for f, p in con.rows('SELECT form_id, pdf FROM coverage_forms')})
+    if con.has_table('coverage_cases'):
+        out.update({('coverage_cases', c): hashlib.sha256(bytes(p or b'')).hexdigest()
+                    for c, p in con.rows('SELECT case_id, latest_pdf FROM coverage_cases')})
     return out
+
+
+def merged_copy(src, folder):
+    """src, or when it is a file from before the tables were merged (storage_merge.py), a copy in folder with the
+    merge done, so the file itself is still only read."""
+    if src.has_column('archived_days', 'kind') and src.has_column('coverage_cases', 'submitted_by') \
+            and src.has_column('flags', 'times_reopened') and src.has_column('pipeline_runs', 'flags_synced_at'):
+        return src
+    import daily_inputs, store
+    path = Path(src.target)
+    src.close()
+    copy = Path(folder) / path.name
+    for ending in ('', '.wal'):
+        if Path(f'{path}{ending}').exists():
+            shutil.copy(f'{path}{ending}', f'{copy}{ending}')
+    con = dbmod.connect('duckdb', duckdb_path=copy)
+    daily_inputs._make_schema(con)
+    store.prepare(con)
+    return con
 
 
 def main():
@@ -45,9 +65,11 @@ def main():
     cfg = dbmod.settings()
     url = args.url or cfg['DATABASE_URL']
     src = dbmod.connect('duckdb', duckdb_path=args.source, read_only=True)
-    tables = source_tables(src)
+    folder = tempfile.TemporaryDirectory()
+    src = merged_copy(src, folder.name)
+    tables = [t for t in source_tables(src) if t not in storage_merge.OLD_TABLES]
     counts = {t: src.one(f'SELECT count(*) FROM {t}') for t in tables}
-    print(f'DuckDB {src.target}: {len(tables)} tables')
+    print(f'DuckDB {args.source or cfg["DUCKDB_PATH"]}: {len(tables)} tables')
     for t in tables:
         print(f'  {t:32} {counts[t]:>7} rows')
 
@@ -88,6 +110,7 @@ def main():
         if a != b:
             raise SystemExit(f'{len(set(a.items()) ^ set(b.items()))} checksum(s) differ; nothing was copied')
     src.close()
+    folder.cleanup()
     print(f'\nCopied {sum(counts.values())} rows in {len(tables)} tables to {url}; counts and '
           f'{len(checksums(dst))} checksums match DuckDB.')
 

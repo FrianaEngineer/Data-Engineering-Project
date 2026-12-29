@@ -22,9 +22,9 @@ def snapshot():
     """Everything the app reads, from whichever backend is active."""
     with store.connect() as con:
         return {t: sorted(map(repr, con.rows(f'SELECT * FROM {t}')))
-                for t in ('day_files', 'daily_patients', 'ingest_log', 'pipeline_runs', 'coverage_cases',
-                          'coverage_case_events', 'notifications')} | {
-            'pdf': con.one('SELECT pdf FROM coverage_forms'), 'gold': con.df('SELECT * FROM gold_patients').to_dict('list')}
+                for t in ('day_files', 'daily_patients', 'ingest_log', 'pipeline_runs', 'archived_days',
+                          'app_settings', 'notifications')} | {
+            'cases': con.rows(f'SELECT {coverage_cases.COLUMNS} FROM coverage_cases'), 'pdf': coverage_forms.pdf('CASE_P001_2026-11-02'), 'gold': con.df('SELECT * FROM gold_patients').to_dict('list')}
 
 
 def test_migration_copies_every_table_and_builds_the_core(tmp_path, monkeypatch):
@@ -39,7 +39,7 @@ def test_migration_copies_every_table_and_builds_the_core(tmp_path, monkeypatch)
     store.save_day(HEADER + 'P001,1958-04-02,F,South,Commercial,F001,Emergency,2026-11-02\n', '2026-11-02', 'test')
     change = {'patient_id': 'P001', 'old_value': 'Medicare', 'new_value': 'Commercial', 'old_value_last_seen': '2026-11-01',
               'changed_on': '2026-11-02'}
-    coverage_cases.submit(change, coverage_forms.save(change, 'form.pdf', PDF), REC)
+    coverage_cases.submit(change, coverage_forms.check(change, 'form.pdf', PDF), REC)
     store.save_run({'run_id': 'R1', 'started_at': '2026-11-02T08:00:00', 'status': 'GREEN', 'released': True,
                     'day_files': dict(store.query('SELECT batch_date, sha256 FROM day_files').values.tolist()),
                     'review': {'held_rows': []}})   # the core takes what this released run let through

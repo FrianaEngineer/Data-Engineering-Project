@@ -2,7 +2,7 @@
 # in the app, for Insurance changes -> Submit a form. The template is a fillable PDF: its own form fields are
 # filled (nothing is drawn over the page), and the result stays fillable, so hospital staff can still
 # complete or correct section 5 in any PDF viewer. Dates are written MM/DD/YYYY, as the form asks.
-# Filling a form only builds the PDF; coverage_forms.save() stores it with its change.
+# Filling a form only builds the PDF; coverage_cases.submit() stores it with its case.
 from datetime import date
 from io import BytesIO
 from pathlib import Path

@@ -73,7 +73,7 @@ def _day(con, name):
 
 
 def _archived(con, archive_id):
-    return con.execute('SELECT raw_csv, batch_date, file_name FROM archived_days WHERE archive_id = ?',
+    return con.execute('SELECT raw_csv, batch_date, file_name FROM archived_days WHERE archive_id = ? AND kind = \'archived\'',
                        [archive_id]).fetchone()
 
 
