@@ -7,17 +7,23 @@
 from pathlib import Path
 import pandas as pd, json, sys
 from datetime import datetime, timezone
+import argparse
 ROOT=Path(__file__).resolve().parents[2]
 GOLD=ROOT/'data/gold'
 # shared patient checks, the same ones incremental_load.py uses
 sys.path.insert(0,str(ROOT/'engineering'))
 from patient_checks import MISSING, COVERAGE_TYPES, as_text, batch_date, duplicate_status, check_rows
 import daily_inputs
+from part_of_days import Part
+# --only: just the rows the quick check asks for (part_of_days.py), with the same rules
+parser=argparse.ArgumentParser(); parser.add_argument('--only'); args=parser.parse_args()
+part=Part(args.only) if args.only else None
+if part: GOLD=part.out
 # every day in the daily inputs (DuckDB, see daily_inputs.py), in day order, so a newly added day is picked up
-daily_inputs.require_database()
-days=[d.source for d in daily_inputs.days()]
+if not part: daily_inputs.require_database()
+days=list(part.days) if part else [d.source for d in daily_inputs.days()]
 # coverage changes waiting for the Insurance Verifier, {(patient_id, date): case}; held until verified (same rows as incremental_load.py)
-unverified=daily_inputs.unverified_coverage_rows()
+unverified=part.unverified if part else daily_inputs.unverified_coverage_rows()
 required=['patient_id','birth_date','sex','region','coverage_type','extract_date']
 def audit_event(stage, dataset, record_key, rule, status, detail):
     return {
@@ -32,8 +38,8 @@ audit=[]; quarantine=[]; trusted=[]; seen={}
 # Held rows never update it, so a quarantined value never becomes the baseline.
 identity={}
 for path in days:
-    raw,malformed=daily_inputs.read_source(path)
-    date=batch_date(raw)
+    raw,malformed=part.read(path) if part else daily_inputs.read_source(path)
+    date=part.date(path) if part else batch_date(raw)
     missing=[c for c in required if c not in raw.columns]
     for c in missing: raw[c]=''
     raw=raw[required]
@@ -93,7 +99,7 @@ for k,paths in seen.items():
 # history without a person checking it, so that patient's coverage periods are held. A change
 # the Insurance Verifier verified has been checked: it doesn't count, and the period it starts
 # is never held, so verified coverage always stays in the history.
-verified=daily_inputs.verified_coverage_changes()
+verified=part.verified if part else daily_inputs.verified_coverage_changes()
 held=pd.Series(False,index=trusted.index)
 for k,rows in trusted.groupby('patient_id',sort=False):
     period=(rows.coverage_type!=rows.coverage_type.shift()).cumsum()

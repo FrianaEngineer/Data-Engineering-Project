@@ -61,7 +61,9 @@ def read_days(files, held):
     for f in files:
         raw, _ = daily_inputs.read(f)
         rows.append(raw.assign(source_file=f.source, day=f.number))
-    daily = pd.concat(rows, ignore_index=True)
+    return place_rows(pd.concat(rows, ignore_index=True), held)
+
+def place_rows(daily, held):
     daily['date'] = pd.to_datetime(daily['extract_date'], format='%Y-%m-%d', errors='coerce')
     daily['held'] = [(f, k) in held for f, k in zip(daily['source_file'], daily['patient_id'])]
     daily = daily[(daily['patient_id'].map(as_text) != MISSING) & daily['date'].notna()]
@@ -69,10 +71,11 @@ def read_days(files, held):
 
 # Build the bronze patients and admissions tables from the given daily files, leaving out held rows.
 # Returns the two tables, the daily rows, and the stays that were held whole.
-def build_bronze(files, held):
-    daily = read_days(files, held)
+# daily, last_date: some patients' rows (as read_days gives them) and the latest stored date, for the quick check.
+def build_bronze(files, held, daily=None, last_date=None):
+    daily = read_days(files, held) if daily is None else daily
     released = daily[~daily['held']]
-    last_date = daily['date'].max()
+    last_date = daily['date'].max() if last_date is None else last_date
 
     patients = released.groupby('patient_id', sort=True).last().reset_index()
     patients['source_run_id'] = 'RUN_D' + patients['day'].astype(str)
@@ -100,7 +103,8 @@ def build_bronze(files, held):
     adm['discharge_date'] = adm['last_seen'].dt.strftime('%Y-%m-%d').where(~open_stay, '')
     adm['length_of_stay'] = (adm['last_seen'] - adm['admit']).dt.days.astype(str).where(~open_stay, '')
     adm['source_run_id'] = 'RUN_D' + adm['day'].astype(str)
-    # IDs follow admit order, so adding a later day never renumbers earlier admissions.
+    # IDs follow admit order, so adding a later day doesn't renumber earlier admissions. The exception is a stay whose
+    # rows were all held until that day: it takes its place by its real start, and later admissions move up.
     adm = adm.sort_values(['admit', 'patient_id']).reset_index(drop=True)
     adm['admission_id'] = [f'A{i + 1:03d}' for i in adm.index]
 
@@ -151,62 +155,79 @@ def test_bronze(patients, admissions, daily, files):
     closed = adm[admissions['discharge_date'] != '']
     check('length_of_stay = discharge_date - admit_date',
           (closed['length_of_stay'].astype(int) == (closed['discharge'] - closed['admit']).dt.days).all())
+    # In number order: as text, A1000 would come before A101.
     check('admission_id is unique and follows admit order', admissions['admission_id'].is_unique
-          and admissions.sort_values('admission_id')['admit_date'].is_monotonic_increasing)
+          and admissions.sort_values('admission_id', key=lambda ids: ids.str[1:].astype(int))['admit_date'].is_monotonic_increasing)
 
 # Rebuilding from only the first N daily files (someone who only has up to day N) must use
 # nothing after day N, and must give the same rows for admissions already finished by then.
 # incremental_load.py only compares a day with the one before it, so day N's held rows don't
 # depend on later days.
+# A stay with only held rows by day N isn't an admission yet. When a later day releases a row of it, the full build has
+# it from its real start, so the admissions after it move up a number. Those are left out before comparing the numbers;
+# one that day N should have had already is a failure.
 def test_up_to_day(files, admissions, held):
     for n in sorted({2, 14, len(files) - 1} & set(range(1, len(files)))):
         pat_n, adm_n, daily_n, _ = build_bronze(files[:n], held)
         last = daily_n['date'].max()
         check(f'up to day {n}: nothing after {last.date()} is used',
-              pd.to_datetime(adm_n['admit_date']).max() <= last and set(pat_n['patient_id']) <= set(daily_n['patient_id']))
+              (pd.to_datetime(adm_n['admit_date']) <= last).all() and set(pat_n['patient_id']) <= set(daily_n['patient_id']))
         done = adm_n[(adm_n['discharge_date'] != '') & (pd.to_datetime(adm_n['discharge_date']) < last)]
-        same = done.merge(admissions, how='left', indicator=True)['_merge'].eq('both').all()
+        known = set(zip(adm_n['patient_id'], adm_n['admit_date']))
+        upto = admissions[pd.to_datetime(admissions['admit_date']) <= last]
+        late = pd.Series([k not in known for k in zip(upto['patient_id'], upto['admit_date'])], index=upto.index, dtype=bool)
+        released = daily_n[~daily_n['held']]
+        missed = [f'{r.patient_id} {r.admit_date}' for r in upto[late].itertuples()
+                  if ((released['patient_id'] == r.patient_id) & (released['extract_date'] >= r.admit_date)
+                      & ((released['extract_date'] <= r.discharge_date) | (r.discharge_date == ''))).any()]
+        check(f'up to day {n}: admissions only the full build has were still held', not missed, missed[:5])
+        then = upto[~late].reset_index(drop=True)
+        in_order = list(upto['admission_id']) == [f'A{i + 1:03d}' for i in range(len(upto))]
+        then['admission_id'] = [f'A{i + 1:03d}' for i in then.index]
+        same = in_order and done.merge(then, how='left', indicator=True)['_merge'].eq('both').all()
         check(f'up to day {n}: finished admissions match the full build', same)
 
 # ---------------------------------------------------------------- run
-daily_inputs.require_database()
-files = daily_inputs.days()
-if not files:
-    sys.exit('no days in the daily inputs')
-require_valid_dates()
+# Under a main guard because the quick check (engineering/quick_check.py) uses build_bronze above.
+if __name__ == '__main__':
+    daily_inputs.require_database()
+    files = daily_inputs.days()
+    if not files:
+        sys.exit('no days in the daily inputs')
+    require_valid_dates()
 
-days = run_incremental()
-quarantine = read_csv(OUT / 'quarantine.csv')
-review = read_csv(OUT / 'human_review.csv')
-held = set(zip(quarantine['source_file'], quarantine['patient_id']))
+    days = run_incremental()
+    quarantine = read_csv(OUT / 'quarantine.csv')
+    review = read_csv(OUT / 'human_review.csv')
+    held = set(zip(quarantine['source_file'], quarantine['patient_id']))
 
-patients, admissions, daily, held_stays = build_bronze(files, held)
-patients.to_csv(BRONZE / 'patients.csv', index=False)
-admissions.to_csv(BRONZE / 'admissions.csv', index=False)
+    patients, admissions, daily, held_stays = build_bronze(files, held)
+    patients.to_csv(BRONZE / 'patients.csv', index=False)
+    admissions.to_csv(BRONZE / 'admissions.csv', index=False)
 
-# Days incremental_load.py didn't release as GREEN, with the summary it printed for them.
-flagged = {day: out for day, out in days.items() if out['release_status'] != 'GREEN'}
-print('incremental_load.py — days not GREEN:')
-print(json.dumps(flagged, indent=2) if flagged else '  none, every day is GREEN')
-worst = 'RED' if any(o['release_status'] == 'RED' for o in days.values()) else ('YELLOW' if flagged else 'GREEN')
-summary = {
-    'release_status': worst,
-    'days_checked': len(files),
-    'up_to': daily['extract_date'].max(),
-    'held_rows': [{'file': Path(r.source_file).name, 'patient_id': r.patient_id, 'reason': r.reason, 'detail': r.detail}
-                  for r in quarantine.itertuples()],
-    'held_stays': held_stays,
-    'human_review': [{'patient_id': r.patient_id, 'event': r.event, 'extract_date': r.extract_date} for r in review.itertuples()],
-    'decision_ready_rows': int((~daily['held']).sum()),
-    'bronze': {'patients': len(patients), 'admissions': len(admissions),
-               'still_in_hospital': int((admissions['discharge_date'] == '').sum())},
-}
-print('patient tracking summary:')
-print(json.dumps(summary, indent=2))
-# The same JSON as printed above, saved for later: the days not GREEN and the summary.
-(OUT / 'patient_tracking_summary.json').write_text(
-    json.dumps({'incremental_days_not_green': flagged, 'summary': summary}, indent=2))
+    # Days incremental_load.py didn't release as GREEN, with the summary it printed for them.
+    flagged = {day: out for day, out in days.items() if out['release_status'] != 'GREEN'}
+    print('incremental_load.py — days not GREEN:')
+    print(json.dumps(flagged, indent=2) if flagged else '  none, every day is GREEN')
+    worst = 'RED' if any(o['release_status'] == 'RED' for o in days.values()) else ('YELLOW' if flagged else 'GREEN')
+    summary = {
+        'release_status': worst,
+        'days_checked': len(files),
+        'up_to': daily['extract_date'].max(),
+        'held_rows': [{'file': Path(r.source_file).name, 'patient_id': r.patient_id, 'reason': r.reason, 'detail': r.detail}
+                      for r in quarantine.itertuples()],
+        'held_stays': held_stays,
+        'human_review': [{'patient_id': r.patient_id, 'event': r.event, 'extract_date': r.extract_date} for r in review.itertuples()],
+        'decision_ready_rows': int((~daily['held']).sum()),
+        'bronze': {'patients': len(patients), 'admissions': len(admissions),
+                   'still_in_hospital': int((admissions['discharge_date'] == '').sum())},
+    }
+    print('patient tracking summary:')
+    print(json.dumps(summary, indent=2))
+    # The same JSON as printed above, saved for later: the days not GREEN and the summary.
+    (OUT / 'patient_tracking_summary.json').write_text(
+        json.dumps({'incremental_days_not_green': flagged, 'summary': summary}, indent=2))
 
-test_bronze(patients, admissions, daily, files)
-test_up_to_day(files, admissions, held)
-sys.exit(0 if all(results) else 1)
+    test_bronze(patients, admissions, daily, files)
+    test_up_to_day(files, admissions, held)
+    sys.exit(0 if all(results) else 1)

@@ -33,8 +33,8 @@ def released():
                                   'c.coverage_at_admit FROM core.admissions a '
                                   'LEFT JOIN gold_admission_coverage c ON c.patient_id = a.patient_id '
                                   'AND c.admit_date = CAST(a.admit_date AS VARCHAR) '
-                                  'ORDER BY a.admission_id').df()
-                pat = con.execute('SELECT patient_id, coverage_type FROM core.patients ORDER BY patient_id').df()
+                                  'ORDER BY length(a.admission_id), a.admission_id').df()     # A999, then A1000
+                pat = con.execute('SELECT patient_id, coverage_type FROM core.patient_master ORDER BY patient_id').df()
                 fac = con.execute('SELECT facility_id, facility_name FROM core.facilities ORDER BY facility_id').df()
                 run = con.execute('SELECT run_id, status FROM pipeline_runs WHERE released '
                                   'ORDER BY started_at DESC LIMIT 1').df()
@@ -199,7 +199,7 @@ def answer(q, data, by=None):
                                f'{_join_and(won)} are tied{in_fac}' if len(won) > 1 else f'{won[0]} is the most common{in_fac}',
                                rows[0][1], of + (' each' if len(won) > 1 else ''), rows))
             what.append(('' if r['type'] else 'most common ') + '<em>coverage type</em>')
-            how.append('Coverage: each patient\'s current coverage, from ' + mono('core.patients') if by_patients else
+            how.append('Coverage: each patient\'s current coverage, from ' + mono('core.patient_master') if by_patients else
                        'Coverage: at admit, from ' + mono('gold_admission_coverage'))
             out.update(switch=not r['facility'], by='Patients' if by_patients else 'Admissions')
         if r['facility']:

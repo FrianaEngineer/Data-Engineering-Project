@@ -11,12 +11,15 @@ import csv, hashlib, io, re
 
 import db as dbmod
 import dates
+import patient_master, stored_rows
 
 QUERIES = dbmod.named_queries(dbmod.SQL_DIR / 'ingest_day.sql')
 INVARIANTS = dbmod.named_queries(dbmod.SQL_DIR / 'invariants.sql')
 
 REQUIRED = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'facility_id', 'admission_type', 'extract_date']
 OPTIONAL = ['admission_id']
+# Column a rebuild adds to a stored day's rows: each one's place in the day's file (db_init.keep_released).
+ROW = '_row'
 PATIENT_ID = re.compile(r'P[0-9]{3,}')
 # The only values these coded fields may take (the same lists as incremental_load.py's allowed_values and the app's
 # pick lists). The schema's CHECK constraints hold the same lists.
@@ -79,8 +82,18 @@ def check_row(row, today):
     return problems
 
 
-def ingest_day(db, csv_text, file_name, actor, role, now=None):
-    """Apply one daily CSV. Returns an UploadResult; raises ValueError if the file can't be read at all."""
+# The temporary table and views one upload is checked in (db/staging.sql), empty. A connection that was given back and
+# reused has none, so this asks each time.
+def _staging(db):
+    if db.one("SELECT count(*) FROM information_schema.tables WHERE table_name = 'staged_rows'"):
+        db.execute('DELETE FROM staged_rows')
+    else:
+        db.script(dbmod.SQL_DIR / 'staging.sql')
+
+
+def ingest_day(db, csv_text, file_name, actor, role, now=None, refresh=True):
+    """Apply one daily CSV. Returns an UploadResult; raises ValueError if the file can't be read at all.
+    refresh=False when many days are applied in a row and the caller refreshes patient_master afterwards."""
     now = now or datetime.now()
     reader = csv.DictReader(io.StringIO(csv_text))
     missing = [c for c in REQUIRED if c not in (reader.fieldnames or [])]
@@ -88,7 +101,7 @@ def ingest_day(db, csv_text, file_name, actor, role, now=None):
         raise ValueError(f'{file_name}: missing columns {missing}')
     raw = [{k: (v or '').strip() for k, v in r.items() if k} for r in reader]
     # A row added but left empty (only extract_date / run_date, which the app fills in) isn't a patient: ignore it.
-    raw = [r for r in raw if any(v for k, v in r.items() if k not in ('extract_date', 'run_date'))]
+    raw = [r for r in raw if any(v for k, v in r.items() if k not in ('extract_date', 'run_date', ROW))]
     dates = Counter(d for d in (_parse_date(r.get('extract_date')) for r in raw) if d)
     if not dates:
         raise ValueError(f'{file_name}: no row has a valid extract_date')
@@ -96,8 +109,8 @@ def ingest_day(db, csv_text, file_name, actor, role, now=None):
     sha = hashlib.sha256(csv_text.encode()).hexdigest()
 
     with db.transaction():
-        if db.backend == 'postgres':
-            db.execute('SELECT pg_advisory_xact_lock(4242)')   # one upload at a time (admission numbering)
+        stored_rows.lock(db)       # one upload at a time (admission numbering, and the rows each one moves)
+        _staging(db)
         u = db.one(QUERIES['next_upload_id'])
         base = dict(u=u, d=day, now=now, actor=actor, role=role, sha=sha, file_name=file_name,
                     row_count=len(raw), run=_run_id(file_name, u))
@@ -111,7 +124,10 @@ def ingest_day(db, csv_text, file_name, actor, role, now=None):
 
         # Row checks, then stage the rows that can be typed.
         today = now.date()
+        entered = dict(db.rows('SELECT row_num, run_date FROM held_rows WHERE file_name = ? AND upload_id IS NULL',
+                               (file_name,)))
         for i, r in enumerate(raw, start=1):
+            i = int(r.get(ROW) or i)
             problems = check_row(r, today)
             if not problems and _parse_date(r['extract_date']) != day:
                 problems.append(f"extract_date {dates.shown(r['extract_date'])} is not this file's date {dates.shown(day)}")
@@ -119,10 +135,12 @@ def ingest_day(db, csv_text, file_name, actor, role, now=None):
                 q(db, 'review_row', **base, patient_id=r.get('patient_id') or None, kind='invalid_row',
                   stage='row_check', fields=None, stored=None, incoming=None,
                   fix='Correct the row in the daily csv and re-upload', detail=f'Row {i}: ' + '; '.join(problems))
+                q(db, 'mark_waiting', **base, row=i, status='held', reason='invalid_row')
                 continue
             q(db, 'stage_row', **base, row=i, patient_id=r['patient_id'], admission_id=r.get('admission_id') or None,
               birth_date=_parse_date(r['birth_date']), sex=r['sex'], region=r['region'],
-              coverage_type=r['coverage_type'], facility_id=r['facility_id'], admission_type=r['admission_type'])
+              coverage_type=r['coverage_type'], facility_id=r['facility_id'], admission_type=r['admission_type'],
+              run_date=entered[i] if ROW in r and i in entered else r.get('run_date') or None)
         _keep_rejected_values(db, u, day)
 
         # 2-6: rows that can't go in as they are.
@@ -137,7 +155,7 @@ def ingest_day(db, csv_text, file_name, actor, role, now=None):
         q(db, 'review_already_discharged', **base)
         q(db, 'hold_already_discharged', **base)
 
-        # 7-9: identity check against patients, new patients, admission_id check.
+        # 7-9: identity check against the patient's record, new patients, admission_id check.
         for step in ('review_identity', 'insert_new_patients', 'review_admission_id_mismatch'):
             q(db, step, **base)
 
@@ -150,10 +168,35 @@ def ingest_day(db, csv_text, file_name, actor, role, now=None):
         check_invariants(db)
         q(db, 'set_upload_status', **base)
         result.status = db.one('SELECT status FROM core.day_uploads WHERE upload_id = ?', (u,))
-        result.counts = dict(db.rows('SELECT disposition, count(*) FROM core.daily_staging WHERE upload_id = ? '
-                                     'GROUP BY disposition', (u,)))
+        result.counts = dict(db.rows('SELECT disposition, count(*) FROM staged_rows GROUP BY disposition'))
         result.reviews = db.one('SELECT count(*) FROM core.review_items WHERE upload_id = ?', (u,))
+        _keep_waiting(db, base)
+        if refresh:
+            patient_master.refresh(db, [r[0] for r in db.rows('SELECT DISTINCT patient_id FROM staged_rows')] or [''], now)
+        db.execute('DELETE FROM staged_rows')
         return result
+
+
+# Accepted rows leave held_rows; every other one stays there with the reason (engineering/stored_rows.py).
+def _keep_waiting(db, base):
+    q(db, 'release_loaded', **base)
+    q(db, 'keep_as_entered', **base)
+    for row, disposition, reason in q(db, 'waiting_rows', **base).fetchall():
+        state = dict(base, row=row, status='held' if disposition == 'held' else 'copy',
+                     reason=reason or {'unchanged': 'same as the row already accepted',
+                                       'duplicate_copy': 'second copy of an accepted row'}.get(disposition, disposition))
+        if not q(db, 'mark_waiting', **state).fetchone()[0]:
+            q(db, 'add_waiting', **state)
+
+
+# The rows an upload still has waiting, back in the staging table, for a decision made later.
+def _stage_held(db, u):
+    _staging(db)
+    for row, pid, birth, sex, region, coverage, fac, adm, run_date, day in q(db, 'upload_held', u=u).fetchall():
+        q(db, 'stage_row', u=u, d=_as_date(day), row=row, patient_id=pid.strip(), admission_id=None, birth_date=_parse_date(birth),
+          sex=sex.strip(), region=region.strip(), coverage_type=coverage.strip(), facility_id=fac.strip(),
+          admission_type=adm.strip(), run_date=run_date)
+        q(db, 'set_disposition', u=u, row=row, disposition='held')
 
 
 # Step 10 for one staged row: continue, open or transfer the patient's admission, then load the daily row.
@@ -208,7 +251,7 @@ def check_invariants(db):
 # ---- discharge pop-up ---------------------------------------------------------------------------------------
 
 def pending_discharges(db):
-    return db.df('SELECT * FROM core.pending_discharges ORDER BY admission_id')
+    return db.df('SELECT * FROM core.pending_discharges ORDER BY length(admission_id), admission_id')
 
 
 def confirm_discharge(db, admission_id, actor, now=None):
@@ -254,6 +297,7 @@ def answer_discharge(db, admission_id, discharged, actor, now=None):
             decline_discharge(db, admission_id, actor, now)
         q(db, 'record_discharge_answer', patient_id=row[1], missing_on=missing_on,
           answer='discharged' if discharged else 'still_admitted', actor=actor, now=now)
+        patient_master.refresh(db, [row[1]], now)
         return out
 
 
@@ -274,13 +318,13 @@ def preview(db, csv_text, file_name, actor, role, now=None):
     out = {}
     try:
         with db.transaction():
-            before = {r[0] for r in db.rows('SELECT patient_id FROM core.patients')}
+            before = {r[0] for r in db.rows('SELECT patient_id FROM core.patient_master')}
             res = ingest_day(db, csv_text, file_name, actor, role, now)
             out['result'] = res
             out['reviews'] = db.df('SELECT patient_id, kind, stage, fields_differ, stored_values, incoming_values, '
                                    'suggested_fix, detail FROM core.review_items WHERE upload_id = ? ORDER BY review_id',
                                    (res.upload_id,))
-            out['new_patients'] = sorted({r[0] for r in db.rows('SELECT patient_id FROM core.patients')} - before)
+            out['new_patients'] = sorted({r[0] for r in db.rows('SELECT patient_id FROM core.patient_master')} - before)
             out['missing'] = pending_discharges(db) if res.status != 'no_change' else pending_discharges(db).iloc[0:0]
             raise _Rollback
     except _Rollback:
@@ -292,13 +336,13 @@ def preview(db, csv_text, file_name, actor, role, now=None):
 def audit(db):
     """Everything that would mean bad data got into the core tables, as {check: rows}. Empty means clean."""
     found = {name: db.rows(sql) for name, sql in INVARIANTS.items()}
-    for table, cols in (('patients', ('region', 'coverage_type')), ('daily_rows', ('region', 'coverage_type', 'admission_type')),
+    for table, cols in (('patient_master', ('region', 'coverage_type')), ('daily_rows', ('region', 'coverage_type', 'admission_type')),
                         ('admissions', ('admission_type',))):
         for c in cols:
             marks = ', '.join('?' * len(ALLOWED[c]))
             found[f'{table}.{c} not allowed'] = db.rows(
                 f'SELECT {c}, count(*) FROM core.{table} WHERE {c} NOT IN ({marks}) GROUP BY {c}', ALLOWED[c])
-    found['patients.sex not M/F'] = db.rows("SELECT sex, count(*) FROM core.patients WHERE sex NOT IN ('M', 'F') GROUP BY sex")
+    found['patient_master.sex not M/F'] = db.rows("SELECT sex, count(*) FROM core.patient_master WHERE sex NOT IN ('M', 'F') GROUP BY sex")
     found['daily_rows facility unknown'] = db.rows(
         'SELECT facility_id, count(*) FROM core.daily_rows r WHERE NOT EXISTS '
         '(SELECT 1 FROM core.facilities f WHERE f.facility_id = r.facility_id) GROUP BY facility_id')
@@ -349,7 +393,7 @@ def _keep_rejected_values(db, u, day):
             now_vals = _parse_values(_values_text(vals))
             if all(now_vals.get(f) == v for f, v in rejected.items()):
                 for f, v in kept.items():
-                    db.execute(f'UPDATE core.daily_staging SET {f} = ? WHERE upload_id = ? AND row_num = ?',
+                    db.execute(f'UPDATE staged_rows SET {f} = ? WHERE upload_id = ? AND row_num = ?',
                                (_parse_date(v) if f == 'birth_date' else v, u, row_num))
 
 
@@ -373,17 +417,21 @@ def resolve_review(db, review_id, accept, actor, use_row=None, now=None, record=
     """Returns a short description of what was applied. record=False when re-applying a recorded decision."""
     now = now or datetime.now()
     with db.transaction():
+        if record:                 # a decision made now: the upload's staged rows are long gone
+            stored_rows.lock(db)
         row = q(db, 'get_review', id=review_id).fetchone()
         if not row or row[4] != 'open':
             raise ValueError(f'review {review_id} is not open')
         _, upload_id, pid, stage, _, kind, *_ = row
+        if record:
+            _stage_held(db, upload_id)
         done = 'decision recorded'
         if accept and stage == 'identity':
             # The change was real: the reviewed fields follow the patient's latest day (it may have changed again
             # since the day the review was raised, e.g. coverage changed and later changed back).
             fields = [f for f in (row[7] or '').split(', ') if f in IDENTITY]
             for f in fields:
-                db.execute(f'UPDATE core.patients SET {f} = (SELECT r.{f} FROM core.daily_rows r WHERE r.patient_id = ? '
+                db.execute(f'UPDATE core.patient_master SET {f} = (SELECT r.{f} FROM core.daily_rows r WHERE r.patient_id = ? '
                            'ORDER BY r.extract_date DESC LIMIT 1) WHERE patient_id = ?', (pid, pid))
             done = f'patient {pid} updated ({", ".join(fields)})'
         elif accept and kind == 'invalid_row':
@@ -395,7 +443,8 @@ def resolve_review(db, review_id, accept, actor, use_row=None, now=None, record=
                 use_row = held[0]
             if use_row not in held:
                 raise ValueError(f'Choose which row to use for {pid}: rows {held}' if held else
-                                 f'Nothing is held for {pid} in this upload any more')
+                                 f'Nothing is held for {pid} in this upload any more. If the day was changed since, run '
+                                 'the pipeline first')
             admission = apply_held_row(db, upload_id, use_row, actor, now)
             done = f'row {use_row} applied to {pid} ({admission})'
         q(db, 'decide_review', id=review_id, status='accepted' if accept else 'rejected', actor=actor, now=now)
@@ -408,6 +457,8 @@ def resolve_review(db, review_id, accept, actor, use_row=None, now=None, record=
                 chosen = row[9]
             q(db, 'record_decision', signature=signature(row[6], pid, kind, stage, row[7], row[8]),
               decision='accepted' if accept else 'rejected', chosen=chosen, actor=actor, now=now)
+            patient_master.refresh(db, [pid], now)
+            db.execute('DELETE FROM staged_rows')
         return done
 
 
@@ -452,6 +503,7 @@ def apply_held_row(db, upload_id, row_num, actor, now=None):
                   discharge_date=a_dis, los=(a_dis - day).days if a_dis else None)
                 q(db, 'log_event', **ev, a=admission, facility_id=fac, event='transferred_in', on=day)
             if q(db, 'daily_row_exists', **ev).fetchone()[0]:
+                q(db, 'keep_replaced_row', **ev)
                 q(db, 'replace_daily_row', **ev, a=admission)
             else:
                 q(db, 'insert_daily_row', **ev, a=admission)
@@ -459,6 +511,8 @@ def apply_held_row(db, upload_id, row_num, actor, now=None):
         latest = _as_date(q(db, 'patient_latest_day', patient_id=pid).fetchone()[0])
         if latest is None or latest <= day:             # the patient's latest day: their details are these
             q(db, 'patient_from_row', **ev)
+        for step in ('release_loaded', 'keep_as_entered'):
+            q(db, step, **ev, file_name=file_name)
         check_invariants(db)
         return admission
 

@@ -177,11 +177,11 @@ def finish_coverage_gate(g):
             continue
         name, data, note, source = g['forms'][j]
         try:
-            fid = coverage_forms.save(c, name, data, note, source)
+            form = coverage_forms.check(c, name, data, note, source)
         except ValueError:
-            fid = None
+            form = None
         how, out = results[i]
-        case_ids.append(coverage_cases.submit(c, fid, me, out if how == 'requested' else None))
+        case_ids.append(coverage_cases.submit(c, form, me, out if how == 'requested' else None))
     st.session_state.pop('coverage_gate')
     if g['saved_msg'] and len(saved) == 1 and not sent and not failed:
         msg = g['saved_msg'].format(out=results[0][1])
@@ -646,7 +646,9 @@ def hero(title, value, sub='', color=None, size='2rem'):
 # drops a widget's value whenever a page run ends before drawing it (as opening another page from a button does).
 def current_period():
     s = st.session_state
-    return period.make(s.get('period_kept', period.ALL), snapshot.available_dates(), approvals.today(), s.get('period_dates'))
+    choice = s.get('period_kept', period.ALL)
+    return period.make(choice, snapshot.available_dates(), approvals.today(), s.get('period_dates'),
+                       store.recent_dates() if choice == 'Last 7 days' else ())
 
 
 def set_period(choice):
@@ -702,7 +704,7 @@ def hidden_note(n, what, key):
 # Each patient's coverage and region on their latest released daily row up to the date (rows the latest
 # run held are skipped). Patients without one keep their silver values.
 def as_of(pat, date, run):
-    rows = store.query("SELECT patient_id, batch_date, coverage_type, region FROM daily_patients "
+    rows = store.query("SELECT patient_id, batch_date, coverage_type, region FROM stored_rows "
                        "WHERE batch_date <> 'MISSING' AND batch_date <= ? ORDER BY batch_date, row_num", [date])
     held = {(r['batch_date'], r['patient_id']) for r in (run or {}).get('review', {}).get('held_rows', [])}
     rows = rows[[(d, p) not in held for d, p in zip(rows['batch_date'], rows['patient_id'])]]
@@ -1134,8 +1136,8 @@ def page_daily():
                 day_changes(run, by_name[name])
             if auth.can('day.archive'):
                 with st.popover('Archive this day'):
-                    st.write(f'Takes {name} out of the pipeline. It is kept in the archived days and can be restored; '
-                             'nothing is deleted.')
+                    st.write(f'Takes {name} out of the pipeline. It is kept in the archived days and can be restored for '
+                             f'{store.storage_limits.DAYS_ARCHIVED} days, then it is deleted for good.')
                     if st.button('Archive', key=f'arch_{name}'):
                         auth.require('day.archive')
                         roster_change('archive_day', f'Archive {name}',
@@ -1298,7 +1300,7 @@ def fix_dates(g):
         st.markdown(f'**Missing {d}** — enter it here, or upload it on Daily patients → Add a day.')
         entry_form(d, f'fix_missing_{d}')
     for date, names in g.data['duplicates'].items():
-        st.markdown(f'**{date} is in {len(names)} days.** Keep one; the others are archived (they can be restored).')
+        st.markdown(f'**{date} is in {len(names)} days.** Keep one; the others are archived (they can be restored for {store.storage_limits.DAYS_ARCHIVED} days).')
         cols = st.columns(len(names))
         for col, n in zip(cols, names):
             col.caption(n)
@@ -1340,10 +1342,12 @@ def fix_dates(g):
 def archived_days():
     arch = CTX['period'].rows(store.archived(), 'batch_date')
     with st.expander(f'Archived days ({len(arch)})'):
+        st.caption(f'An archived day can be restored for {store.storage_limits.DAYS_ARCHIVED} days, then it is deleted for good.')
         if arch.empty:
             st.caption('none')
             return
-        ui.show(arch.drop(columns=['archive_id']), hide_index=True, width='stretch')
+        ui.show(arch.drop(columns=['archive_id']).assign(deleted_on=(
+            arch['archived_at'] + pd.Timedelta(days=store.storage_limits.DAYS_ARCHIVED)).dt.date), hide_index=True, width='stretch')
         pick = st.selectbox('Restore', arch['archive_id'], key='restore_pick',
                             format_func=lambda a: f'{arch.set_index("archive_id").loc[a, "file_name"]} · '
                                                   f'{arch.set_index("archive_id").loc[a, "batch_date"]}')
@@ -1383,6 +1387,7 @@ def page_gates():
                     day_editor(n, f'cols_{n}', add_columns=gone, source='missing columns added in app')
 
     st.divider()
+    how_runs_check()
     st.subheader('Run the full pipeline')
     ui.show(pd.DataFrame([{'step': n, 'script': s, 'does': w, 'needs': ', '.join(nd), 'builds gold': core}
                                for n, s, w, nd, core in pipeline.STEPS]), hide_index=True, width='stretch')
@@ -1395,19 +1400,79 @@ def page_gates():
                    'run it automatically.')
     if st.button('▶ Run full pipeline', type='primary', disabled=bool(blocking) or not auth.can('pipeline.run')):
         auth.require('pipeline.run')
-        run_pipeline()
+        run_pipeline(how='full')
         st.session_state['goto'] = 'issues'
         st.rerun()
 
 
-def run_pipeline(label='Running pipeline…'):
+# The admin's choice between the full run and the quick check, with what comparing the two has shown so far. The page only
+# ever changes it from this button.
+CHECK_NAMES = {'full': 'Full run', 'quick': 'Quick check'}
+
+
+def how_runs_check():
+    st.subheader('How automatic runs check the data')
+    how, seen = pipeline.how_to_check(), pipeline.comparisons()
+    st.markdown(f'**In use now: {CHECK_NAMES[how]}.** A run starts by itself after every saved change.\n'
+                '- **Full run**: checks every row of every day again.\n'
+                '- **Quick check**: checks only patients with a new or edited row, against their own earlier rows and the '
+                'day before. Everyone else keeps their result from the last run. If it can\'t be used, a full run is '
+                'done instead.\n\n'
+                '**▶ Run full pipeline** below always checks everything, and compares the two.')
+    differ = [c for c in seen if not c['same']]
+    if not seen:
+        st.info('Not compared yet. From the second full run on, the quick check runs next to it and the result is shown here.')
+    elif differ:
+        st.warning(f'{len(seen)} run(s) compared: {len(seen) - len(differ)} the same, {len(differ)} different (below).')
+        ui.show(pd.DataFrame([{
+            'run': c['run_id'], 'only the full run found': _found(c['only_full']),
+            'only the quick check found': _found(c['only_quick']),
+            'other differences': c.get('error') and f'the quick check failed: {c["error"]}' or ', '.join(c['files']) or '—',
+        } for c in differ]), hide_index=True, width='stretch')
+    else:
+        st.success(f'{len(seen)} run(s) compared, all the same. In {sum(bool(c["patients"]) for c in seen)} of them the '
+                   'quick check had new or edited rows to check.')
+    if not auth.can('pipeline.run'):
+        st.caption('Only an Admin can change this.')
+        return
+    other = 'quick' if how == 'full' else 'full'
+    if st.button(f'Switch to the {CHECK_NAMES[other].lower()}', key='switch_check'):
+        auth.require('pipeline.run')
+        pipeline.choose_check(other, auth.user()['username'])
+        flash(f'Automatic runs now use the {CHECK_NAMES[other].lower()}.')
+        st.rerun()
+
+
+def _found(rows):
+    return '; '.join(f'{pid} {date} {issues.issue_label(rule)}' for pid, date, rule in rows) or '—'
+
+
+# What a finished run checked, in the status box: how much, who is gone since the day before, and whether the quick
+# check next to a full run agreed.
+def _say_check(box, record):
+    c = record.get('check', {})
+    if c.get('how') == 'quick':
+        box.write(f'Quick check: {c["patients"]} patient(s) checked, for {c["edits"]} new or edited row(s).')
+        if c['left']:
+            box.write(f'There the day before, not on the new day: {", ".join(c["left"])}.')
+    elif c.get('why'):
+        box.write(f'Full run instead of the quick check: {c["why"]}.')
+    compared = c.get('compared')
+    if compared and not compared['same'] and auth.can('pipeline.run'):
+        flash('The quick check and the full run did not agree on this run. The full run\'s results are used. See '
+              '**Gates & pipeline run**.', 'warning')
+
+
+# how: 'full' for a run that checks every day; by default what the admin chose (how_runs_check).
+def run_pipeline(label='Running pipeline…', how=None):
     with st.status(label, expanded=True) as box:
         def on_step(i, name, step):
             if step['skipped']:
                 box.write(f'⏭️ {i + 1}/{len(pipeline.STEPS)} {name} — skipped: {step["skipped"]}')
             else:
                 box.write(f'{"✅" if step["returncode"] == 0 else "⛔"} {i + 1}/{len(pipeline.STEPS)} {name} ({step["seconds"]}s)')
-        record = pipeline.run(on_step)
+        record = pipeline.run(on_step, how)
+        _say_check(box, record)
         box.update(label=f'Finished: {record["status"]}', state='complete' if record['status'] != 'FAILED' else 'error')
     return record
 
@@ -1462,7 +1527,7 @@ def run_confirmed_readmission():
                  + '; '.join(blocking) + '. Fix them on **Gates & pipeline run**.')
         return
     store.confirm_readmission(pid, date)
-    record = run_pipeline(f'{pid} confirmed as readmitted on {date}. Running the full pipeline…')
+    record = run_pipeline(f'{pid} confirmed as readmitted on {date}. Running the pipeline…')
     flash(f'{pid} on {date} confirmed as a real readmission. Pipeline run finished: {record["status"]}.')
     st.rerun()
 
@@ -1475,7 +1540,7 @@ def rerun_checks(why):
         st.warning(f'{why}, but the pipeline can\'t run yet. Blocked by: ' + '; '.join(blocking)
                    + '. Fix them on **Gates & pipeline run**; the pipeline runs again after the next change.')
         return
-    record = run_pipeline(f'{why}. Running the full pipeline…')
+    record = run_pipeline(f'{why}. Running the pipeline…')
     flash(f'Pipeline ran after the change: {STATUS_ICON.get(record["status"], "")} {record["status"]}. '
           'Issues that are gone are no longer listed.', 'success' if record['status'] != 'FAILED' else 'error')
     st.rerun()
@@ -1802,14 +1867,12 @@ def day_changes(run, date, start=None):
             data.insert(0, 'date', list(on))
         return data
 
-    rows = store.query('SELECT * FROM daily_patients WHERE batch_date BETWEEN ? AND ? ORDER BY batch_date, row_num',
-                       [start, date])
+    rows = store.day_rows(start, date)
     gone = [(d, e) for d, e in day_evs if e['event'] == 'Discharged']
     left = []
     if gone:
-        last_rows = store.query('SELECT * FROM daily_patients WHERE ' + ' OR '.join(
-            ['(patient_id = ? AND batch_date = ?)'] * len(gone)) + ' ORDER BY row_num',
-            [x for _, e in gone for x in (e['patient_id'], e['date'])]).drop_duplicates(['patient_id', 'batch_date'], keep='last')
+        left_on = [e['date'] for _, e in gone]
+        last_rows = store.day_rows(min(left_on), max(left_on)).drop_duplicates(['patient_id', 'batch_date'], keep='last')
         # The discharge is only known from the next day's file (the patient is missing from it), so the row is dated
         # that day and entered when that day's data was. The other values are the patient's last ones.
         for d, e in gone:
@@ -1998,8 +2061,8 @@ def _form_list(forms, key):
                       f'uploaded {str(f.uploaded_at)[:16]} · {f.size_bytes / 1024:.0f} KB'
                       + (f'  \n_{f.note}_' if f.note else ''))
         if auth.can('forms.open'):
-            c[1].download_button('Open PDF', coverage_forms.pdf(f.form_id), file_name=f.file_name, mime='application/pdf',
-                                 key=f'{key}_{f.form_id}')
+            c[1].download_button('Open PDF', coverage_forms.pdf(f.case_id), file_name=f.file_name, mime='application/pdf',
+                                 key=f'{key}_{f.case_id}')
 
 
 # Attach a completed Health Insurance Change Form (PDF) to one coverage change, and open stored forms. The
@@ -2011,8 +2074,8 @@ def _form_list(forms, key):
 def record_values(change, row=None):
     pid = change['patient_id']
     if row is None:
-        row = store.query('SELECT * FROM daily_patients WHERE patient_id = ? AND batch_date = ? ORDER BY row_num LIMIT 1',
-                          [pid, change['changed_on']])
+        row = store.day_rows(change['changed_on'], change['changed_on'])
+        row = row[row['patient_id'] == pid]
         row = row.iloc[0].to_dict() if len(row) else {}
     names = pipeline.read_csv('data/bronze/facilities.csv')
     names = dict(zip(names['facility_id'], names['facility_name'])) if 'facility_name' in names else {}
@@ -2049,7 +2112,7 @@ def date_problems(change, new_start, old_end):
     if end and start <= end:
         out.append(f'The new coverage starts on **{fmt(start)}**, but the previous coverage ends on **{fmt(end)}**: they '
                    'overlap. The new coverage has to start after the previous coverage ends.')
-    last = store.query('SELECT max(batch_date) AS d FROM daily_patients WHERE patient_id = ? AND trim(coverage_type) = ? '
+    last = store.query('SELECT max(batch_date) AS d FROM stored_rows WHERE patient_id = ? AND trim(coverage_type) = ? '
                        'AND batch_date < ? AND batch_date <> \'MISSING\'',
                        [change['patient_id'], change['old_value'], change['changed_on']])['d'].iloc[0]
     if last and not pd.isna(last) and start <= pd.Timestamp(last).date():
@@ -2174,11 +2237,11 @@ def fill_change_form(change, key):
 
 def attach_and_submit(change, name, data, note, source):
     try:
-        fid = coverage_forms.save(change, name, data, note, source)
+        form = coverage_forms.check(change, name, data, note, source)
     except ValueError as e:
         st.error(str(e))
         return
-    case_id = coverage_cases.submit(change, fid, auth.user())
+    case_id = coverage_cases.submit(change, form, auth.user())
     flash(f'Attached {name} to {change["patient_id"]}: {change["old_value"]} → {change["new_value"]} on '
           f'{change["changed_on"]} and sent it to the Insurance Verifier ({case_id}). The coverage record was not changed.')
     st.rerun()
@@ -2210,7 +2273,7 @@ def coverage_form_upload(run):
             away = f' · discharged {c.discharged_on}, readmitted {c.readmitted_on}' if c.discharged_on else ''
             n = attached.get(coverage_forms.change_key(c), 0)
             return (f'{c.old_value} → {c.new_value} · changed on {c.changed_on} (last {c.old_value} {c.old_value_last_seen}){away}'
-                    + (f' · {c.row_status}' if c.row_status != 'checked' else '') + (f' · 📄 {n} form(s)' if n else ''))
+                    + (f' · {c.row_status}' if c.row_status != 'checked' else '') + (' · 📄 form attached' if n else ''))
         i = st.radio('Coverage change this form is for', list(mine.index), format_func=describe, key=f'form_change_{pid}')
         change = mine.loc[i]
         ui.show(pd.DataFrame([{'patient': pid, 'old coverage': change.old_value, 'new coverage': change.new_value,
@@ -2234,7 +2297,7 @@ def coverage_form_upload(run):
                     attach_and_submit(change, up.name, up.getvalue(), note, 'uploaded')
         here = forms[[coverage_forms.change_key(f) == coverage_forms.change_key(change) for _, f in forms.iterrows()]] \
             if len(forms) else forms
-        st.markdown(f'**Forms for this change ({len(here)})**')
+        st.markdown('**Newest form for this change**')
         if here.empty:
             st.caption('none yet')
         _form_list(here, 'form_open')
@@ -2244,7 +2307,7 @@ def coverage_form_upload(run):
         st.divider()
         live = {coverage_forms.change_key(c) for _, c in found.iterrows()}
         gone = forms[[coverage_forms.change_key(f) not in live for _, f in forms.iterrows()]]
-        with st.expander(f'All uploaded forms ({len(forms)})'):
+        with st.expander(f'All forms, the newest of each case ({len(forms)})'):
             ui.show(forms.assign(change_still_in_data=[coverage_forms.change_key(f) in live for _, f in forms.iterrows()]),
                          hide_index=True, width='stretch')
         if len(gone):
@@ -2267,7 +2330,7 @@ def flag_tracking():
     if sync is None:
         st.info('No flags tracked yet. Flags are recorded from the next pipeline run on **Gates & pipeline run**.')
         return
-    done = [c for c in str(sync.get('checked') or '').split(', ') if c]
+    done = [c for c in str(sync.get('checks_rerun') or '').split(', ') if c]
     st.caption(f'Last compared with run {sync["run_id"]} · '
                + ('re-checked: ' + ' and '.join({'intake': 'intake', 'scd': 'coverage history (SCD)'}[c] for c in done)
                   if done else '⚠️ nothing re-checked: that run changed no flag\'s state'))
@@ -2316,7 +2379,7 @@ def flag_tracking():
                 if st.form_submit_button('Mark resolved'):
                     auth.require('flags.resolve')
                     try:
-                        flags.resolve_manually(fid, note)
+                        flags.resolve_manually(fid, note, auth.user()['name'])
                         flash(f'Resolved {fid}.')
                         st.rerun()
                     except ValueError as e:
@@ -2342,9 +2405,7 @@ def flag_tracking():
                'that re-checked every day found the issue gone. **Resolved at** is that run, or the time a person marked a '
                'reviewed flag resolved. "Open for" counts hours up to the resolution (or up to now), rounded to the nearest hour, half an hour up. No deadline is set.')
     with st.expander('Flag history (one row per flag: when it was flagged, and when it was resolved or that it is still open)'):
-        h = flags.history()
-        h = h[h['flag_id'].isin(df['flag_id'])]
-        reopened = h[h['event'] == 'reopened'].groupby('flag_id').size()
+        reopened = df.set_index('flag_id')['times_reopened'].fillna(0).astype(int)
         label = {'open': 'Still open', 'needs_review': 'Needs review (unresolved)', 'resolved': 'Resolved'}
         method = {'correction': 'Correction verified', 'readmission_confirmed': 'Readmission confirmed',
                   'coverage_verified': 'Coverage verified',
@@ -2398,8 +2459,12 @@ def page_runlogs():
         ui.show(pd.DataFrame([{'step': s['name'], 'result': step_result(s),
                                     'duration': '—' if s.get('skipped') else f'{s["seconds"]:.2f} s'}
                                    for s in run['steps']]), hide_index=True, width='content')
+        short = store.storage_limits.SHORT in run
+        if short:
+            st.caption(f'The logs and file changes of a run are kept for {store.storage_limits.DAYS_REPORT} days. This one is '
+                       'older, so only this summary is left.')
         with st.expander('Detailed logs (for troubleshooting)'):
-            for s in run['steps']:
+            for s in [] if short else run['steps']:
                 st.markdown(f'**{step_result(s)} · {s["name"]}** — `{s["script"]}`')
                 if s.get('skipped'):
                     st.caption(f'Skipped: {s["skipped"]}')
@@ -2411,7 +2476,10 @@ def page_runlogs():
                             st.error(line)
                 st.code((s['stdout'] + ('\n' + s['stderr'] if s['stderr'] else '')).strip() or '(no output)', language=None)
     with tabs[1]:
-        file_changes(run)
+        if short:
+            st.caption('No longer kept for this run.')
+        else:
+            file_changes(run)
 
 
 # Flags for the Admin (with resolving) and, read-only, for the Audit Reviewer, with every pipeline run.
@@ -2449,9 +2517,9 @@ def page_ingest():
 
 def page_query():
     sql = st.text_area('SQL (read-only)', 'SELECT batch_date, count(*) AS patients, count(DISTINCT facility_id) AS facilities\n'
-                       'FROM daily_patients GROUP BY 1 ORDER BY 1', height=110)
-    st.caption(f'{store.backend_label()} SQL. Tables: day_files, daily_patients, day_file_versions, archived_days, ingest_log, pipeline_runs, '
-               'flags, flag_events, flag_syncs, and gold_* once a run is released.')
+                       'FROM stored_rows GROUP BY 1 ORDER BY 1', height=110)
+    st.caption(f'{store.backend_label()} SQL. Tables: day_files, stored_rows, archived_days, ingest_log, pipeline_runs, '
+               'flags, coverage_cases, and gold_* once a run is released.')
     st.caption(f'To keep to the chosen dates, add: `WHERE batch_date BETWEEN \'{CTX["period"].first}\' AND \'{CTX["period"].last}\'`')
     if st.button('Run query'):
         auth.require('admin.tools')
@@ -2662,24 +2730,23 @@ DECISION_HINT = {'Verified': 'Verifying fills in section 5 of a copy of the newe
                  'Correction needed': 'Sending back needs a reason. The person who sent it sees it on their Home page '
                                       'with a button to fix it.',
                  'Unable to verify': 'Can\'t verify needs a reason. The person who sent it is told, and the rows stay held.'}
-CASE_PILL = {'awaiting_verification': 'wait', 'returned': 'fix', 'verified': 'ok', 'cancelled': 'off'}
+CASE_PILL = {'awaiting_verification': 'wait', 'returned': 'fix', 'verified': 'ok', 'cancelled': 'off', 'draft': 'off'}
 
 
+# The case's form, as a table of one row (or none).
 def case_forms(case, forms=None):
     forms = coverage_forms.all_forms() if forms is None else forms
-    return forms[[coverage_forms.change_key(f) == coverage_forms.change_key(case) for _, f in forms.iterrows()]] \
-        if len(forms) else forms
+    return forms[forms['case_id'] == case['case_id']]
 
 
-# The newest form sent for a case (not a verifier's section-5 copy) and the values read from it: {} when the PDF
+# The case's form and the values read from it: {} when the PDF
 # has none of the template's fields (a scan), so it has to be checked by hand.
 def submitted_form(forms):
-    sent = forms[~forms['note'].fillna('').str.startswith('Section 5:')] if len(forms) else forms
-    if sent.empty:
+    if forms.empty:
         return None, {}
-    f = sent.iloc[0]
+    f = forms.iloc[0]
     try:
-        given = change_form.read(coverage_forms.pdf(f['form_id']))
+        given = change_form.read(coverage_forms.pdf(f['case_id']))
     except Exception:
         given = {}
     return f, (given if set(given) & set(FIELD_LABELS) else {})
@@ -2730,7 +2797,7 @@ def case_list(rows, key):
             st.html(f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">'
                     f'<span class="pp-mono" style="font-weight:600">{escape(cid)} · {escape(r["patient_id"])}</span>{status}</div>'
                     f'<div>{escape(r["old_value"])} → {escape(r["new_value"])}</div>'
-                    f'<div class="pp-muted" style="font-size:13px">From {escape(r["created_name"])}</div>'
+                    f'<div class="pp-muted" style="font-size:13px">From {escape(r["submitted_name"])}</div>'
                     + (f'<div style="margin-top:6px">{form_pill(form, given)}</div>' if form_pill(form, given) else ''))
             if not on and st.button('Open', key=f'casepick_{key}_{cid}', type='tertiary'):
                 st.session_state['case_pick'] = cid
@@ -2753,7 +2820,7 @@ def decided_recently(me):
 def page_cases():
     me, run = auth.user(), store.latest_run()
     every = coverage_cases.cases()
-    mine_open = every[(every['created_by'] == me['username']) & every['status'].isin(['returned', 'awaiting_verification'])]
+    mine_open = every[(every['submitted_by'] == me['username']) & every['status'].isin(['returned', 'awaiting_verification'])]
     if auth.can('cases.verify'):
         waiting = every[every['status'] == 'awaiting_verification'].sort_values('updated_at')
         if len(waiting):
@@ -2764,7 +2831,7 @@ def page_cases():
                               f'Start with {oldest["case_id"]}', key='cases_banner'):
                 open_case(oldest['case_id'])
     elif auth.can('cases.resubmit'):
-        back = every[(every['status'] == 'returned') & (every['created_by'] == me['username'])]
+        back = every[(every['status'] == 'returned') & (every['submitted_by'] == me['username'])]
         if len(back) and ui.task_banner(f'{len(back)} of your form(s) were sent back for correction.',
                                         f'Fix {back.iloc[0]["case_id"]}', key='cases_banner'):
             open_case(back.iloc[0]['case_id'])
@@ -2800,7 +2867,7 @@ def review_tab(every, me):
         rows, mode = every[every['status'] == 'awaiting_verification'].sort_values('updated_at'), 'verify'
         title, empty = 'Needs your decision (oldest first)', 'Nothing is waiting for verification.'
     elif auth.can('cases.resubmit'):
-        rows = every[(every['created_by'] == me['username']) & every['status'].isin(['returned', 'awaiting_verification'])]
+        rows = every[(every['submitted_by'] == me['username']) & every['status'].isin(['returned', 'awaiting_verification'])]
         rows = rows.assign(_o=(rows['status'] != 'returned').astype(int)).sort_values(['_o', 'updated_at']).drop(columns='_o')
         mode, title, empty = 'fix', 'Your forms (sent back first)', 'None of your forms is waiting or sent back.'
     else:
@@ -2828,11 +2895,11 @@ def case_detail(case, mode):
     top[0].html(f'<h3 style="margin:0;font-size:20px">{escape(cid)} · <span class="pp-mono" style="font-size:18px">'
                 f'{escape(pid)}</span></h3><p style="margin:4px 0 0">{escape(case["old_value"])} → '
                 f'<strong>{escape(case["new_value"])}</strong> from {escape(case["changed_on"])}</p>'
-                f'<p class="pp-muted pp-small" style="margin:2px 0 6px">Sent by {escape(case["created_name"])} '
-                f'({auth.role_label(case["created_role"])}) · {str(case["created_at"])[:16]}</p>'
+                f'<p class="pp-muted pp-small" style="margin:2px 0 6px">Sent by {escape(case["submitted_name"])} '
+                f'({auth.role_label(case["submitted_role"])}) · {str(case["submitted_at"])[:16]}</p>'
                 + ui.pill(CASE_PILL[case['status']], coverage_cases.STATUS_LABEL[case['status']]))
     if form is not None and auth.can('forms.open'):
-        top[1].download_button('Open form (PDF)', coverage_forms.pdf(form['form_id']), file_name=form['file_name'],
+        top[1].download_button('Open form (PDF)', coverage_forms.pdf(form['case_id']), file_name=form['file_name'],
                                mime='application/pdf', key=f'caseform_{cid}', icon=':material/description:')
     if case.get('request_id') and isinstance(case['request_id'], str):
         r = approvals.get(case['request_id'])
@@ -2855,7 +2922,7 @@ def case_detail(case, mode):
         st.markdown('Until it is verified, the changed rows stay in the roster but are **held**: kept out of bronze, gold '
                     'and the coverage history. Verifying reruns the pipeline, which releases them, and tells the person '
                     'who sent it. Sending back asks for a reason from the list; it is then fixed and sent back.')
-        st.markdown(f'**Forms ({len(forms)})**, newest first:')
+        st.markdown('**Newest form:**' if len(forms) else '**No form.**')
         _form_list(forms, f'case_{cid}')
         st.markdown(f'**Case log ({len(ev)})**')
         ui.show(log_table(ev), hide_index=True, width='stretch')
@@ -2876,7 +2943,7 @@ def track_tab(every):
     ui.show(pd.DataFrame([{'case': r.case_id, 'patient': r.patient_id, 'change': f'{r.old_value} → {r.new_value}',
                                 'from': r.changed_on, 'status': coverage_cases.STATUS_LABEL.get(r.status, r.status),
                                 'coverage changes': ('⚠️ ' if r.multiple_changes else '') + str(r.change_count),
-                                'submitted by': r.created_name, 'last update': str(r.updated_at)[:16]}
+                                'submitted by': r.submitted_name, 'last update': str(r.updated_at)[:16]}
                                for r in every.itertuples()]), hide_index=True, width='stretch')
     st.markdown('**Verification log**')
     st.caption('Every submission, decision (with its reason), resubmission (with what was fixed) and pipeline rerun.')
@@ -2885,7 +2952,7 @@ def track_tab(every):
 
 
 def log_table(ev):
-    return pd.DataFrame([{'when': str(e.event_at)[:16], 'case': e.case_id, 'who': f'{e.actor_name} ({auth.role_label(e.actor_role)})',
+    return pd.DataFrame([{'when': str(e.event_at)[:16], 'case': e.case_id, 'who': f'{e.actor_name}' + (f' ({auth.role_label(e.actor_role)})' if e.actor_role else ''),
                           'event': e.event, 'reason': e.reason or '', 'details': e.detail or '',
                           'status after': coverage_cases.STATUS_LABEL.get(e.status, e.status)}
                          for e in ev.itertuples()])
@@ -2895,7 +2962,7 @@ def log_table(ev):
 # records. Verified fills in section 5 of a copy of the newest form and reruns the pipeline.
 def verify_case(case, forms):
     me, cid = auth.user(), case['case_id']
-    if me['username'] == case['created_by']:
+    if me['username'] == case['submitted_by']:
         st.caption('You sent this change, so another person has to verify it.')
         return
     st.html('<span class="pp-lbl">Your decision</span>')
@@ -2917,36 +2984,36 @@ def verify_case(case, forms):
     except ValueError as e:
         st.error(str(e))
         return
-    # Section 5 of the newest form is filled in with the decision (a copy; the original is kept).
-    fid = None
+    # Section 5 of the form is filled in with the decision; this copy replaces the form.
+    copy = None
     if len(forms):
         f = forms.iloc[0]
         try:
-            data = change_form.verify(coverage_forms.pdf(f['form_id']),
+            data = change_form.verify(coverage_forms.pdf(f['case_id']),
                                       {'staff': me['name'], 'verified_date': pd.Timestamp.now().date(), 'source': source,
                                        'staff_notes': '; '.join(x for x in [reason if decision != 'Verified' else '',
                                                                             notes.strip()] if x)}, decision)
             # The copy keeps the original's source: it is the same form, with section 5 filled in.
-            fid = coverage_forms.save(f.to_dict(), f'{f["file_name"].removesuffix(".pdf")}_{decision.lower().replace(" ", "_")}_'
-                                                   f'{pd.Timestamp.now():%Y%m%d_%H%M%S}.pdf', data,
-                                      f'Section 5: {decision}, by {me["name"]} ({cid})', f.get('source') or 'uploaded')
+            name = f'{f["file_name"].removesuffix(".pdf")}_{decision.lower().replace(" ", "_")}_{pd.Timestamp.now():%Y%m%d_%H%M%S}.pdf'
+            copy = coverage_forms.check(case, name, data, f'Section 5: {decision}, by {me["name"]} ({cid})',
+                                        f.get('source') or 'uploaded')
         except ValueError:
-            fid = None
-    coverage_cases.decide(cid, me, decision, reason if decision != 'Verified' else '', notes, fid)
+            copy = None
+    coverage_cases.decide(cid, me, decision, reason if decision != 'Verified' else '', notes, copy)
     st.session_state.pop('case_pick', None)
     if decision != 'Verified':
-        flash(f'Sent {cid} back ({decision}): {reason}. {case["created_name"]} has been told.', 'info')
+        flash(f'Sent {cid} back ({decision}): {reason}. {case["submitted_name"]} has been told.', 'info')
         st.rerun()
     # Verified: rerun the pipeline, then tell the submitter how it went.
     blocking = [g.title for g in gates.run_gates() if g.blocking and not g.passed]
     if blocking:
         coverage_cases.verified_and_rerun(cid, me, '', blocked='; '.join(blocking))
         flash(f'Verified {cid}. The pipeline could not be rerun (blocked by {"; ".join(blocking)}); '
-              f'{case["created_name"]} has been told.', 'warning')
+              f'{case["submitted_name"]} has been told.', 'warning')
     else:
         record = run_pipeline(f'{cid} verified. Rerunning the pipeline…')
         coverage_cases.verified_and_rerun(cid, me, record['status'])
-        flash(f'Verified {cid}. The pipeline was rerun ({record["status"]}) and {case["created_name"]} has been told.')
+        flash(f'Verified {cid}. The pipeline was rerun ({record["status"]}) and {case["submitted_name"]} has been told.')
     st.rerun()
 
 
@@ -2974,14 +3041,7 @@ def fix_case(case):
     if st.button('Send it back to the Insurance Verifier', type='primary', key=f'fix_send_{cid}'):
         auth.require('cases.resubmit')
         try:
-            fid = None
-            if ready:
-                prior = coverage_forms.all_forms()
-                prior = prior[[coverage_forms.change_key(f) == coverage_forms.change_key(case) for _, f in prior.iterrows()]] \
-                    if len(prior) else prior
-                seen = prior.iloc[0]['old_value_last_seen'] if len(prior) else ''
-                fid = coverage_forms.save({**case, 'old_value_last_seen': seen}, *ready)
-            coverage_cases.resubmit(cid, me, fixed, fid)
+            coverage_cases.resubmit(cid, me, fixed, coverage_forms.check(case, *ready) if ready else None)
         except ValueError as e:
             st.error(str(e))
             return
@@ -3141,7 +3201,7 @@ def context():
     flags_df = flags.all_flags() if auth.can('flags.view') else pd.DataFrame(columns=['status', 'patient_id', 'rule'])
     reqs = approvals.requests()
     decidable = [r['request_id'] for r in reqs[reqs['status'] == 'pending'].to_dict('records') if approvals.can_decide(r, me)]
-    cases = coverage_cases.cases() if auth.can('cases.view') else pd.DataFrame(columns=['status', 'created_by', 'case_id'])
+    cases = coverage_cases.cases() if auth.can('cases.view') else pd.DataFrame(columns=['status', 'submitted_by', 'case_id'])
     days = store.list_days()['batch_date'].tolist()
     todo = tasks.home_tasks(me, auth.can, run['status'] if run else None, found, flags_df, reqs, decidable, cases, days,
                             approvals.today())
@@ -3204,7 +3264,7 @@ def page_home():
 # The advice for a form sent back, from the reason the verifier gave.
 def fix_advice(case, reason):
     if reason.startswith('Effective date'):
-        last = store.query('SELECT max(batch_date) AS d FROM daily_patients WHERE patient_id = ? AND trim(coverage_type) = ? '
+        last = store.query('SELECT max(batch_date) AS d FROM stored_rows WHERE patient_id = ? AND trim(coverage_type) = ? '
                            'AND batch_date < ? AND batch_date <> \'MISSING\'',
                            [case['patient_id'], case['old_value'], case['changed_on']])['d'].iloc[0]
         after = (pd.Timestamp(last) + timedelta(days=1)).date().isoformat() if last and not pd.isna(last) else case['changed_on']
@@ -3325,7 +3385,7 @@ def insurance_summary():
         if c[1].button('Track status', key='home_track', width='stretch'):
             open_page('cases', cases_tab='3 · Track status')
         n = lambda s: int((cases['status'] == s).sum()) if len(cases) else 0
-        back_to = sorted(set(cases.loc[cases['status'] == 'returned', 'created_name'])) if len(cases) else []
+        back_to = sorted(set(cases.loc[cases['status'] == 'returned', 'submitted_name'])) if len(cases) else []
         ui.pills([('wait', f'{n("awaiting_verification")} with the verifier'),
                   ('fix', f'{n("returned")} sent back' + (f' to {", ".join(back_to)}' if back_to else '')),
                   ('ok', f'{n("verified")} verified')])
@@ -3334,7 +3394,7 @@ def insurance_summary():
 
 def my_cases():
     me, cases = auth.user(), cases_in_period(CTX['cases'])
-    mine = cases[cases['created_by'] == me['username']] if len(cases) else cases
+    mine = cases[cases['submitted_by'] == me['username']] if len(cases) else cases
     order = {'returned': 0, 'awaiting_verification': 1, 'verified': 2, 'cancelled': 3}
     if len(mine):
         mine = mine.assign(_o=mine['status'].map(order)).sort_values(['_o', 'updated_at'], ascending=[True, False])
@@ -3460,12 +3520,13 @@ if not auth.user():
     auth.sign_in_page()
     st.stop()
 ME = auth.user()
+store.keep_limits()
 CTX = context()
 COUNTS = {'home': len(CTX['tasks']), 'approvals': len(CTX['decidable']),
           'issues': len(CTX['found']) + CTX['core_reviews']}
 if len(CTX['cases']):
     COUNTS['cases'] = (int((CTX['cases']['status'] == 'awaiting_verification').sum()) if auth.can('cases.verify') else
-                       int(((CTX['cases']['status'] == 'returned') & (CTX['cases']['created_by'] == ME['username'])).sum())
+                       int(((CTX['cases']['status'] == 'returned') & (CTX['cases']['submitted_by'] == ME['username'])).sum())
                        if auth.can('cases.resubmit') else 0)
 PAGES, NAV = {}, {}
 for section, keys in MENUS[ME['role']].items():

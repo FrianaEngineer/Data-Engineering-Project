@@ -15,3 +15,6 @@ __pycache__/
 
 # Local database settings (copy of 2_PROJECT/.env.example)
 2_PROJECT/.env
+
+# Database backups (hold patient rows)
+2_PROJECT/backups/

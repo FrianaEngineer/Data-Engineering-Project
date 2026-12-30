@@ -53,9 +53,9 @@ def test_nothing_typed_can_change_data(con, sql):
 def test_locks_and_long_queries_end(con):
     if con.backend != 'postgres':
         pytest.skip('Postgres only')
-    con.read_only('SELECT pg_advisory_lock(4242)')
+    con.read_only('SELECT pg_advisory_lock(987654)')
     with store.connect() as other:
-        assert other.one('SELECT pg_try_advisory_lock(4242)')
+        assert other.one('SELECT pg_try_advisory_lock(987654)')
     with pytest.raises(db.Error):
         con.read_only('SELECT pg_sleep(5)', seconds=1)
     assert con.read_only('SELECT x FROM keep_me')['x'].size == 2

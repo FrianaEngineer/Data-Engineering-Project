@@ -27,6 +27,7 @@ def postgres_reachable():
 def _never_the_real_databases(monkeypatch):
     monkeypatch.setenv('DB_BACKEND', 'duckdb')
     monkeypatch.setenv('DATABASE_URL', TEST_URL)
+    monkeypatch.setenv('REDIS_URL', '')     # tests/test_recent_cache.py sets its own
     monkeypatch.setenv('DUCKDB_PATH', '/nonexistent/use-app_db-or-a-tmp_path.duckdb')
 
 

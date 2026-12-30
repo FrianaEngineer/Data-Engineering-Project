@@ -21,7 +21,7 @@ def _task(kind, label, title, button, target, pick=None):
 def home_tasks(user, can, status, found, flags_df, requests_df, decidable, cases_df, days, today):
     me, out = user['username'], []
     if can('cases.resubmit') and len(cases_df):
-        back = cases_df[(cases_df['status'] == 'returned') & (cases_df['created_by'] == me)]
+        back = cases_df[(cases_df['status'] == 'returned') & (cases_df['submitted_by'] == me)]
         out += [_task('fix', 'Needs fixing', f'Insurance form {c} was sent back', 'Fix the form', 'cases', c)
                 for c in back['case_id']]
     dups = []

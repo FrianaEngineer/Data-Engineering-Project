@@ -97,7 +97,7 @@ def test_identical_duplicates_are_merged():
 def frames(cases=(), reqs=(), flagged=()):
     return (pd.DataFrame(list(flagged), columns=['status', 'patient_id', 'rule']),
             pd.DataFrame(list(reqs), columns=['request_id', 'requested_by', 'requested_name', 'status']),
-            pd.DataFrame(list(cases), columns=['case_id', 'status', 'created_by']))
+            pd.DataFrame(list(cases), columns=['case_id', 'status', 'submitted_by']))
 
 
 def home(role, found=(), status='GREEN', days=('2026-11-15',), decidable=(), **kw):
@@ -139,11 +139,15 @@ CHANGE = {'patient_id': 'P001', 'old_value': 'Medicare', 'new_value': 'Medicaid'
 
 
 def test_form_source_is_stored():
-    coverage_forms.save(CHANGE, 'a.pdf', PDF + b'1', source='filled')
-    coverage_forms.save(CHANGE, 'b.pdf', PDF + b'2')
-    assert dict(zip(*coverage_forms.all_forms()[['file_name', 'source']].values.T)) == {'a.pdf': 'filled', 'b.pdf': 'uploaded'}
+    stored = lambda: coverage_forms.all_forms()[['file_name', 'source']].values.tolist()
+    cid = coverage_cases.submit(CHANGE, coverage_forms.check(CHANGE, 'a.pdf', PDF + b'1', source='filled'), REC)
+    assert stored() == [['a.pdf', 'filled']] and coverage_forms.pdf(cid) == PDF + b'1'
+    coverage_cases.submit(CHANGE, coverage_forms.check(CHANGE, 'b.pdf', PDF + b'2'), REC)
+    assert stored() == [['b.pdf', 'uploaded']] and coverage_forms.pdf(cid) == PDF + b'2'    # only the newest is kept
     with pytest.raises(ValueError):
-        coverage_forms.save(CHANGE, 'c.pdf', PDF + b'3', source='scanned')
+        coverage_forms.check(CHANGE, 'c.pdf', PDF + b'3', source='scanned')
+    with pytest.raises(ValueError, match='already attached'):
+        coverage_forms.check(CHANGE, 'b again.pdf', PDF + b'2')
 
 
 def test_forms_stored_before_the_source_column_get_one(app_db):
@@ -155,10 +159,10 @@ def test_forms_stored_before_the_source_column_get_one(app_db):
                    new_value VARCHAR, old_value_last_seen VARCHAR, changed_on VARCHAR, file_name VARCHAR,
                    size_bytes INTEGER, sha256 VARCHAR, note VARCHAR, uploaded_at TIMESTAMP, pdf BLOB)''')
     con.execute("INSERT INTO coverage_forms VALUES ('F1', 'P001', 'a', 'b', '', '', 'P001_a_to_b_filled_1.pdf', 1, 'x', '', now(), 'x'),"
-                "('F2', 'P001', 'a', 'b', '', '', 'scan.pdf', 1, 'y', '', now(), 'y')")
+                "('F2', 'P002', 'a', 'b', '', '', 'scan.pdf', 1, 'y', '', now(), 'y')")
     con.close()
-    got = store.query('SELECT form_id, source FROM coverage_forms ORDER BY form_id')
-    assert got.values.tolist() == [['F1', 'filled'], ['F2', 'uploaded']]
+    got = coverage_forms.all_forms().sort_values('patient_id')[['patient_id', 'source']]
+    assert got.values.tolist() == [['P001', 'filled'], ['P002', 'uploaded']]
 
 
 # ---------------------------------------------------------------- case IDs
@@ -183,12 +187,12 @@ def test_old_timestamp_case_ids_are_renamed_everywhere():
     old = 'CASE_20261107_105446_249171'
     with store.connect() as con:
         con.execute('UPDATE coverage_cases SET case_id = ?', [old])
-        con.execute('UPDATE coverage_case_events SET case_id = ?, detail = ?', [old, f'about {old}'])
+        con.execute('UPDATE coverage_cases SET pdf_note = ?', [f'about {old}'])
         con.execute('UPDATE notifications SET case_id = ?, message = ?', [old, f'Coverage change to verify ({old})'])
     daily_inputs.dbmod.forget_schemas()   # a new app process: upgrades run on its first connection
     with store.connect() as con:   # the rename runs on connect
         assert con.execute('SELECT case_id FROM coverage_cases').fetchall() == [('CASE_P001_2026-01-02',)]
-        assert con.execute('SELECT DISTINCT case_id, detail FROM coverage_case_events').fetchall() == \
+        assert con.execute('SELECT case_id, pdf_note FROM coverage_cases').fetchall() == \
             [('CASE_P001_2026-01-02', 'about CASE_P001_2026-01-02')]
         assert con.execute('SELECT case_id, message FROM notifications').fetchall() == \
             [('CASE_P001_2026-01-02', 'Coverage change to verify (CASE_P001_2026-01-02)')]

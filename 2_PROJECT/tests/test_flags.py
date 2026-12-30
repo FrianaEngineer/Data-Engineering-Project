@@ -60,8 +60,8 @@ FID = 'P1|2026-10-19|sex_changed'
 COV = 'P1|all days|coverage_changed_multiple_times'
 
 
-def events(fid):
-    return list(flags.history(fid)['event'])
+def run_row(run_id):
+    return store.query('SELECT * FROM pipeline_runs WHERE run_id = ?', [run_id]).iloc[0]
 
 
 def test_repeat_detection_keeps_first_flagged():
@@ -72,7 +72,8 @@ def test_repeat_detection_keeps_first_flagged():
     f = flag(FID)
     assert f['status'] == 'open' and f['source'] == 'intake'
     assert f['first_flagged_at'] == pd.Timestamp('2026-10-19 08:00') and f['last_seen_run'] == 'R2'
-    assert len(flags.all_flags()) == 1 and events(FID) == ['flagged']
+    assert len(flags.all_flags()) == 1 and f['times_reopened'] == 0
+    assert (run_row('R1')['flags_found'], run_row('R1')['flags_opened'], run_row('R2')['flags_opened']) == (1, 1, 0)
 
 
 def test_failed_run_changes_nothing():
@@ -80,8 +81,7 @@ def test_failed_run_changes_nothing():
     run('R1', '2026-10-19T08:00:00', [SEX])
     edit('day1_patients.csv', day('2026-10-19'))
     run('R2', '2026-10-20T08:00:00', bronze_ok=False)
-    assert flag(FID)['status'] == 'open' and events(FID) == ['flagged']
-    assert store.query("SELECT checked FROM flag_syncs WHERE run_id = 'R2'")['checked'][0] == 'scd'
+    assert flag(FID)['status'] == 'open' and run_row('R2')['checks_rerun'] == 'scd'
 
 
 def test_correction_resolves_with_save_and_verify_times():
@@ -96,7 +96,7 @@ def test_correction_resolves_with_save_and_verify_times():
     assert f['correction_saved_at'] == fixed          # the save holding the correction, not the last save
     assert f['verified_at'] == pd.Timestamp('2026-10-25 08:00') == f['resolved_at']
     assert f['first_flagged_at'] == pd.Timestamp('2026-10-19 08:00')
-    assert events(FID) == ['flagged', 'resolved']
+    assert run_row('R2')['flags_resolved'] == 1 and run_row('R2')['days_checked'] == 1
 
 
 def test_correction_on_an_earlier_day_counts():
@@ -140,11 +140,11 @@ def test_manual_resolution_needs_a_note():
     run('R2', '2026-10-20T08:00:00')
     with pytest.raises(ValueError):
         flags.resolve_manually(FID, '  ')
-    flags.resolve_manually(FID, 'checked the source record; F is right')
+    flags.resolve_manually(FID, 'checked the source record; F is right', 'Demo Admin')
     f = flag(FID)
     assert f['status'] == 'resolved' and f['resolution_method'] == 'manual'
     assert pd.isna(f['verified_at']) and pd.isna(f['correction_saved_at']) and not pd.isna(f['resolved_at'])
-    assert events(FID) == ['flagged', 'needs_review', 'resolved manually']
+    assert f['needs_review_at'] == pd.Timestamp('2026-10-20 08:00') and f['resolved_by'] == 'Demo Admin'
     assert len(store.query("SELECT * FROM ingest_log WHERE action = 'flag resolved manually'")) == 1
 
 
@@ -167,7 +167,7 @@ def test_reopen_keeps_history_and_first_flagged():
     f = flag(FID)
     assert f['status'] == 'open' and f['first_flagged_at'] == pd.Timestamp('2026-10-19 08:00')
     assert f['opened_at'] == pd.Timestamp('2026-10-21 08:00') and pd.isna(f['correction_saved_at'])
-    assert events(FID) == ['flagged', 'resolved', 'reopened']
+    assert f['times_reopened'] == 1
 
 
 def test_needs_review_raised_again_is_open():
@@ -219,9 +219,7 @@ def test_upgrade_from_first_flag_schema(app_db):
     assert a['verified_at'] == pd.Timestamp('2026-10-26 08:00') and a['source'] == 'intake'
     assert b['status'] == c['status'] == 'needs_review' and pd.isna(b['resolved_at'])
     assert 'no correction' in b['review_note'] and b['first_flagged_at'] == pd.Timestamp(t)
-    assert len(flags.history()) == 5   # 3 flagged + 2 needs_review; nothing deleted
-    store.connect().close()            # the upgrade runs once
-    assert len(flags.history()) == 5
+    assert pd.notna(b['needs_review_at']) and pd.isna(a['needs_review_at']) and a['times_reopened'] == 0
 
 
 def test_open_for_rounds_to_the_nearest_hour():

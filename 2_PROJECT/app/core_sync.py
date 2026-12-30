@@ -35,6 +35,7 @@ def session():
     b = backend()
     c = coredb.connect(b, duckdb_path=daily_inputs.DB_PATH if b == 'duckdb' else None)
     try:
+        daily_inputs._make_schema(c)       # the app's tables first: it also upgrades an older core
         if coredb.first_time(c, 'core'):
             db_init.init(c)
         yield c
@@ -104,28 +105,17 @@ def prefill_csv(prefill, extract_date):
 
 # ---- actions ------------------------------------------------------------------------------------------------
 
-def _verified():
-    import coverage_cases
-    return [(r.patient_id, r.new_value) for r in coverage_cases.cases("WHERE status = 'verified'").itertuples()]
-
-
-def _build(days, actor):
-    """Replay these days into the core (decisions, discharge answers and facilities are kept), then accept the
-    coverage changes already verified. Returns (results, settled, pending discharges)."""
-    verified = _verified()      # read from the app before the core connection opens
-    accepted = daily_inputs.accepted_rows()
+def _build(record, actor):
+    """db_init.rebuild from this released run. Returns (days, results, settled)."""
     with session() as c:
-        with c.transaction():
-            results = db_init.build(c, days, actor=actor, reset=True)
-            settled = sum(len(core_rules.accept_coverage_change(c, pid, new, actor)) for pid, new in verified)
-            settled += sum(len(core_rules.accept_detail_change(c, pid, d, actor)) for pid, d, _ in accepted)
+        days, results, settled = db_init.rebuild(c, record, actor)
         pending = len(core_rules.pending_discharges(c))
     if pending:
         try:
             st.session_state['core_ask_discharge'] = True
         except Exception:
             pass
-    return results, settled, pending
+    return days, results, settled
 
 
 def build_from_app_days():
@@ -135,12 +125,11 @@ def build_from_app_days():
         raise PermissionError('only an admin can build the core database')
     with daily_inputs.connect(read_only=True) as con:
         record = db_init.latest_released_run(con) if con.has_table('pipeline_runs') else None
-        days = db_init.released_days(record, con) if record else []
     if not record:
         raise ValueError('There is no GREEN or YELLOW pipeline run yet. The core only takes rows a released run let '
                          'through: run the pipeline first (Gates & pipeline run).')
     actor, _ = _actor()
-    results, settled, _ = _build(days, f'{actor} (build)')
+    days, results, settled = _build(record, f'{actor} (build)')
     return _summary(record, days, results, settled)
 
 
@@ -163,9 +152,8 @@ def after_run(record):
             _note('info', f'Core database ({backend()}) not updated: it only takes rows from a GREEN or YELLOW run, and '
                           f'this run is {record.get("status")}. It keeps the rows of the last released run.')
             return None
-        days = db_init.released_days(record)
         actor, _ = _actor()
-        results, settled, _ = _build(days, f'{actor} (pipeline {record["run_id"]})')
+        days, results, settled = _build(record, f'{actor} (pipeline {record["run_id"]})')
     except Exception as e:
         _note('warning', f'The pipeline ran, but the core database ({backend()}) was not updated: {e}')
         return None
@@ -219,7 +207,7 @@ def held_copies(upload_id, patient_id):
     """The held rows of an upload for a patient (the copies an in-file duplicate review chooses between)."""
     with session() as c:
         return c.df('SELECT row_num, birth_date, sex, region, coverage_type, facility_id, admission_type '
-                    "FROM core.daily_staging WHERE upload_id = ? AND patient_id = ? AND disposition = 'held' "
+                    "FROM held_rows WHERE upload_id = ? AND trim(patient_id) = ? AND status = 'held' "
                     'ORDER BY row_num', (upload_id, patient_id))
 
 

@@ -2,13 +2,16 @@
 # incremental_load.py (a subprocess from inside 2_PROJECT), and turns their outputs into one run record:
 # per-step logs, release status, rows to review, both audit trails, and what changed since the last run.
 from datetime import datetime
-import json, subprocess, sys, time
+from pathlib import Path
+import json, shutil, subprocess, sys, tempfile, time
 import pandas as pd
 
 from store import ROOT, publish, save_run
 import store
 import events
 import flags
+import issues
+import quick_check
 
 # name, script, what it does, steps it needs, core. A step whose needed step failed or was skipped
 # is skipped; every other step still runs, so a failure shows as much output as possible.
@@ -25,6 +28,31 @@ STEPS = [
     ('Join diagnostics', 'engineering/join/relational_engineering.py', 'Admissions x facilities join cardinality', ['Build bronze'], False),
     ('CDC', 'engineering/cdc/cdc_pipeline.py', 'Day 1 vs day 2 change data capture', [], False),
 ]
+
+
+# The two steps that read every row of every day, and the part of quick_check.py that does the same work for only the
+# patients with a new or edited row. Which one a run uses is the admin's choice (how_to_check); the other steps
+# are the same either way.
+QUICK = {'run_patient_tracking.py': 'bronze', 'engineering/scd/scd_demo.py': 'scd'}
+HOW_SETTING, COMPARED_SETTING = 'pipeline_check', 'quick_check_results'
+KEEP_COMPARED = 50
+
+
+# 'full' (every row of every day, the default) or 'quick'. Only choose_check changes it, when an admin asks.
+def how_to_check():
+    return 'quick' if store.setting(HOW_SETTING) == 'quick' else 'full'
+
+
+def choose_check(how, by):
+    if how not in ('full', 'quick'):
+        raise ValueError(f'{how} is not a way to check')
+    store.set_setting(HOW_SETTING, how, by)
+
+
+# What each full run found compared with the quick check next to it, newest first:
+# [{run_id, at, same, patients, edits, only_full, only_quick, files}], or {.., error} when the quick check failed.
+def comparisons():
+    return json.loads(store.setting(COMPARED_SETTING) or '[]')
 
 
 # A reason to skip a step before it runs, or None.
@@ -132,10 +160,61 @@ def run_status(gold_status, extra_failed, held, total):
     return 'GREEN'
 
 
+# What the quick check has to do since the last run, or (None, why it can't be used).
+def _plan():
+    try:
+        with store.connect() as con:
+            return quick_check.plan(con, store.latest_run()), ''
+    except quick_check.NotPossible as e:
+        return None, str(e)
+    except Exception as e:      # never stops a run: the full run doesn't need it
+        return None, f'it could not be prepared ({type(e).__name__}: {e})'
+
+
+# The patient issues in a set of result files, as the Rows to review page lists them.
+def _issues_in(root, scd_audit):
+    review = {k: records(quick_check._csv(root / f'outputs/{f}.csv'))
+              for k, f in (('held_rows', 'quarantine'), ('human_review', 'human_review'))}
+    return {(i['patient_id'], i['date'], i['rule']) for i in issues.build(review, store.files_by_date(), scd_audit)}
+
+
+# The quick check that ran next to a full run (in folder), compared with it. scd_audit: the full run's.
+def _compare(shadow, folder, run_id, plan, scd_audit):
+    out = {'run_id': run_id, 'at': datetime.now().isoformat(timespec='seconds'), 'same': False,
+           'patients': len(plan['patients']), 'edits': plan['edits'], 'only_full': [], 'only_quick': [], 'files': []}
+    try:
+        _, err = shadow.communicate(timeout=120)
+        if shadow.returncode:
+            return {**out, 'error': err.strip().splitlines()[-1] if err.strip() else 'it stopped without a message'}
+        # The audit trail on disk is medallion's by now, so the full run's own is put next to the quick one.
+        full = _issues_in(ROOT, scd_audit)
+        quick_audit = records(quick_check._csv(folder / quick_check.AUDIT))
+        quick = _issues_in(folder, quick_audit)
+        files = quick_check.differing(folder)
+        plain = lambda audit: sorted(tuple(str(v) for k, v in a.items() if k != 'timestamp') for a in audit)
+        if plain(quick_audit) != plain(scd_audit):
+            files.append('the coverage audit trail')
+        return {**out, 'same': not files and full == quick, 'only_full': sorted(map(list, full - quick)),
+                'only_quick': sorted(map(list, quick - full)), 'files': files}
+    except Exception as e:
+        shadow.kill()
+        return {**out, 'error': f'{type(e).__name__}: {e}'}
+
+
 # Run every step in order (skipping the ones whose needed step failed). on_step(i, name, step) is
 # called after each step so the page can show progress. Only files written during this run are read
 # into the record, so a step that failed early never shows an older run's results as this run's.
-def run(on_step=None):
+# how: 'full' or 'quick'; by default what the admin chose. A quick run that can't build on the last run, or whose check
+# fails, is done in full. A full run has the quick check run next to it, and the record says whether they agree.
+def run(on_step=None, how=None):
+    folder = Path(tempfile.mkdtemp(prefix='quick_check_'))
+    try:
+        return _run(on_step, how or how_to_check(), folder)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _run(on_step, how, folder):
     t0 = time.time()
     run_id = datetime.now().strftime('RUN_%Y%m%d_%H%M%S')
 
@@ -152,6 +231,24 @@ def run(on_step=None):
     # The days this run checks, by date and content hash, so the app can tell later whether a
     # day was added or edited after the run.
     record['day_files'] = dict(store.query("SELECT batch_date, sha256 FROM day_files").values.tolist())
+    plan, why = _plan()
+    quick = how == 'quick' and plan is not None
+    record['check'] = {'how': 'quick' if quick else 'full', 'why': why if how == 'quick' and not quick else ''}
+    if plan:
+        record['check'].update({k: plan[k] for k in ('edits', 'changed_days', 'left')}, patients=len(plan['patients']))
+    shadow = None
+    if quick:
+        record['day_files'], started = plan['day_files'], plan['started']
+        plan_file = quick_check.write_plan(plan, folder)
+    else:
+        with store.connect() as con:
+            started = quick_check.started(con)
+        if plan:
+            shadow = subprocess.Popen([sys.executable, str(ROOT / 'engineering/quick_check.py'), 'both',
+                                       str(quick_check.set_aside(plan, folder))], cwd=ROOT, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.PIPE, text=True)
+        elif how == 'full':
+            record['check']['not_compared'] = why
     ok = set()
     for i, (name, script, what, needs, core) in enumerate(STEPS):
         step = {'name': name, 'script': script, 'what': what, 'core': core, 'returncode': None,
@@ -160,7 +257,16 @@ def run(on_step=None):
         step['skipped'] = (f'needs {", ".join(blocked)}, which did not succeed' if blocked else precondition(script))
         if not step['skipped']:
             t = time.time()
-            r = subprocess.run([sys.executable, str(ROOT / script)], cwd=ROOT, capture_output=True, text=True)
+            command = [str(ROOT / script)]
+            if quick and script in QUICK:
+                command = [str(ROOT / 'engineering/quick_check.py'), QUICK[script], str(plan_file)]
+                step['script'] = 'engineering/quick_check.py'
+            r = subprocess.run([sys.executable, *command], cwd=ROOT, capture_output=True, text=True)
+            if r.returncode and quick and script in QUICK:     # from here on this is a full run
+                quick, step['script'] = False, script
+                last_line = (r.stderr.strip().splitlines() or ['no message'])[-1]
+                record['check'].update(how='full', why=f'the quick check failed at {name}: {last_line}')
+                r = subprocess.run([sys.executable, str(ROOT / script)], cwd=ROOT, capture_output=True, text=True)
             step.update(returncode=r.returncode, seconds=round(time.time() - t, 2), stdout=r.stdout, stderr=r.stderr)
             if r.returncode == 0:
                 ok.add(name)
@@ -170,6 +276,14 @@ def run(on_step=None):
         record['steps'].append(step)
         if on_step:
             on_step(i, name, step)
+    if {'Build bronze', 'SCD1 / SCD2'} <= ok:
+        record['baseline'] = quick_check.baseline(started)
+        if shadow:
+            record['check']['compared'] = _compare(shadow, folder, run_id, plan, record['audit']['scd'])
+            store.keep_setting(COMPARED_SETTING, json.dumps([record['check']['compared'], *comparisons()][:KEEP_COMPARED]))
+    if shadow and shadow.poll() is None:
+        shadow.kill()
+        shadow.wait()
     failed = [s for s in record['steps'] if s['returncode'] not in (0, None)]
     record['failed'] = [s['name'] for s in failed]
     record['skipped'] = [s['name'] for s in record['steps'] if s['skipped']]
@@ -200,7 +314,7 @@ def run(on_step=None):
     if record['stopped_at']:
         status = 'FAILED'
     else:
-        total = int(store.query("SELECT count(*) AS n FROM daily_patients WHERE batch_date <> 'MISSING'")['n'].iloc[0])
+        total = int(store.query("SELECT count(*) AS n FROM stored_rows WHERE batch_date <> 'MISSING'")['n'].iloc[0])
         status = run_status(record['gold'].get('release_status', 'RED'), bool(record['failed']),
                             held_count(record['review']['held_rows']), total)
     record['status'] = status

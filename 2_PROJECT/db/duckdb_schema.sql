@@ -19,18 +19,39 @@ CREATE TABLE IF NOT EXISTS core.facilities (
     source_run_id  VARCHAR NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS core.patients (
+-- The master patient table: one row per patient with everything about them.
+--   birth_date .. coverage_type   the trusted record. New patients are added from the daily file; existing ones are never
+--                                 overwritten by an upload (differences go to review_items)
+--   the rest                      worked out from the admissions, the accepted daily rows, the flags and the coverage
+--                                 cases by engineering/patient_master.py, whenever one of those changes
+-- length of stay counts the way admissions does: total_days_in_hospital is the sum of each stay's length, a stay still
+-- open counted up to the last day seen. coverage_history is a JSON list of {coverage_type, from, to}.
+CREATE TABLE IF NOT EXISTS core.patient_master (
     patient_id     VARCHAR PRIMARY KEY CHECK (regexp_full_match(patient_id, 'P[0-9]{3,}')),
     birth_date     DATE    NOT NULL,   -- not in the future: checked by core_rules.py (DuckDB CHECKs can't use CURRENT_DATE)
     sex            TEXT    NOT NULL CHECK (sex IN ('M', 'F')),
     region         TEXT    NOT NULL CHECK (region IN ('Northeast', 'South', 'Midwest', 'West')),
     coverage_type  TEXT    NOT NULL CHECK (coverage_type IN ('Medicare', 'Medicaid', 'Commercial')),
-    source_run_id  VARCHAR NOT NULL
+    coverage_since         DATE,
+    coverage_history       TEXT,
+    in_hospital            BOOLEAN,
+    current_facility_id    VARCHAR,
+    current_admission_id   VARCHAR,
+    first_admit_date       DATE,
+    last_admit_date        DATE,
+    last_discharge_date    DATE,
+    total_admissions       INTEGER,
+    total_days_in_hospital INTEGER,
+    last_seen_on           DATE,
+    open_flags             INTEGER,
+    last_coverage_case     VARCHAR,
+    source_run_id  VARCHAR NOT NULL,
+    updated_at     TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS core.admissions (
     admission_id    VARCHAR PRIMARY KEY CHECK (regexp_full_match(admission_id, 'A[0-9]{3,}')),
-    patient_id      VARCHAR NOT NULL REFERENCES core.patients (patient_id),
+    patient_id      VARCHAR NOT NULL REFERENCES core.patient_master (patient_id),
     facility_id     VARCHAR NOT NULL,   -- must be in facilities: invariants.sql (no FK, see header)
     admit_date      DATE    NOT NULL,
     discharge_date  DATE,
@@ -55,24 +76,8 @@ CREATE TABLE IF NOT EXISTS core.day_uploads (
     row_count      INTEGER   NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS core.daily_staging (
-    upload_id       INTEGER NOT NULL REFERENCES core.day_uploads (upload_id),
-    row_num         INTEGER NOT NULL,
-    patient_id      VARCHAR NOT NULL,
-    admission_id    VARCHAR,
-    birth_date      DATE    NOT NULL,
-    sex             TEXT    NOT NULL,
-    region          TEXT    NOT NULL,
-    coverage_type   TEXT    NOT NULL,
-    facility_id     VARCHAR NOT NULL,
-    admission_type  TEXT    NOT NULL,
-    extract_date    DATE    NOT NULL,
-    disposition     VARCHAR CHECK (disposition IN ('loaded', 'unchanged', 'held', 'duplicate_copy')),
-    PRIMARY KEY (upload_id, row_num)
-);
-
 CREATE TABLE IF NOT EXISTS core.daily_rows (
-    patient_id      VARCHAR NOT NULL REFERENCES core.patients (patient_id),
+    patient_id      VARCHAR NOT NULL REFERENCES core.patient_master (patient_id),
     admission_id    VARCHAR NOT NULL REFERENCES core.admissions (admission_id),
     birth_date      DATE    NOT NULL,
     sex             TEXT    NOT NULL CHECK (sex IN ('M', 'F')),
@@ -82,6 +87,8 @@ CREATE TABLE IF NOT EXISTS core.daily_rows (
     admission_type  TEXT    NOT NULL CHECK (admission_type IN ('Elective', 'Emergency', 'Urgent')),
     extract_date    DATE    NOT NULL,
     upload_id       INTEGER NOT NULL REFERENCES core.day_uploads (upload_id),
+    row_num         INTEGER NOT NULL,   -- its place in the day's file
+    run_date        VARCHAR,            -- when it was entered (daily_inputs.RUN_DATE)
     PRIMARY KEY (extract_date, patient_id)
 );
 

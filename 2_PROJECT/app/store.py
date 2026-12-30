@@ -1,14 +1,17 @@
 # The Streamlit app's store, in the database engineering/db.py connects to (Postgres, or DuckDB data/warehouse.duckdb).
 # Daily patient inputs live in the database only; the shared engineering/daily_inputs.py reads and writes
 # them (the pipeline scripts use the same module). This file adds the app's own tables:
-#   pipeline_runs   one row per full pipeline run, with the run record (steps, status, rows to review, changes)
+#   pipeline_runs   one row per full pipeline run, with the run record (steps, status, rows to review, changes; only a
+#                   summary after 30 days, storage_limits.py) and how many flags it found, opened and resolved
 #   gold_*          the last released gold tables (written only when a run is not RED)
-#   flags, flag_events, flag_syncs   persistent flag tracking (see flags.py)
-#   coverage_cases, coverage_case_events, notifications   insurance verification workflow (coverage_cases.py)
+#   flags           persistent flag tracking (see flags.py)
+#   coverage_cases  one row per coverage change sent for verification: who sent and verified it, when each step
+#                   happened, how often it was sent back, and the newest Health Insurance Change Form PDF
+#                   (coverage_cases.py, coverage_forms.py). pdf_source says whether the form was filled in on the
+#                   page ('filled') or uploaded as a PDF ('uploaded')
+#   notifications   messages to the people working on a case
 #   change_requests maker/checker requests to change roster rows entered before today (see approvals.py)
-#   coverage_forms  uploaded Health Insurance Change Form PDFs, each saved with the coverage change it is for
-#                   (see coverage_forms.py); uploading one never changes the coverage record. source says
-#                   whether the form was filled in on the page ('filled') or uploaded as a PDF ('uploaded')
+# Tables from before the merge (flag_events, coverage_forms and others) are copied in once: storage_merge.py.
 from pathlib import Path
 from datetime import datetime
 import importlib, json, re, sys
@@ -16,7 +19,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'engineering'))
-import daily_inputs
+import daily_inputs, patient_master, recent_cache, storage_limits, storage_merge
 # Streamlit only reloads edited modules inside app/, so pick up edits to engineering/daily_inputs.py here.
 importlib.reload(daily_inputs)
 from daily_inputs import (DAY_COLUMNS, DB_PATH, day_number, files_by_date, plan_day, archive_day, restore_day,
@@ -33,14 +36,12 @@ DbError = daily_inputs.dbmod.Error   # a database error from either backend
 def backend_label():
     return 'Postgres' if daily_inputs.dbmod.backend() == 'postgres' else 'DuckDB'
 
-APP_SCHEMA = """
+APP_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS coverage_cases(
     case_id VARCHAR PRIMARY KEY, patient_id VARCHAR, old_value VARCHAR, new_value VARCHAR, changed_on VARCHAR,
-    status VARCHAR, multiple_changes BOOLEAN, change_count INTEGER, created_by VARCHAR, created_name VARCHAR,
-    created_role VARCHAR, created_at TIMESTAMP, updated_at TIMESTAMP, request_id VARCHAR);
-CREATE TABLE IF NOT EXISTS coverage_case_events(
-    case_id VARCHAR, event_at TIMESTAMP, actor VARCHAR, actor_name VARCHAR, actor_role VARCHAR, event VARCHAR,
-    status VARCHAR, reason VARCHAR, detail VARCHAR, form_id VARCHAR);
+    status VARCHAR, multiple_changes BOOLEAN, change_count INTEGER, submitted_by VARCHAR, submitted_name VARCHAR,
+    submitted_role VARCHAR, submitted_at TIMESTAMP, updated_at TIMESTAMP, request_id VARCHAR,
+    {storage_merge.columns_sql(storage_merge.CASE_COLUMNS)});
 CREATE TABLE IF NOT EXISTS notifications(
     note_id VARCHAR PRIMARY KEY, to_user VARCHAR, to_role VARCHAR, case_id VARCHAR, message VARCHAR,
     created_at TIMESTAMP, read_at TIMESTAMP);
@@ -48,37 +49,37 @@ CREATE TABLE IF NOT EXISTS change_requests(
     request_id VARCHAR PRIMARY KEY, kind VARCHAR, summary VARCHAR, payload VARCHAR, dates VARCHAR, base VARCHAR,
     requested_by VARCHAR, requested_name VARCHAR, requested_role VARCHAR, requested_at TIMESTAMP, status VARCHAR,
     decided_by VARCHAR, decided_name VARCHAR, decided_role VARCHAR, decided_at TIMESTAMP, note VARCHAR);
-CREATE TABLE IF NOT EXISTS coverage_forms(
-    form_id VARCHAR PRIMARY KEY, patient_id VARCHAR, old_value VARCHAR, new_value VARCHAR,
-    old_value_last_seen VARCHAR, changed_on VARCHAR, file_name VARCHAR, size_bytes INTEGER, sha256 VARCHAR,
-    note VARCHAR, uploaded_at TIMESTAMP, pdf BLOB, source VARCHAR);
 CREATE TABLE IF NOT EXISTS pipeline_runs(
-    run_id VARCHAR PRIMARY KEY, started_at TIMESTAMP, status VARCHAR, released BOOLEAN, record VARCHAR);
+    run_id VARCHAR PRIMARY KEY, started_at TIMESTAMP, status VARCHAR, released BOOLEAN, record VARCHAR,
+    {storage_merge.columns_sql(storage_merge.RUN_COLUMNS)});
 CREATE TABLE IF NOT EXISTS flags(
     flag_id VARCHAR PRIMARY KEY, patient_id VARCHAR, batch_date VARCHAR, rule VARCHAR, file_name VARCHAR,
     held BOOLEAN, detail VARCHAR, status VARCHAR,
     first_flagged_at TIMESTAMP, first_flagged_run VARCHAR, opened_at TIMESTAMP,
     last_seen_at TIMESTAMP, last_seen_run VARCHAR,
     correction_saved_at TIMESTAMP, resolved_at TIMESTAMP, resolved_run VARCHAR, resolution VARCHAR,
-    source VARCHAR, verified_at TIMESTAMP, resolution_method VARCHAR, review_note VARCHAR);
-CREATE TABLE IF NOT EXISTS flag_events(
-    flag_id VARCHAR, event_at TIMESTAMP, run_id VARCHAR, event VARCHAR, detail VARCHAR);
+    source VARCHAR, verified_at TIMESTAMP, resolution_method VARCHAR, review_note VARCHAR,
+    {storage_merge.columns_sql(storage_merge.FLAG_COLUMNS)});
 CREATE TABLE IF NOT EXISTS app_settings(
     name VARCHAR PRIMARY KEY, value VARCHAR, updated_by VARCHAR, updated_at TIMESTAMP);
-CREATE TABLE IF NOT EXISTS flag_syncs(
-    run_id VARCHAR PRIMARY KEY, synced_at TIMESTAMP, complete BOOLEAN, detected INTEGER, opened INTEGER,
-    resolved INTEGER, checked VARCHAR, needs_review INTEGER);
 """
 
 
 def connect():
     con = daily_inputs.connect()
     if daily_inputs.dbmod.first_time(con, 'app'):
-        con.execute(con.ddl(APP_SCHEMA))
-        _upgrade_flags(con)
-        _upgrade_forms(con)
-        _upgrade_case_ids(con)
+        prepare(con)
     return con
+
+
+# Create the app's tables, and bring a database made by an earlier version up to date.
+def prepare(con):
+    storage_merge.before_schema(con)
+    con.execute(con.ddl(APP_SCHEMA))
+    _upgrade_flags(con)
+    _upgrade_forms(con)
+    _upgrade_case_ids(con)
+    storage_merge.merge_app(con, new_case_id)
 
 
 # A coverage case's ID: CASE_<patient>_<date of the change>, e.g. CASE_P001_2026-11-06. A patient can have a second
@@ -99,7 +100,8 @@ def new_case_id(con, patient_id, changed_on):
 # Cases opened before IDs said whose they were (CASE_<timestamp>) are renamed once, oldest first, and the new ID
 # replaces the old one wherever it was kept: the case log, notifications, form notes, flags and run records.
 def _upgrade_case_ids(con):
-    old = [r for r in con.execute('SELECT case_id, patient_id, changed_on FROM coverage_cases ORDER BY created_at')
+    since = 'submitted_at' if con.has_column('coverage_cases', 'submitted_at') else 'created_at'   # before the merge
+    old = [r for r in con.execute(f'SELECT case_id, patient_id, changed_on FROM coverage_cases ORDER BY {since}')
            .fetchall() if re.fullmatch(r'CASE_\d{8}_\d{6}_\d+', r[0])]
     rest = ', '.join(c for c in con.columns('coverage_cases') if c != 'case_id')
     for case_id, pid, changed_on in old:
@@ -110,10 +112,14 @@ def _upgrade_case_ids(con):
         for table, id_col, text_cols in [('coverage_case_events', 'case_id', ['detail']),
                                          ('notifications', 'case_id', ['message']), ('coverage_forms', None, ['note']),
                                          ('flags', None, ['resolution']), ('flag_events', None, ['detail']),
-                                         ('pipeline_runs', None, ['record'])]:
+                                         ('pipeline_runs', None, ['record']), ('coverage_cases', None, ['pdf_note'])]:
+            if not con.has_table(table):      # merged into another table
+                continue
             if id_col:
                 con.execute(f'UPDATE {table} SET {id_col} = ? WHERE {id_col} = ?', [new, case_id])
             for col in text_cols:
+                if not con.has_column(table, col):
+                    continue
                 con.execute(f'UPDATE {table} SET {col} = replace({col}, ?, ?) WHERE strpos({col}, ?) > 0',
                             [case_id, new, case_id])
 
@@ -121,6 +127,8 @@ def _upgrade_case_ids(con):
 # Forms stored before coverage_forms had a source column: a form filled in on the page was always saved with
 # "_filled_" in its file name, so every other form was uploaded.
 def _upgrade_forms(con):
+    if not con.has_table('coverage_forms'):
+        return
     con.execute('ALTER TABLE coverage_forms ADD COLUMN IF NOT EXISTS source VARCHAR')
     con.execute("UPDATE coverage_forms SET source = CASE WHEN file_name LIKE '%\\_filled\\_%' ESCAPE '\\' "
                 "THEN 'filled' ELSE 'uploaded' END WHERE source IS NULL")
@@ -158,6 +166,16 @@ def _log(con, action, name, detail=''):
     con.execute('INSERT INTO ingest_log VALUES (?, ?, ?, ?)', [datetime.now(), action, name, detail])
 
 
+# Archived days and run reports past their time go (storage_limits.py). Called on every page; it works once a day. A database
+# error waits for the next page: nobody should be kept out of the app by a clean-up.
+def keep_limits():
+    try:
+        with connect() as con:
+            storage_limits.daily(con)
+    except DbError as e:
+        print(f'storage_limits: {e}', file=sys.stderr)
+
+
 def list_days():
     with connect() as con:
         return con.execute("""SELECT day_number, file_name, batch_date, row_count, source, ingested_at
@@ -184,6 +202,14 @@ def set_setting(name, value, by):
         daily_inputs._log(con, 'setting', name, f'{value} by {by}')
 
 
+# The same table for something the app itself keeps, which isn't an admin's choice and so isn't logged as one.
+def keep_setting(name, value):
+    with connect() as con:
+        con.execute(SETTINGS_TABLE)
+        con.execute('INSERT INTO app_settings VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET '
+                    'value = excluded.value, updated_at = excluded.updated_at', [name, value, 'app', datetime.now()])
+
+
 def query(sql, params=None):
     with connect() as con:
         return con.execute(sql, params or []).df()
@@ -193,12 +219,30 @@ def ingest_log(limit=200):
     return query('SELECT * FROM ingest_log ORDER BY logged_at DESC LIMIT ?', [limit])
 
 
+# The last 7 days come from Redis (engineering/recent_cache.py), older ones from the database.
 def read_day(name):
-    return daily_inputs.read(name)
+    return parse_csv(day_text(name))
 
 
 def day_text(name):
-    return daily_inputs.text(name)
+    cached = recent_cache.text(name)
+    return daily_inputs.text(name) if cached is None else cached
+
+
+# The stored rows from first to last (YYYY-MM-DD), by date and row number: from Redis when it holds the whole range.
+def day_rows(first, last):
+    cached = recent_cache.rows(first, last)
+    return cached if cached is not None else query(
+        'SELECT * FROM stored_rows WHERE batch_date BETWEEN ? AND ? ORDER BY batch_date, row_num', [first, last])
+
+
+# The last 7 dates that have patients, oldest first: the ones Redis holds, or worked out from the database without it.
+def recent_dates():
+    held = recent_cache.dates()
+    if held:
+        return held
+    with connect() as con:
+        return recent_cache.latest_dates(con)
 
 
 # Every day's raw CSV as {name: text}, in day order, over one connection.
@@ -222,11 +266,13 @@ def write_day(name, df, source):
 # ---------------------------------------------------------------- pipeline runs and releases
 def save_run(record):
     with connect() as con:
-        con.execute('INSERT INTO pipeline_runs VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET '
+        con.execute('INSERT INTO pipeline_runs (run_id, started_at, status, released, record, days_checked) '
+                    'VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET '
                     'started_at = excluded.started_at, status = excluded.status, released = excluded.released, '
-                    'record = excluded.record',
+                    'record = excluded.record, days_checked = excluded.days_checked',
                     [record['run_id'], record['started_at'], record['status'], record['released'],
-                     json.dumps(record, default=str)])
+                     json.dumps(record, default=str),
+                     None if record.get('day_files') is None else len(record['day_files'])])
 
 
 # {day file: its date}.

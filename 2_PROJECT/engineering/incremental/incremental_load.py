@@ -18,28 +18,33 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'engineering'))
 from patient_checks import MISSING, as_text, as_date, batch_date, duplicate_status, check_rows, read_batch, day_files
 import daily_inputs
+from part_of_days import Part
 
 # By default every day in the daily inputs (DuckDB, see daily_inputs.py) is loaded in day order.
 # --folder loads the dayN_patients.csv files of a folder instead (for example a test_files folder).
 # --previous and --incoming load just one pair: a day's label (data/fixtures/dayN_patients.csv) is read
 # from the daily inputs, any other path as that file.
+# --only checks just the rows the quick check asks for (part_of_days.py), with the same rules.
 parser = argparse.ArgumentParser()
 parser.add_argument('--folder')
 parser.add_argument('--previous')
 parser.add_argument('--incoming')
+parser.add_argument('--only')
 args = parser.parse_args()
+part = Part(args.only) if args.only else None
+OUT = part.out if part else ROOT / 'outputs'
 
 # Patients back the day after a discharge whom a person confirmed as a real readmission (in the app),
 # as {(patient_id, date)}. None for test folders, which aren't in the daily inputs.
-confirmed = set() if args.folder or not daily_inputs.database_exists() else daily_inputs.confirmed_readmissions()
+confirmed = part.confirmed if part else set() if args.folder or not daily_inputs.database_exists() else daily_inputs.confirmed_readmissions()
 
 # Coverage changes waiting for the Insurance Verifier (the app's coverage_cases), as {(patient_id, date): case}.
 # Those rows are held (coverage_unverified) until the change is verified. None for test folders.
-unverified = {} if args.folder or not daily_inputs.database_exists() else daily_inputs.unverified_coverage_rows()
+unverified = part.unverified if part else {} if args.folder or not daily_inputs.database_exists() else daily_inputs.unverified_coverage_rows()
 
 # Held rows a reviewer accepted as they are (in the app), as {(patient_id, date, rule): row fingerprint}. Such a row
 # is released instead of held while its values are unchanged. None for test folders.
-accepted = {} if args.folder or not daily_inputs.database_exists() else daily_inputs.accepted_rows()
+accepted = part.accepted if part else {} if args.folder or not daily_inputs.database_exists() else daily_inputs.accepted_rows()
 
 
 def not_accepted(k, date, row, held):
@@ -85,8 +90,8 @@ def save_rows(path, saved, columns, rows, date_column='extract_date', dedupe=Tru
 # reasons holds every (rule, detail) a row is quarantined for, keyed by the row's position.
 # review holds the problems a person has to resolve: [patient_id, event, detail, batch date].
 def validate(path):
-    raw, malformed = read_batch(ROOT / path) if args.folder else daily_inputs.read_source(path)
-    date = batch_date(raw)
+    raw, malformed = part.read(path) if part else read_batch(ROOT / path) if args.folder else daily_inputs.read_source(path)
+    date = part.date(path) if part else batch_date(raw)
     ids = raw['patient_id'].map(as_text) if 'patient_id' in raw.columns else pd.Series(MISSING, index=raw.index)
     reasons = {i: [] for i in raw.index}
     review = []
@@ -101,7 +106,8 @@ def validate(path):
         review.append(['ALL', 'batch_rejected', detail, date])
 
     # A file where no row lines up with the header has nothing to release.
-    elif raw.empty and malformed:
+    # (With --only, raw is some of the day's rows; a day like this is never checked that way.)
+    elif raw.empty and malformed and not part:
         review.append(['ALL', 'batch_rejected', f'no row in {path} has the same number of fields as its header; whole batch held', date])
 
     else:
@@ -142,16 +148,17 @@ def validate(path):
                 reasons[i].append(('coverage_unverified', f'coverage_type {old} -> {new} for {ids[i]} from {start} is waiting '
                                                           f'for verification ({case_id}) in {path}; held until it is verified'))
 
+    width = part.width(path) if part else len(raw.columns)
     # Rows that couldn't be read are quarantined with their raw text,
     # using the first field as the patient_id.
     unreadable = [
-        (fields[0] if fields else '', f'row has {len(fields)} fields but the header has {len(raw.columns)} in {path}: {",".join(fields)}')
+        (fields[0] if fields else '', f'row has {len(fields)} fields but the header has {width} in {path}: {",".join(fields)}')
         for fields in malformed
     ]
 
     return {
         'path': path, 'raw': raw, 'date': date, 'ids': ids, 'reasons': reasons, 'dups': dups,
-        'unreadable': unreadable, 'review': review, 'rejected': bool(missing_columns) or (raw.empty and bool(malformed)),
+        'unreadable': unreadable, 'review': review, 'rejected': bool(missing_columns) or (raw.empty and bool(malformed) and not part),
     }
 
 # Every patient_id in a file, whether or not its row passed the checks.
@@ -174,7 +181,7 @@ def quarantine_rows(batch):
     return rows
 
 # Create the outputs folder if it does not already exist.
-(ROOT / 'outputs').mkdir(parents=True, exist_ok=True)
+OUT.mkdir(parents=True, exist_ok=True)
 
 # Each patient's sex and birth_date from their most recent released row, over every day loaded so far
 # in this run, and the day it came from. Only released rows go in, so a quarantined value never becomes
@@ -212,19 +219,19 @@ def load_day(previous, incoming):
         return new['dups'].get(k) or prev['dups'].get(k) or 'no'
 
     # Rows held from each day, with the day they came from and why.
-    quarantine_path = ROOT / 'outputs/quarantine.csv'
+    quarantine_path = OUT / 'quarantine.csv'
     quarantine_columns = ['batch_date', 'source_file', 'reason', 'detail'] + required_columns
     past_quarantine = load_saved(quarantine_path, quarantine_columns)
 
     # Every change observed between days. This run's batch date is rebuilt,
     # so a rerun after a file is fixed doesn't leave old rows behind.
-    history_path = ROOT / 'outputs/patient_change_history.csv'
+    history_path = OUT / 'patient_change_history.csv'
     history_columns = ['patient_id', 'field_changed', 'old_value', 'new_value', 'extract_date', 'patient_id_duplicated']
     past_history = load_saved(history_path, history_columns)
     past_history = past_history[past_history['extract_date'] != new_date]
 
     # Rows that need a person to look at them.
-    review_path = ROOT / 'outputs/human_review.csv'
+    review_path = OUT / 'human_review.csv'
     review_columns = ['patient_id', 'event', 'detail', 'extract_date', 'patient_id_duplicated']
     past_review = load_saved(review_path, review_columns)
     review = [r + [dup_flag(r[0])] for r in new['review']]
@@ -344,7 +351,7 @@ def load_day(previous, incoming):
 
     # Rows from the incoming file that passed every check. If the whole batch was held,
     # the last released file is left as it is.
-    ready_path = ROOT / 'outputs/decision_ready_admissions.csv'
+    ready_path = OUT / 'decision_ready_admissions.csv'
     ready = new['raw'].loc[[i for i, rs in new['reasons'].items() if not rs]].reindex(columns=required_columns)
     if not new['rejected']:
         ready.sort_values('patient_id').to_csv(ready_path, index=False)
@@ -401,7 +408,9 @@ def load_day(previous, incoming):
 
 # With --previous and --incoming, load just that day. Otherwise load every day in order,
 # each one compared with the day before it, so a newly added day file is picked up automatically.
-if args.previous and args.incoming:
+if part:
+    pairs = part.pairs
+elif args.previous and args.incoming:
     if not args.folder:
         daily_inputs.require_database()
     pairs = [(args.previous, args.incoming)]
@@ -420,7 +429,7 @@ else:
     # Every day is reloaded, so these files are rebuilt from scratch. Rows from a day
     # file that has since been fixed or removed would otherwise stay in them.
     for name in ['quarantine.csv', 'human_review.csv', 'patient_change_history.csv']:
-        (ROOT / 'outputs' / name).unlink(missing_ok=True)
+        (OUT / name).unlink(missing_ok=True)
 
 for previous, incoming in pairs:
     out = load_day(previous, incoming)
@@ -428,7 +437,7 @@ for previous, incoming in pairs:
     print(json.dumps(out, indent=2))
 
 # Save the latest day's release summary, the same day decision_ready_admissions.csv describes.
-(ROOT / 'outputs/incremental_result.json').write_text(
+(OUT / 'incremental_result.json').write_text(
     json.dumps(out, indent=2)
 )
 
