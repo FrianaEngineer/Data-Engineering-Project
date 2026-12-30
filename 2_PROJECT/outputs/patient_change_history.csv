@@ -81,3 +81,9 @@ P042,patient_status,absent,inserted,2026-12-22,no
 P043,patient_status,absent,inserted,2026-12-23,no
 P044,patient_status,absent,inserted,2026-12-25,no
 P045,patient_status,absent,inserted,2026-12-26,no
+P038,patient_status,present,discharged,2026-12-27,no
+P046,patient_status,absent,inserted,2026-12-27,no
+P039,patient_status,present,discharged,2026-12-28,no
+P040,patient_status,present,discharged,2026-12-29,no
+P041,patient_status,present,discharged,2026-12-29,no
+P047,patient_status,absent,inserted,2026-12-29,no
