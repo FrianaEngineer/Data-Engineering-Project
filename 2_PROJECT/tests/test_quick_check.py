@@ -194,3 +194,54 @@ def test_the_page_shows_the_comparison_and_an_admin_switches_there(monkeypatch):
     assert pipeline.how_to_check() == 'full'
     reception = gates_page(monkeypatch, {'username': 'rec', 'name': 'Rec', 'role': 'receptionist'})
     assert 'switch_check' not in [b.key for b in reception.button]
+
+
+# ---- the full run's own check that a later day never changes a finished admission (run_patient_tracking.py) ----
+def late_release():
+    """P004 is in hospital from day 2, but no row of theirs is released before day 5: the admission then appears with its
+    real start, before P003's, which was finished by then and moves up one number."""
+    facilities()
+    day(D[0], line('P001', D[0]))
+    day(D[1], line('P001', D[1]), line('P004', D[1], region='Mars'))
+    day(D[2], line('P001', D[2]), line('P003', D[2]), line('P004', D[2], region='Mars'))
+    day(D[3], line('P001', D[3]), line('P004', D[3], region='Mars'))
+
+
+def test_a_stay_released_late_does_not_fail_the_run(project):
+    late_release()
+    assert pipeline.run()['status'] in ('YELLOW', 'RED')
+    day(D[4], line('P001', D[4]), line('P004', D[4]))
+    r = pipeline.run()
+    assert r['steps'][0]['returncode'] == 0, r['steps'][0]['stdout'][-400:]
+    assert r['status'] != 'FAILED' and r['check']['compared']['same']
+    stays = [s.split(',')[:4] for s in (project / 'data/bronze/admissions.csv').read_text().splitlines()[1:]]
+    assert stays == [['A001', 'P001', 'F001', D[0]], ['A002', 'P004', 'F001', D[1]], ['A003', 'P003', 'F001', D[2]]]
+
+
+@pytest.mark.parametrize('column, value', [('discharge_date', D[3]), ('facility_id', 'F009'), ('admission_id', 'A009'),
+                                           ('admit_date', D[1]), (None, None)])
+def test_a_finished_admission_that_really_changed_still_fails_the_run(column, value, monkeypatch):
+    import run_patient_tracking as full
+    late_release()
+    day(D[4], line('P001', D[4]), line('P004', D[4]))
+    files = daily_inputs.days()
+    held = {(f.source, 'P004') for f in files[1:4]}
+    _, admissions, _, _ = full.build_bronze(files, held)
+    p003 = admissions['patient_id'] == 'P003'
+    changed = admissions[~p003] if column is None else admissions.assign(**{column: admissions[column].mask(p003, value)})
+
+    def passes(adm):
+        monkeypatch.setattr(full, 'results', [])
+        full.test_up_to_day(files, adm, held)
+        return all(full.results)
+    assert passes(admissions) and not passes(changed)
+
+
+def test_days_with_every_row_held_do_not_fail_the_run():
+    facilities()
+    for d in D[:3]:
+        day(d, line('P001', d, region='Mars'), line('P002', d, region='Mars'))
+    day(D[3], line('P001', D[3]), line('P002', D[3]))
+    r = pipeline.run()
+    assert r['steps'][0]['returncode'] == 0, (r['steps'][0]['stdout'] + r['steps'][0]['stderr'])[-600:]
+    assert r['status'] != 'FAILED'

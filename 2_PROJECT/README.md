@@ -661,7 +661,8 @@ are skipped if `de_project_test` can't be reached.
 - `admit_date` = first day of the stay. `discharge_date` = **last day the patient was present**.
   `length_of_stay` = `discharge_date − admit_date` in days.
 - A patient still in the latest day has a blank `discharge_date` and `length_of_stay`.
-- `admission_id`s follow admit order (`A001`, `A002`, …), so adding a later day does not renumber earlier admissions.
+- `admission_id`s follow admit order (`A001`, `A002`, …), so adding a later day does not renumber earlier admissions. The exception is a stay
+  whose rows were all held until then: once released it is listed from its real start, and the admissions after it move up.
 
 Synthetic example: present on Oct 3, 4, 5 and 6, absent on Oct 7 → `admit_date 2026-10-03`,
 `discharge_date 2026-10-06`, `length_of_stay 3`.
@@ -915,7 +916,7 @@ uv run python tests/check_columns.py   # data/bronze/patients.csv has the contra
 - only patients in the latest day have no `discharge_date`;
 - `length_of_stay = discharge_date − admit_date`;
 - `admission_id` is unique and follows admit order;
-- rebuilding from only the first 2 / 14 / N−1 days gives the same finished admissions.
+- rebuilding from only the first 2 / 14 / N−1 days gives the same finished admissions (numbers may move up only for a stay that was still held whole then).
 
 The app's **Gates & pipeline run** page runs `check_date.py` and `check_columns.py` for you.
 

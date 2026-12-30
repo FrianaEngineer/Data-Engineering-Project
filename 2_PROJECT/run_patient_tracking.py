@@ -103,7 +103,8 @@ def build_bronze(files, held, daily=None, last_date=None):
     adm['discharge_date'] = adm['last_seen'].dt.strftime('%Y-%m-%d').where(~open_stay, '')
     adm['length_of_stay'] = (adm['last_seen'] - adm['admit']).dt.days.astype(str).where(~open_stay, '')
     adm['source_run_id'] = 'RUN_D' + adm['day'].astype(str)
-    # IDs follow admit order, so adding a later day never renumbers earlier admissions.
+    # IDs follow admit order, so adding a later day doesn't renumber earlier admissions. The exception is a stay whose
+    # rows were all held until that day: it takes its place by its real start, and later admissions move up.
     adm = adm.sort_values(['admit', 'patient_id']).reset_index(drop=True)
     adm['admission_id'] = [f'A{i + 1:03d}' for i in adm.index]
 
@@ -161,14 +162,28 @@ def test_bronze(patients, admissions, daily, files):
 # nothing after day N, and must give the same rows for admissions already finished by then.
 # incremental_load.py only compares a day with the one before it, so day N's held rows don't
 # depend on later days.
+# A stay with only held rows by day N isn't an admission yet. When a later day releases a row of it, the full build has
+# it from its real start, so the admissions after it move up a number. Those are left out before comparing the numbers;
+# one that day N should have had already is a failure.
 def test_up_to_day(files, admissions, held):
     for n in sorted({2, 14, len(files) - 1} & set(range(1, len(files)))):
         pat_n, adm_n, daily_n, _ = build_bronze(files[:n], held)
         last = daily_n['date'].max()
         check(f'up to day {n}: nothing after {last.date()} is used',
-              pd.to_datetime(adm_n['admit_date']).max() <= last and set(pat_n['patient_id']) <= set(daily_n['patient_id']))
+              (pd.to_datetime(adm_n['admit_date']) <= last).all() and set(pat_n['patient_id']) <= set(daily_n['patient_id']))
         done = adm_n[(adm_n['discharge_date'] != '') & (pd.to_datetime(adm_n['discharge_date']) < last)]
-        same = done.merge(admissions, how='left', indicator=True)['_merge'].eq('both').all()
+        known = set(zip(adm_n['patient_id'], adm_n['admit_date']))
+        upto = admissions[pd.to_datetime(admissions['admit_date']) <= last]
+        late = pd.Series([k not in known for k in zip(upto['patient_id'], upto['admit_date'])], index=upto.index, dtype=bool)
+        released = daily_n[~daily_n['held']]
+        missed = [f'{r.patient_id} {r.admit_date}' for r in upto[late].itertuples()
+                  if ((released['patient_id'] == r.patient_id) & (released['extract_date'] >= r.admit_date)
+                      & ((released['extract_date'] <= r.discharge_date) | (r.discharge_date == ''))).any()]
+        check(f'up to day {n}: admissions only the full build has were still held', not missed, missed[:5])
+        then = upto[~late].reset_index(drop=True)
+        in_order = list(upto['admission_id']) == [f'A{i + 1:03d}' for i in range(len(upto))]
+        then['admission_id'] = [f'A{i + 1:03d}' for i in then.index]
+        same = in_order and done.merge(then, how='left', indicator=True)['_merge'].eq('both').all()
         check(f'up to day {n}: finished admissions match the full build', same)
 
 # ---------------------------------------------------------------- run
