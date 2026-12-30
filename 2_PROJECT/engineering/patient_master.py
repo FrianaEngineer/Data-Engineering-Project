@@ -50,7 +50,7 @@ def stays(con, ids=None, now=None):
                                   f'WHERE true{where} ORDER BY extract_date', params):
         seen[pid].append((_day(day), cov))
     for pid, *a in con.rows('SELECT patient_id, admission_id, facility_id, admit_date, discharge_date, length_of_stay '
-                            f'FROM core.admissions WHERE true{where} ORDER BY admit_date, admission_id', params):
+                            f'FROM core.admissions WHERE true{where} ORDER BY admit_date, length(admission_id), admission_id', params):
         visits[pid].append(a)
     found = {}
     for pid, coverage in trusted.items():

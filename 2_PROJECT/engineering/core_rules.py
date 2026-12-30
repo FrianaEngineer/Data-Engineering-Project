@@ -251,7 +251,7 @@ def check_invariants(db):
 # ---- discharge pop-up ---------------------------------------------------------------------------------------
 
 def pending_discharges(db):
-    return db.df('SELECT * FROM core.pending_discharges ORDER BY admission_id')
+    return db.df('SELECT * FROM core.pending_discharges ORDER BY length(admission_id), admission_id')
 
 
 def confirm_discharge(db, admission_id, actor, now=None):

@@ -8,9 +8,10 @@ import json, shutil
 import pytest
 
 from test_core_wiring import ADMIN, HEADER, facilities
-import auth, core_sync, daily_inputs, events, pipeline, quick_check, recent_cache, store
+import ask, auth, core_rules, core_sync, daily_inputs, events, pipeline, quick_check, recent_cache, store
 
 PROJECT = Path(__file__).resolve().parents[1]
+ALL_STEPS = pipeline.STEPS
 D = [f'2026-11-{n:02d}' for n in range(1, 10)]
 VALUES = {'P001': '1960-05-01,F,South,Medicare,F001,Emergency', 'P002': '1971-02-03,M,West,Commercial,F002,Elective',
           'P003': '1985-09-09,F,Midwest,Medicaid,F001,Urgent', 'P004': '1990-01-01,M,South,Medicaid,F001,Elective'}
@@ -245,3 +246,55 @@ def test_days_with_every_row_held_do_not_fail_the_run():
     r = pipeline.run()
     assert r['steps'][0]['returncode'] == 0, (r['steps'][0]['stdout'] + r['steps'][0]['stderr'])[-600:]
     assert r['status'] != 'FAILED'
+
+
+# ---- 1,000 admissions and more: A1000 comes after A999, not between A100 and A101 ---------------------------------
+def many(d, first, last):
+    day(d, *(f'P{n:04d},1960-05-01,F,South,Medicare,F001,Emergency,{d}\n' for n in range(first, last + 1)))
+
+
+def test_the_pipeline_works_past_1000_admissions(project, monkeypatch):
+    """All nine steps, from 998 admissions to 1,003, with the full run and the quick check."""
+    monkeypatch.setattr(pipeline, 'STEPS', ALL_STEPS)
+    facilities()
+    many(D[0], 1, 998)
+    many(D[1], 2001, 2001)
+    r = pipeline.run()
+    assert r['status'] == 'GREEN', (r['failed'], r['steps'][0]['stdout'][-300:])
+    many(D[2], 3001, 3003)                                 # A1000 to A1002
+    r = pipeline.run()
+    assert r['status'] == 'GREEN' and r['check']['compared']['same'], (r['failed'], r['steps'][0]['stdout'][-300:])
+    many(D[3], 4001, 4001)
+    r = pipeline.run(how='quick')
+    assert r['status'] == 'GREEN' and r['check']['how'] == 'quick'
+    ids = [s.split(',')[0] for s in (project / 'data/bronze/admissions.csv').read_text().splitlines()[1:]]
+    assert ids == [f'A{n:03d}' for n in range(1, 1004)]
+    assert pipeline.run(how='full')['check']['compared']['same']
+    with store.connect() as con:
+        assert con.one('SELECT count(*) FROM core.admissions') == 1003
+        assert core_rules.audit(con) == {}
+        assert core_rules._next_admission(con) == 'A1004'
+        left = core_rules.pending_discharges(con)['admission_id'].tolist()
+    listed = ask.released()['adm']['admission_id'].tolist()
+    assert listed == ids                                   # in number order, not A100, A1000, A101
+    assert 'A1000' in left and left == [i for i in ids if i in set(left)]
+
+
+def test_numbers_out_of_order_past_1000_still_fail_the_run(monkeypatch):
+    import run_patient_tracking as full
+    facilities()
+    many(D[0], 1, 999)
+    many(D[1], 2001, 2003)
+    files = daily_inputs.days()
+    patients, admissions, daily, _ = full.build_bronze(files, set())
+
+    def failed(adm):
+        monkeypatch.setattr(full, 'results', [])
+        full.test_bronze(patients, adm, daily, files)
+        return full.results.count(False)
+    assert failed(admissions) == 0
+    swapped = admissions['admission_id'].replace({'A999': 'A1000', 'A1000': 'A999'})
+    assert failed(admissions.assign(admission_id=swapped)) == 1
+    twice = admissions['admission_id'].replace({'A1000': 'A999'})
+    assert failed(admissions.assign(admission_id=twice)) == 1
+

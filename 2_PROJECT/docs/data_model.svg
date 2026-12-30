@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 1280" width="1480" height="1280" role="img" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" aria-label="Proposed data model of 26 tables. patient_master has one row per patient and links to daily rows, held rows, admissions, coverage cases and flags."><rect width="1480" height="1280" fill="#fff"/><defs><marker id="mp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#16703A"/></marker><marker id="mf" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1F5FD1"/></marker><marker id="mr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#B45309"/></marker><marker id="md" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#526072"/></marker><marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7C3AED"/></marker></defs>
-<text x="40" y="42" font-size="21" fill="#18212F" font-weight="700" text-anchor="start">Proposed data model: 26 tables (32 today)</text>
-<text x="40" y="66" font-size="13" fill="#526072" font-weight="400" text-anchor="start">Design only, nothing is built. Green columns are new or moved in from a merged table.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 1280" width="1480" height="1280" role="img" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" aria-label="Data model of 26 tables. patient_master has one row per patient and links to daily rows, held rows, admissions, coverage cases and flags."><rect width="1480" height="1280" fill="#fff"/><defs><marker id="mp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#16703A"/></marker><marker id="mf" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1F5FD1"/></marker><marker id="mr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#B45309"/></marker><marker id="md" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#526072"/></marker><marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7C3AED"/></marker></defs>
+<text x="40" y="42" font-size="21" fill="#18212F" font-weight="700" text-anchor="start">Data model: 26 tables</text>
+<text x="40" y="66" font-size="13" fill="#526072" font-weight="400" text-anchor="start">The main columns of the 11 main tables. Green: added by the storage redesign.</text>
 <text x="598" y="66" font-size="12" fill="#18212F" font-weight="400" text-anchor="start">to the patient</text>
 <text x="738" y="66" font-size="12" fill="#18212F" font-weight="400" text-anchor="start">to the facility</text>
 <text x="878" y="66" font-size="12" fill="#18212F" font-weight="400" text-anchor="start">to the run</text>
@@ -13,7 +13,7 @@
 <text x="1123" y="45" font-size="12.5" fill="#18212F" font-weight="400" text-anchor="start">Core</text>
 <rect x="1240" y="32" width="16" height="16" rx="3" fill="#FBEFCF" stroke="#B9C4D2"/>
 <text x="1263" y="45" font-size="12.5" fill="#18212F" font-weight="400" text-anchor="start">Workflow</text>
-<rect x="40" y="100" width="290" height="226" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/><path d="M40 130V108a8 8 0 0 1 8-8H322a8 8 0 0 1 8 8V130Z" fill="#E3EDFB" stroke="#B9C4D2" stroke-width="1.2"/>
+<rect x="40" y="100" width="290" height="208" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/><path d="M40 130V108a8 8 0 0 1 8-8H322a8 8 0 0 1 8 8V130Z" fill="#E3EDFB" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="52" y="120" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">archived_days</text>
 <text x="52" y="148" font-size="9" fill="#526072" font-weight="700" text-anchor="start">PK</text>
 <text x="74" y="148" font-size="10.8" fill="#18212F" font-weight="700" text-anchor="start" font-family="Menlo, Consolas, monospace">archive_id</text>
@@ -31,15 +31,12 @@
 <text x="74" y="238" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">source</text>
 <text x="52" y="256" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
 <text x="74" y="256" font-size="10.8" fill="#16703A" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">kind</text>
-<text x="320" y="256" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">archived or edited</text>
+<text x="320" y="256" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">edited: kept for good</text>
 <text x="52" y="274" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
 <text x="74" y="274" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">archived_at</text>
-<text x="320" y="274" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">archived: +7 days</text>
+<text x="320" y="274" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">archived: kept 7 days</text>
 <text x="52" y="292" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
 <text x="74" y="292" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">reason</text>
-<text x="52" y="310" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
-<text x="74" y="310" font-size="10.8" fill="#16703A" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">delete_after</text>
-<text x="320" y="310" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">edited: never</text>
 <rect x="40" y="390" width="290" height="190" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/><path d="M40 420V398a8 8 0 0 1 8-8H322a8 8 0 0 1 8 8V420Z" fill="#E3EDFB" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="52" y="410" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">day_files</text>
 <text x="52" y="438" font-size="9" fill="#526072" font-weight="700" text-anchor="start">PK</text>
@@ -109,36 +106,43 @@
 <text x="422" y="328" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
 <text x="444" y="328" font-size="10.8" fill="#16703A" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">run_date</text>
 <text x="690" y="328" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">date entered</text>
-<rect x="410" y="650" width="290" height="262" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/><path d="M410 680V658a8 8 0 0 1 8-8H692a8 8 0 0 1 8 8V680Z" fill="#DDF0E3" stroke="#B9C4D2" stroke-width="1.2"/>
+<rect x="410" y="650" width="290" height="298" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/><path d="M410 680V658a8 8 0 0 1 8-8H692a8 8 0 0 1 8 8V680Z" fill="#E3EDFB" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="422" y="670" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">held_rows</text>
-<text x="422" y="698" font-size="9" fill="#526072" font-weight="700" text-anchor="start">PK</text>
-<text x="444" y="698" font-size="10.8" fill="#18212F" font-weight="700" text-anchor="start" font-family="Menlo, Consolas, monospace">upload_id</text>
-<text x="690" y="698" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">day_uploads</text>
-<text x="422" y="716" font-size="9" fill="#526072" font-weight="700" text-anchor="start">PK</text>
-<text x="444" y="716" font-size="10.8" fill="#18212F" font-weight="700" text-anchor="start" font-family="Menlo, Consolas, monospace">row_num</text>
+<text x="422" y="698" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
+<text x="444" y="698" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">file_name</text>
+<text x="690" y="698" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">one row per file</text>
+<text x="422" y="716" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
+<text x="444" y="716" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">row_num</text>
+<text x="690" y="716" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">and row number</text>
 <text x="422" y="734" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
-<text x="444" y="734" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">patient_id</text>
-<text x="690" y="734" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">patient_master</text>
-<text x="422" y="752" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
-<text x="444" y="752" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">extract_date</text>
+<text x="444" y="734" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">upload_id</text>
+<text x="690" y="734" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">day_uploads</text>
+<text x="422" y="752" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
+<text x="444" y="752" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">patient_id</text>
+<text x="690" y="752" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">patient_master</text>
 <text x="422" y="770" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
-<text x="444" y="770" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">birth_date</text>
+<text x="444" y="770" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">extract_date</text>
 <text x="422" y="788" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
-<text x="444" y="788" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">sex</text>
+<text x="444" y="788" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">birth_date</text>
 <text x="422" y="806" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
-<text x="444" y="806" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">region</text>
+<text x="444" y="806" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">sex</text>
 <text x="422" y="824" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
-<text x="444" y="824" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_type</text>
-<text x="422" y="842" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
-<text x="444" y="842" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">facility_id</text>
-<text x="690" y="842" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">facilities</text>
-<text x="422" y="860" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
-<text x="444" y="860" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_type</text>
+<text x="444" y="824" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">region</text>
+<text x="422" y="842" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
+<text x="444" y="842" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_type</text>
+<text x="422" y="860" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
+<text x="444" y="860" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">facility_id</text>
+<text x="690" y="860" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">facilities</text>
 <text x="422" y="878" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
-<text x="444" y="878" font-size="10.8" fill="#16703A" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">reason</text>
-<text x="690" y="878" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">why it is held</text>
+<text x="444" y="878" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_type</text>
 <text x="422" y="896" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
-<text x="444" y="896" font-size="10.8" fill="#16703A" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">held_since</text>
+<text x="444" y="896" font-size="10.8" fill="#16703A" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">status</text>
+<text x="690" y="896" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">unchecked, held, copy</text>
+<text x="422" y="914" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
+<text x="444" y="914" font-size="10.8" fill="#16703A" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">reason</text>
+<text x="690" y="914" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">why it is held</text>
+<text x="422" y="932" font-size="9" fill="#526072" font-weight="700" text-anchor="start"></text>
+<text x="444" y="932" font-size="10.8" fill="#16703A" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">held_since</text>
 <rect x="780" y="100" width="290" height="406" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/><path d="M780 130V108a8 8 0 0 1 8-8H1062a8 8 0 0 1 8 8V130Z" fill="#DDF0E3" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="792" y="120" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">patient_master</text>
 <text x="792" y="148" font-size="9" fill="#526072" font-weight="700" text-anchor="start">PK</text>
@@ -325,7 +329,7 @@
 <text x="1184" y="1036" font-size="10.8" fill="#16703A" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">times_reopened</text>
 <text x="1430" y="1036" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">count</text>
 <text x="40" y="1090" font-size="16" fill="#18212F" font-weight="700" text-anchor="start">The other 15 tables</text>
-<text x="200" y="1090" font-size="12.5" fill="#526072" font-weight="400" text-anchor="start">same columns as today</text>
+<text x="200" y="1090" font-size="12.5" fill="#526072" font-weight="400" text-anchor="start">names only</text>
 <rect x="40" y="1106" width="340" height="150" rx="8" fill="#DDF0E3" stroke="#B9C4D2"/>
 <text x="54" y="1130" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">Linked by patient_id</text>
 <text x="54" y="1147" font-size="11" fill="#526072" font-weight="400" text-anchor="start">Admission movements and human answers</text>
@@ -351,32 +355,36 @@
 <text x="774" y="1221" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">gold_admission_coverage</text>
 <text x="774" y="1238" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">gold_scd2_coverage_history</text>
 <rect x="1120" y="1106" width="320" height="150" rx="8" fill="#fff" stroke="#B9C4D2"/>
-<text x="1134" y="1130" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">Where the removed tables go</text>
-<text x="1134" y="1151" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">daily_patients</text>
-<text x="1426" y="1151" font-size="11" fill="#526072" font-weight="400" text-anchor="end">daily_rows, held_rows</text>
-<text x="1134" y="1168" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">day_file_versions</text>
-<text x="1426" y="1168" font-size="11" fill="#526072" font-weight="400" text-anchor="end">archived_days</text>
-<text x="1134" y="1185" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_case_events</text>
-<text x="1426" y="1185" font-size="11" fill="#526072" font-weight="400" text-anchor="end">coverage_cases</text>
-<text x="1134" y="1202" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_forms</text>
-<text x="1426" y="1202" font-size="11" fill="#526072" font-weight="400" text-anchor="end">coverage_cases</text>
-<text x="1134" y="1219" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">flag_events</text>
-<text x="1426" y="1219" font-size="11" fill="#526072" font-weight="400" text-anchor="end">flags</text>
-<text x="1134" y="1236" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">flag_syncs</text>
-<text x="1426" y="1236" font-size="11" fill="#526072" font-weight="400" text-anchor="end">pipeline_runs</text>
+<text x="1134" y="1130" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">Where the replaced tables went</text>
+<text x="1134" y="1148" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">patients</text>
+<text x="1426" y="1148" font-size="11" fill="#526072" font-weight="400" text-anchor="end">patient_master</text>
+<text x="1134" y="1162" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">daily_patients</text>
+<text x="1426" y="1162" font-size="11" fill="#526072" font-weight="400" text-anchor="end">daily_rows, held_rows</text>
+<text x="1134" y="1176" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">daily_staging</text>
+<text x="1426" y="1176" font-size="11" fill="#526072" font-weight="400" text-anchor="end">held_rows</text>
+<text x="1134" y="1190" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">day_file_versions</text>
+<text x="1426" y="1190" font-size="11" fill="#526072" font-weight="400" text-anchor="end">archived_days</text>
+<text x="1134" y="1204" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_case_events</text>
+<text x="1426" y="1204" font-size="11" fill="#526072" font-weight="400" text-anchor="end">coverage_cases</text>
+<text x="1134" y="1218" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_forms</text>
+<text x="1426" y="1218" font-size="11" fill="#526072" font-weight="400" text-anchor="end">coverage_cases</text>
+<text x="1134" y="1232" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">flag_events</text>
+<text x="1426" y="1232" font-size="11" fill="#526072" font-weight="400" text-anchor="end">flags</text>
+<text x="1134" y="1246" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">flag_syncs</text>
+<text x="1426" y="1246" font-size="11" fill="#526072" font-weight="400" text-anchor="end">pipeline_runs</text>
 <line x1="560" y1="62" x2="590" y2="62" stroke="#16703A" stroke-width="1.7" marker-end="url(#mp)"/>
 <line x1="700" y1="62" x2="730" y2="62" stroke="#1F5FD1" stroke-width="1.7" marker-end="url(#mf)"/>
 <line x1="840" y1="62" x2="870" y2="62" stroke="#B45309" stroke-width="1.7" marker-end="url(#mr)"/>
 <line x1="980" y1="62" x2="1010" y2="62" stroke="#526072" stroke-width="1.7" marker-end="url(#md)"/>
 <line x1="1120" y1="62" x2="1150" y2="62" stroke="#7C3AED" stroke-width="1.7" marker-end="url(#ma)"/>
-<polyline points="185,326 185,388" fill="none" stroke="#526072" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#md)"/>
+<polyline points="185,308 185,388" fill="none" stroke="#526072" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#md)"/>
 <polyline points="185,650 185,582" fill="none" stroke="#526072" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#md)"/>
-<polyline points="410,694 332,694" fill="none" stroke="#526072" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#md)"/>
-<polyline points="410,198 370,198 370,694" fill="none" stroke="#526072" stroke-width="1.7" stroke-linejoin="round"/>
+<polyline points="410,730 332,730" fill="none" stroke="#526072" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#md)"/>
+<polyline points="410,198 370,198 370,730" fill="none" stroke="#526072" stroke-width="1.7" stroke-linejoin="round"/>
 <polyline points="700,162 740,162 740,144 778,144" fill="none" stroke="#16703A" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#mp)"/>
-<polyline points="700,730 740,730 740,162" fill="none" stroke="#16703A" stroke-width="1.7" stroke-linejoin="round"/>
+<polyline points="700,748 740,748 740,162" fill="none" stroke="#16703A" stroke-width="1.7" stroke-linejoin="round"/>
 <polyline points="700,216 720,216 720,604 778,604" fill="none" stroke="#1F5FD1" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#mf)"/>
-<polyline points="700,838 720,838 720,604" fill="none" stroke="#1F5FD1" stroke-width="1.7" stroke-linejoin="round"/>
+<polyline points="700,856 720,856 720,604" fill="none" stroke="#1F5FD1" stroke-width="1.7" stroke-linejoin="round"/>
 <polyline points="555,100 555,84 1295,84 1295,98" fill="none" stroke="#7C3AED" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#ma)"/>
 <polyline points="1150,162 1110,162 1110,144 1072,144" fill="none" stroke="#16703A" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#mp)"/>
 <polyline points="1150,382 1110,382 1110,162" fill="none" stroke="#16703A" stroke-width="1.7" stroke-linejoin="round"/>

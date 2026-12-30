@@ -155,8 +155,9 @@ def test_bronze(patients, admissions, daily, files):
     closed = adm[admissions['discharge_date'] != '']
     check('length_of_stay = discharge_date - admit_date',
           (closed['length_of_stay'].astype(int) == (closed['discharge'] - closed['admit']).dt.days).all())
+    # In number order: as text, A1000 would come before A101.
     check('admission_id is unique and follows admit order', admissions['admission_id'].is_unique
-          and admissions.sort_values('admission_id')['admit_date'].is_monotonic_increasing)
+          and admissions.sort_values('admission_id', key=lambda ids: ids.str[1:].astype(int))['admit_date'].is_monotonic_increasing)
 
 # Rebuilding from only the first N daily files (someone who only has up to day N) must use
 # nothing after day N, and must give the same rows for admissions already finished by then.

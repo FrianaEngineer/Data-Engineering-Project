@@ -33,7 +33,7 @@ def released():
                                   'c.coverage_at_admit FROM core.admissions a '
                                   'LEFT JOIN gold_admission_coverage c ON c.patient_id = a.patient_id '
                                   'AND c.admit_date = CAST(a.admit_date AS VARCHAR) '
-                                  'ORDER BY a.admission_id').df()
+                                  'ORDER BY length(a.admission_id), a.admission_id').df()     # A999, then A1000
                 pat = con.execute('SELECT patient_id, coverage_type FROM core.patient_master ORDER BY patient_id').df()
                 fac = con.execute('SELECT facility_id, facility_name FROM core.facilities ORDER BY facility_id').df()
                 run = con.execute('SELECT run_id, status FROM pipeline_runs WHERE released '
