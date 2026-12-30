@@ -68,7 +68,7 @@ def main():
     src = dbmod.connect('duckdb', duckdb_path=args.source, read_only=True)
     folder = tempfile.TemporaryDirectory()
     src = merged_copy(src, folder.name)
-    tables = [t for t in source_tables(src) if t not in (*storage_merge.OLD_TABLES, 'held_rows')]
+    tables = [t for t in source_tables(src) if t not in (*storage_merge.OLD_TABLES, 'daily_patients', 'held_rows')]
     counts = {t: src.one(f'SELECT count(*) FROM {t}') for t in tables}
     print(f'DuckDB {args.source or cfg["DUCKDB_PATH"]}: {len(tables)} tables')
     for t in tables:

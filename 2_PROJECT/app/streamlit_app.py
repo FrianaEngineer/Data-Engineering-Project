@@ -1136,8 +1136,8 @@ def page_daily():
                 day_changes(run, by_name[name])
             if auth.can('day.archive'):
                 with st.popover('Archive this day'):
-                    st.write(f'Takes {name} out of the pipeline. It is kept in the archived days and can be restored; '
-                             'nothing is deleted.')
+                    st.write(f'Takes {name} out of the pipeline. It is kept in the archived days and can be restored for '
+                             f'{store.storage_limits.DAYS_ARCHIVED} days, then it is deleted for good.')
                     if st.button('Archive', key=f'arch_{name}'):
                         auth.require('day.archive')
                         roster_change('archive_day', f'Archive {name}',
@@ -1300,7 +1300,7 @@ def fix_dates(g):
         st.markdown(f'**Missing {d}** — enter it here, or upload it on Daily patients → Add a day.')
         entry_form(d, f'fix_missing_{d}')
     for date, names in g.data['duplicates'].items():
-        st.markdown(f'**{date} is in {len(names)} days.** Keep one; the others are archived (they can be restored).')
+        st.markdown(f'**{date} is in {len(names)} days.** Keep one; the others are archived (they can be restored for {store.storage_limits.DAYS_ARCHIVED} days).')
         cols = st.columns(len(names))
         for col, n in zip(cols, names):
             col.caption(n)
@@ -1342,10 +1342,12 @@ def fix_dates(g):
 def archived_days():
     arch = CTX['period'].rows(store.archived(), 'batch_date')
     with st.expander(f'Archived days ({len(arch)})'):
+        st.caption(f'An archived day can be restored for {store.storage_limits.DAYS_ARCHIVED} days, then it is deleted for good.')
         if arch.empty:
             st.caption('none')
             return
-        ui.show(arch.drop(columns=['archive_id']), hide_index=True, width='stretch')
+        ui.show(arch.drop(columns=['archive_id']).assign(deleted_on=(
+            arch['archived_at'] + pd.Timedelta(days=store.storage_limits.DAYS_ARCHIVED)).dt.date), hide_index=True, width='stretch')
         pick = st.selectbox('Restore', arch['archive_id'], key='restore_pick',
                             format_func=lambda a: f'{arch.set_index("archive_id").loc[a, "file_name"]} · '
                                                   f'{arch.set_index("archive_id").loc[a, "batch_date"]}')
@@ -2457,8 +2459,12 @@ def page_runlogs():
         ui.show(pd.DataFrame([{'step': s['name'], 'result': step_result(s),
                                     'duration': '—' if s.get('skipped') else f'{s["seconds"]:.2f} s'}
                                    for s in run['steps']]), hide_index=True, width='content')
+        short = store.storage_limits.SHORT in run
+        if short:
+            st.caption(f'The logs and file changes of a run are kept for {store.storage_limits.DAYS_REPORT} days. This one is '
+                       'older, so only this summary is left.')
         with st.expander('Detailed logs (for troubleshooting)'):
-            for s in run['steps']:
+            for s in [] if short else run['steps']:
                 st.markdown(f'**{step_result(s)} · {s["name"]}** — `{s["script"]}`')
                 if s.get('skipped'):
                     st.caption(f'Skipped: {s["skipped"]}')
@@ -2470,7 +2476,10 @@ def page_runlogs():
                             st.error(line)
                 st.code((s['stdout'] + ('\n' + s['stderr'] if s['stderr'] else '')).strip() or '(no output)', language=None)
     with tabs[1]:
-        file_changes(run)
+        if short:
+            st.caption('No longer kept for this run.')
+        else:
+            file_changes(run)
 
 
 # Flags for the Admin (with resolving) and, read-only, for the Audit Reviewer, with every pipeline run.
@@ -3511,6 +3520,7 @@ if not auth.user():
     auth.sign_in_page()
     st.stop()
 ME = auth.user()
+store.keep_limits()
 CTX = context()
 COUNTS = {'home': len(CTX['tasks']), 'approvals': len(CTX['decidable']),
           'issues': len(CTX['found']) + CTX['core_reviews']}

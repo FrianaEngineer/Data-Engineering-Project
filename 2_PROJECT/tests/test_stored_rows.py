@@ -1,6 +1,6 @@
 # Where the stored rows are kept (engineering/stored_rows.py) and the master patient table (engineering/patient_master.py).
-# The rule every test checks: stored_rows, made from core.daily_rows and held_rows, always equals daily_patients, which is
-# still written on every change. So whatever happens to a day, no row is lost, doubled or altered.
+# The rule every test checks: stored_rows, made from core.daily_rows and held_rows, always equals the rows in the stored
+# days' own texts. So whatever happens to a day, no row is lost, doubled or altered.
 # Usage:  uv run pytest 2_PROJECT/tests/test_stored_rows.py   (from the repo root)
 from datetime import date
 import json
@@ -32,10 +32,13 @@ def rows(sql, params=()):
 
 
 def same():
-    """stored_rows equals daily_patients, column by column."""
+    """stored_rows equals the days' texts, column by column."""
     with store.connect() as con:
-        assert con.columns('stored_rows') == con.columns('daily_patients')
-        new, old = (sorted(map(tuple, con.rows(f'SELECT * FROM {t}'))) for t in ('stored_rows', 'daily_patients'))
+        assert con.columns('stored_rows') == ['file_name', 'day_number', 'batch_date', 'row_num', *stored_rows.ROW_COLUMNS]
+        new, old = stored_rows.every_row(con), stored_rows.from_texts(con)
+        assert not con.rows('SELECT 1 FROM stored_rows r JOIN day_files f ON f.file_name = r.file_name '
+                            'WHERE r.day_number <> f.day_number OR r.batch_date <> f.batch_date')
+        assert not con.has_table('daily_patients') or stored_rows.every_row(con, 'daily_patients') == old
     assert new == old
     return len(new)
 
@@ -239,6 +242,7 @@ def test_updated_at_moves_only_for_a_patient_who_changed():
 def make_old():
     """Undo the new storage: the tables as they were, with daily_patients the only copy of the rows."""
     with store.connect() as con:
+        con.execute('CREATE TABLE daily_patients AS SELECT * FROM stored_rows')
         con.execute('DROP VIEW stored_rows')
         con.execute('DROP TABLE held_rows')
         facts = {t: con.rows(f'SELECT * FROM core.{t}') for t in ('facilities', 'review_decisions', 'discharge_answers')}

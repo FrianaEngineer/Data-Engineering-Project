@@ -5,16 +5,16 @@
 #       held          the pipeline or the core held it for a person
 #       copy          the same as, or replaced by, another row that was accepted; or the row as it was entered, when the core
 #                     accepted it with other values (a reviewer kept the ones from before)
-# stored_rows is a view that puts the two together: every row of every current day, whatever its state, with the
-# columns daily_patients had. A day changed after it was accepted is read from held_rows only, until a released run
+# stored_rows is a view that puts the two together: every row of every current day, whatever its state. A day changed after it was accepted is read from held_rows only, until a released run
 # checks it: the core keeps the version it accepted, but that is no longer what is stored.
 #   save        hold_day() puts a day's rows in held_rows, unchecked
 #   core        core_rules.ingest_day takes out each row it accepts and says why for the others
 #   rebuild     db_init.rebuild first brings every accepted row back (return_all), so emptying the core can't lose one, and
 #               afterwards compares the rows with the ones from before (after_rebuild)
-# daily_patients is still written on every change (daily_inputs.py) but nothing reads it. It is the way back until the old
-# tables are dropped.
+# from_texts() gives the same rows straight from each day's stored text: what stored_rows always has to equal.
 from datetime import datetime
+
+from patient_checks import parse_text
 
 DAY_COLUMNS = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'facility_id', 'admission_type', 'extract_date']
 ROW_COLUMNS = DAY_COLUMNS + ['run_date']
@@ -116,6 +116,18 @@ def _waiting(con):
 
 def every_row(con, table='stored_rows'):
     return sorted(con.rows(f'SELECT file_name, row_num, {", ".join(ROW_COLUMNS)} FROM {table}'), key=repr)
+
+
+def from_texts(con):
+    """every_row() as the stored days' texts give it. A text without run_date is an imported or restored day's: its rows
+    count as entered on their own date (daily_inputs._run_dates)."""
+    out = []
+    for name, raw in con.rows('SELECT file_name, raw_csv FROM day_files'):
+        df, _ = parse_text(raw)
+        rows = df.reindex(columns=ROW_COLUMNS).fillna('').astype(str)
+        rows['run_date'] = [r or d for r, d in zip(rows['run_date'], rows['extract_date'])]
+        out += [(name, n, *r) for n, r in enumerate(rows.values.tolist(), 1)]
+    return sorted(out, key=repr)
 
 
 def before_rebuild(con):

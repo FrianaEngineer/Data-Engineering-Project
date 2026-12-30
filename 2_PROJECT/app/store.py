@@ -1,8 +1,8 @@
 # The Streamlit app's store, in the database engineering/db.py connects to (Postgres, or DuckDB data/warehouse.duckdb).
 # Daily patient inputs live in the database only; the shared engineering/daily_inputs.py reads and writes
 # them (the pipeline scripts use the same module). This file adds the app's own tables:
-#   pipeline_runs   one row per full pipeline run, with the run record (steps, status, rows to review, changes) and
-#                   how many flags it found, opened and resolved
+#   pipeline_runs   one row per full pipeline run, with the run record (steps, status, rows to review, changes; only a
+#                   summary after 30 days, storage_limits.py) and how many flags it found, opened and resolved
 #   gold_*          the last released gold tables (written only when a run is not RED)
 #   flags           persistent flag tracking (see flags.py)
 #   coverage_cases  one row per coverage change sent for verification: who sent and verified it, when each step
@@ -19,7 +19,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'engineering'))
-import daily_inputs, patient_master, recent_cache, storage_merge
+import daily_inputs, patient_master, recent_cache, storage_limits, storage_merge
 # Streamlit only reloads edited modules inside app/, so pick up edits to engineering/daily_inputs.py here.
 importlib.reload(daily_inputs)
 from daily_inputs import (DAY_COLUMNS, DB_PATH, day_number, files_by_date, plan_day, archive_day, restore_day,
@@ -164,6 +164,16 @@ def _upgrade_flags(con):
 
 def _log(con, action, name, detail=''):
     con.execute('INSERT INTO ingest_log VALUES (?, ?, ?, ?)', [datetime.now(), action, name, detail])
+
+
+# Archived days and run reports past their time go (storage_limits.py). Called on every page; it works once a day. A database
+# error waits for the next page: nobody should be kept out of the app by a clean-up.
+def keep_limits():
+    try:
+        with connect() as con:
+            storage_limits.daily(con)
+    except DbError as e:
+        print(f'storage_limits: {e}', file=sys.stderr)
 
 
 def list_days():

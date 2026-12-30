@@ -153,6 +153,8 @@ engineering/
   daily_inputs.py       DuckDB storage of daily inputs (shared by the app and every script)
   recent_cache.py       The last 7 days with data, kept in Redis
   quick_check.py        Checks only patients with a new or edited row; the full run stays the default
+  storage_limits.py     Deletes archived days after 7 days, shortens run reports after 30
+  drop_old_tables.py    Drops the tables the storage redesign replaced, once it has checked nothing is lost
   part_of_days.py       Lets incremental_load.py and scd_demo.py check just those rows (--only)
   patient_checks.py     Shared row checks and CSV parsing
   migrate_daily_inputs.py  One-off import of old daily CSVs into DuckDB
@@ -257,7 +259,7 @@ Row status:
 **Daily patients → View / edit a day** lets you open any stored day, change a value straight in its cell (the row is
 changed in place, never copied), tick **delete** to remove a row, and save; before saving, **Changes to save** lists each
 changed value (old → new) and each deleted or added row once. You can also archive the day. Archived days are listed under
-**Archived days** and can be restored. Below the table is what changed on that day.
+**Archived days** and can be restored for 7 days, then they are deleted for good. Below the table is what changed on that day.
 
 ### 3. Run the gates
 
@@ -453,11 +455,10 @@ copied days.
 | `day_files` | One row per current day: `file_name` (`dayN_patients.csv`), `day_number`, `batch_date`, `row_count`, `sha256`, `raw_csv` (exact text), `source`, `ingested_at` |
 | `stored_rows` (view) | Every row of every current day, parsed (the 8 columns + `run_date`), for queries and the app: `core.daily_rows` and `held_rows` together |
 | `held_rows` | The rows no released run has accepted, exactly as entered, with `status` (`unchecked`: saved since the last released run; `held`: waiting for a person; `copy`: the same as, or replaced by, an accepted row), `reason` and `held_since`. An accepted row moves to `core.daily_rows` |
-| `daily_patients` | The same rows as `stored_rows`. Still written, but nothing reads it: it is kept as the way back until it is dropped on purpose |
-| `archived_days` | Full old copies of a day, by `kind`: `archived` (taken out of the pipeline; can be restored) and `edited` (the version before a day was replaced or edited) |
+| `archived_days` | Full old copies of a day, by `kind`: `archived` (taken out of the pipeline; can be restored for 7 days, then deleted) and `edited` (the version before a day was replaced or edited; kept for good) |
 | `ingest_log` | Every add, replace, edit, renumber, archive, restore, migration, readmission confirmation and gold release |
 | `confirmed_readmissions` | Patient/date pairs a person confirmed as real readmissions |
-| `pipeline_runs` | One row per app pipeline run, with the full run record (steps, logs, status, review rows, changes), the number of days checked, and how many flags it found, opened, resolved and sent to review |
+| `pipeline_runs` | One row per app pipeline run, with the full run record (steps, logs, status, review rows, changes; after 30 days only a summary), the number of days checked, and how many flags it found, opened, resolved and sent to review |
 | `flags` | One row per patient issue ever flagged: patient, data date, rule, check (intake / scd), state (open / needs_review / resolved), first flagged, last seen, correction saved at, verified at, sent to review at, resolved at, how and by whom it was resolved, times reopened, review note. A step that happens again replaces its earlier time |
 | `coverage_cases` | One row per coverage change sent for verification: `old_value`, `new_value`, `submitted_by`, `verified_by`, the newest time of each step, `times_sent_back` with the last reason, and `latest_pdf` (only the newest form is kept) |
 | `app_settings` | Switches an admin sets, and `highest_patient_id`, so a patient ID is never given out twice |
@@ -466,9 +467,25 @@ copied days.
 A database made before these tables were merged is brought up to date the first time the app opens it
 (`engineering/storage_merge.py`). The old tables (`day_file_versions`, `flag_events`, `flag_syncs`,
 `coverage_case_events`, `coverage_forms`) stay in it, unused, until they are dropped on purpose. The same goes for
-`core.patients` and `core.daily_staging` on Postgres, replaced by `core.patient_master` and `held_rows`
+`daily_patients` (replaced by `stored_rows`) and, on Postgres, `core.patients` and `core.daily_staging`, replaced by
+`core.patient_master` and `held_rows`
 (`db_init.prepare`: the rows are moved and the core is built again in one transaction, which undoes itself if any row
 would be lost or altered). Back up the database before opening it with a newer version of the app.
+
+To drop the old tables, back up, restore the backup once to see that it works, then:
+
+```bash
+uv run python 2_PROJECT/engineering/drop_old_tables.py          # check only
+uv run python 2_PROJECT/engineering/drop_old_tables.py --drop   # check again, then drop them in one transaction
+```
+
+It drops nothing unless the new tables hold everything the old ones do. Versions of the app from before the redesign can't
+use the database afterwards; going back to one means restoring the backup.
+
+**How long things are kept** (`engineering/storage_limits.py`; done once a day, when a page is opened, and written to
+`ingest_log`): an archived day is deleted 7 days after it was archived, unless a pending request asks to restore it. A run
+report older than 30 days is shortened to when it ran, its result, each step's result, and the days it checked with their
+fingerprints. The latest run and the latest released one are never shortened.
 
 Each day is stored as its exact CSV text and parsed the same way a file would be, so scripts see a day exactly as
 they would see the CSV. Day names follow the date: `dayN` is day 1's date + (N − 1) days.

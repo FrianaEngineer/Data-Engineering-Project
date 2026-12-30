@@ -37,8 +37,8 @@ def _in_core(db, table):
 # Every core table, each after the ones that point at it.
 CORE_TABLES = ('daily_rows', 'admission_events', 'review_items', 'admissions', 'patient_master', 'day_uploads', 'facilities',
                'review_decisions', 'discharge_answers')
-# Replaced by patient_master and held_rows. On Postgres the ones an older database has stay in it, unused, until they are
-# dropped on purpose.
+# Replaced by patient_master and held_rows. On Postgres the ones an older database has stay in it, unused, until
+# drop_old_tables.py is run.
 OLD_CORE_TABLES = ('patients', 'daily_staging')
 
 
@@ -65,7 +65,7 @@ def _empty(db):
 
 # Make held_rows, the core tables and the stored_rows view in a database that hasn't got them (daily_inputs._make_schema
 # calls this). A database from before them is brought up to date once, in one transaction: its rows go to held_rows from
-# daily_patients, and the core is built again from the latest released run, as every pipeline run does.
+# daily_patients (the table every row was in before), and the core is built again from the latest released run, as every pipeline run does.
 def prepare(db):
     ready = lambda: _in_core(db, 'patient_master') and db.has_table('stored_rows')
     if ready():
@@ -76,7 +76,8 @@ def prepare(db):
             return
         if not db.has_table('held_rows'):
             stored_rows.make_table(db)
-            stored_rows.fill(db, db.rows(f'SELECT file_name, row_num, {", ".join(stored_rows.ROW_COLUMNS)} FROM daily_patients'))
+            stored_rows.fill(db, stored_rows.every_row(db, 'daily_patients') if db.has_table('daily_patients')
+                             else stored_rows.from_texts(db))
         if _in_core(db, 'daily_rows') and not _in_core(db, 'patient_master'):
             if db.one('SELECT count(*) FROM core.facilities'):
                 rebuild(db, latest_released_run(db) if db.has_table('pipeline_runs') else None, 'storage upgrade')
@@ -217,7 +218,7 @@ def main():
     ap.add_argument('--yes', action='store_true', help='skip the --reset confirmation')
     args = ap.parse_args()
     db = dbmod.connect(args.backend)
-    if db.has_table('daily_patients'):
+    if db.has_table('day_files'):
         prepare(db)
     run = latest_released_run(db) if args.seed and db.has_table('pipeline_runs') else None
     if args.seed and not run:

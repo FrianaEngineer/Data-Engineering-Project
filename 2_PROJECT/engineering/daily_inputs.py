@@ -5,9 +5,8 @@
 #                      sha256 and raw_csv, the exact text that was ingested
 #   held_rows          the rows of current days that no released run has accepted; accepted ones are in core.daily_rows, and
 #                      the view stored_rows is both together: every row of every current day (stored_rows.py)
-#   daily_patients     the same rows as stored_rows, still written but read by nothing: the way back, until it is dropped
 #   archived_days      full old copies of a day, by kind: 'archived' (a day taken out of the pipeline, which can be
-#                      restored) and 'edited' (the version before a day was replaced or edited)
+#                      restored for 7 days, storage_limits.py) and 'edited' (the version before a day was replaced or edited)
 #   app_settings       highest_patient_id, the highest patient number ever stored, so an ID is never given out twice
 #   ingest_log         every import, add, replace, edit, rename, archive, restore and migration
 # The exact text is stored, and parsed with patient_checks.parse_text, so every script sees a day exactly
@@ -55,9 +54,6 @@ SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS day_files(
     file_name VARCHAR PRIMARY KEY, day_number INTEGER, batch_date VARCHAR, row_count INTEGER,
     sha256 VARCHAR, raw_csv VARCHAR, source VARCHAR, ingested_at TIMESTAMP);
-CREATE TABLE IF NOT EXISTS daily_patients(
-    file_name VARCHAR, day_number INTEGER, batch_date VARCHAR, row_num INTEGER,
-    {', '.join(f'{c} VARCHAR' for c in DAY_COLUMNS)}, {RUN_DATE} VARCHAR);
 CREATE TABLE IF NOT EXISTS archived_days(
     archive_id VARCHAR PRIMARY KEY, file_name VARCHAR, day_number INTEGER, batch_date VARCHAR, row_count INTEGER,
     sha256 VARCHAR, raw_csv VARCHAR, source VARCHAR, ingested_at TIMESTAMP, archived_at TIMESTAMP, reason VARCHAR,
@@ -119,7 +115,7 @@ def _make_schema(con):
         return
     con.execute(con.ddl(SCHEMA))
     # Databases from before run_date: rows already stored count as entered on their own date.
-    if not con.has_column('daily_patients', RUN_DATE):
+    if con.has_table('daily_patients') and not con.has_column('daily_patients', RUN_DATE):
         con.execute(f'ALTER TABLE daily_patients ADD COLUMN {RUN_DATE} VARCHAR')
         con.execute(f'UPDATE daily_patients SET {RUN_DATE} = extract_date')
     storage_merge.merge_days(con)      # databases from before old versions moved into archived_days
@@ -459,17 +455,11 @@ def _put(con, name, raw, source, action, keep_dates=False):
         df[RUN_DATE] = dates
     date = batch_date(df)
     con.execute('DELETE FROM day_files WHERE file_name = ?', [name])
-    con.execute('DELETE FROM daily_patients WHERE file_name = ?', [name])
     con.execute('INSERT INTO day_files VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                 [name, day_number(name), date, len(df), sha(raw), raw, source, datetime.now()])
     storage_merge.remember_ids(con, [raw])
     rows = df.reindex(columns=DAY_COLUMNS + [RUN_DATE]).fillna('')
     stored_rows.hold_day(con, name, rows.values.tolist())
-    rows.insert(0, 'row_num', range(1, len(rows) + 1))
-    rows.insert(0, 'batch_date', date)
-    rows.insert(0, 'day_number', day_number(name))
-    rows.insert(0, 'file_name', name)
-    con.insert_frame('daily_patients', rows)
 
 
 # Import legacy CSVs. keep maps a conflicting day's name to 'file' or 'database'; a conflict without a
@@ -554,8 +544,7 @@ def plan_day(date):
 def _renumber(con, shift):
     for d in reversed(days(con)):
         new = f'day{d.number + shift}_patients.csv'
-        for table in ('day_files', 'daily_patients'):
-            con.execute(f'UPDATE {table} SET file_name = ?, day_number = ? WHERE file_name = ?', [new, d.number + shift, d.name])
+        con.execute('UPDATE day_files SET file_name = ?, day_number = ? WHERE file_name = ?', [new, d.number + shift, d.name])
         stored_rows.rename_day(con, d.name, new)
         _log(con, 'renumbered', new, f'was {d.name}')
 
@@ -592,7 +581,7 @@ def write_day(name, raw, source):
         _log(con, 'edited', name, source)
 
 
-# Take a day out of the pipeline. It is kept in archived_days and can be restored.
+# Take a day out of the pipeline. It is kept in archived_days and can be restored for 7 days (storage_limits.py).
 def archive_day(name, reason):
     archive_id = f'{datetime.now():%Y%m%d_%H%M%S_%f}_{name.removesuffix(".csv")}'
     with _saving() as con:
@@ -602,7 +591,6 @@ def archive_day(name, reason):
         if not n:
             raise ValueError(f'{name} is not in the daily inputs')
         con.execute('DELETE FROM day_files WHERE file_name = ?', [name])
-        con.execute('DELETE FROM daily_patients WHERE file_name = ?', [name])
         stored_rows.drop_day(con, name)
         _log(con, 'archived', name, f'{reason}; kept as archived day {archive_id}')
     return archive_id
