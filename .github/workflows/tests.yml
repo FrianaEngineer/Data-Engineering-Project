@@ -1,0 +1,59 @@
+# Runs every test on each push. The result shows as a tick or a cross next to the commit, and under the Actions tab.
+# The tests make their own temporary databases, so this never touches the app's data and needs no passwords.
+name: Tests
+
+on:
+  push:
+  workflow_dispatch:      # a "Run workflow" button on the Actions tab
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false    # one half failing doesn't hide the other half's result
+      matrix:
+        # Tests that run once per database are named after it. Together the two halves are every test, each run once
+        include:
+          - name: DuckDB and general
+            select: not postgres
+          - name: Postgres
+            select: postgres
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: de_project_test
+          POSTGRES_HOST_AUTH_METHOD: trust    # an empty database that only lasts for this run
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d de_project_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      TEST_DATABASE_URL: postgresql://postgres@localhost:5432/de_project_test
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+
+      - name: Install the project
+        run: uv sync --locked
+
+      # Without this, tests that need Postgres would be skipped and the run would still pass
+      - name: Check that Postgres answers
+        run: uv run python -c "import os, psycopg; psycopg.connect(os.environ['TEST_DATABASE_URL'], connect_timeout=5).close()"
+
+      - name: Run the tests
+        run: uv run pytest 2_PROJECT/tests -k "${{ matrix.select }}" -v -rfEs --durations=10
