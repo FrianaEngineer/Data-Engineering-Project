@@ -1,0 +1,10 @@
+{
+  "dataset": "patients",
+  "row_grain": "one row per patient",
+  "primary_key": ["patient_id"],
+  "required_columns": ["patient_id", "birth_date", "sex", "region", "coverage_type", "source_run_id"],
+  "nullable": {"patient_id": false, "coverage_type": false, "source_run_id": false},
+  "upstream": "simulated healthcare source",
+  "downstream": ["silver_patients", "gold_release_summary"],
+  "breaking_change": "Missing required column \u2192 RED/HOLD; unexpected optional column \u2192 WARN unless prohibited."
+}
