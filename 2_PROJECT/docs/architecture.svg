@@ -1,0 +1,177 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1610 1074" width="1610" height="1074" role="img" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" aria-label="How the app fits together. 1: the app saves a day to Postgres. 2: the pipeline reads the rows to check. 3: each row passes or is held. 4: a GREEN or YELLOW run releases gold and the core. 5: Ask the data and the summary read the results. Held rows go to a person, and the next run uses the answer. The app reads the last 7 days from Redis and older days from Postgres."><rect width="1610" height="1074" fill="#fff"/><defs><marker id="mb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="15" markerHeight="15" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1F5FD1"/></marker><marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#B45309"/></marker><marker id="mg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#526072"/></marker></defs>
+<text x="40" y="42" font-size="21" fill="#18212F" font-weight="700" text-anchor="start">Architecture: how the app fits together</text>
+<text x="40" y="65" font-size="13" fill="#526072" font-weight="400" text-anchor="start">Follow the blue arrows, 1 to 5. An arrow points the way the data moves.</text>
+<path d="M1000 38H1030" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<text x="1038" y="42" font-size="12" fill="#18212F" font-weight="400" text-anchor="start">the main path</text>
+<path d="M1170 38H1200" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
+<text x="1208" y="42" font-size="12" fill="#18212F" font-weight="400" text-anchor="start">when a row is held</text>
+<path d="M1375 38H1405" fill="none" stroke="#526072" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mg)"/>
+<text x="1413" y="42" font-size="12" fill="#18212F" font-weight="400" text-anchor="start">copies and side reads</text>
+<rect x="60" y="88" width="120" height="30" rx="15" fill="#F1F4F8" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="120.0" y="108" font-size="12.5" fill="#18212F" font-weight="700" text-anchor="middle">Receptionist</text>
+<path d="M120.0 118V142" fill="none" stroke="#526072" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mg)"/>
+<rect x="200" y="88" width="150" height="30" rx="15" fill="#F1F4F8" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="275.0" y="108" font-size="12.5" fill="#18212F" font-weight="700" text-anchor="middle">Insurance Verifier</text>
+<path d="M275.0 118V142" fill="none" stroke="#526072" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mg)"/>
+<rect x="370" y="88" width="140" height="30" rx="15" fill="#F1F4F8" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="440.0" y="108" font-size="12.5" fill="#18212F" font-weight="700" text-anchor="middle">Audit Reviewer</text>
+<path d="M440.0 118V142" fill="none" stroke="#526072" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mg)"/>
+<rect x="530" y="88" width="90" height="30" rx="15" fill="#F1F4F8" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="575.0" y="108" font-size="12.5" fill="#18212F" font-weight="700" text-anchor="middle">Admin</text>
+<path d="M575.0 118V142" fill="none" stroke="#526072" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mg)"/>
+<rect x="24" y="144" width="1562" height="148" rx="8" fill="#EEF3FC" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="40" y="167" font-size="15" fill="#18212F" font-weight="700" text-anchor="start">Streamlit app</text>
+<text x="150" y="167" font-size="12" fill="#526072" font-weight="400" text-anchor="start">each role sees its own pages</text>
+<rect x="40" y="180" width="230" height="96" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="52" y="203" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">View a day</text>
+<text x="52" y="223" font-size="12" fill="#526072" font-weight="400" text-anchor="start">Reads the last 7 days from Redis,</text>
+<text x="52" y="240" font-size="12" fill="#526072" font-weight="400" text-anchor="start">older days from Postgres</text>
+<rect x="336" y="180" width="230" height="96" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="348" y="203" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">Add or edit a day</text>
+<text x="348" y="223" font-size="12" fill="#526072" font-weight="400" text-anchor="start">Kept as submitted. An edit to an</text>
+<text x="348" y="240" font-size="12" fill="#526072" font-weight="400" text-anchor="start">earlier day needs an approval</text>
+<rect x="606" y="180" width="230" height="96" rx="8" fill="#FBEFCF" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="618" y="203" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">Decide on held rows</text>
+<text x="618" y="223" font-size="12" fill="#526072" font-weight="400" text-anchor="start">Fix the row, accept it as it is, or</text>
+<text x="618" y="240" font-size="12" fill="#526072" font-weight="400" text-anchor="start">verify the coverage change</text>
+<rect x="876" y="180" width="400" height="96" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="888" y="203" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">Ask the data</text>
+<text x="888" y="223" font-size="12" fill="#526072" font-weight="400" text-anchor="start">A question becomes SQL, is checked, and runs read-only.</text>
+<text x="888" y="240" font-size="12" fill="#526072" font-weight="400" text-anchor="start">If the model is off, built-in rules answer what they can</text>
+<rect x="1316" y="180" width="238" height="96" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="1328" y="203" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">Summary</text>
+<text x="1328" y="223" font-size="12" fill="#526072" font-weight="400" text-anchor="start">The released results</text>
+<rect x="996" y="76" width="160" height="40" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="1076" y="93" font-size="13" fill="#18212F" font-weight="700" text-anchor="middle">Ollama</text>
+<text x="1076" y="109" font-size="11" fill="#526072" font-weight="400" text-anchor="middle">local AI, writes the SQL</text>
+<path d="M1076 119V177" stroke="#526072" stroke-width="1.5" marker-start="url(#mg)" marker-end="url(#mg)"/>
+<path d="M606 252H569" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
+<rect x="320" y="376" width="1250" height="320" rx="12" fill="#F4FAF6" stroke="#CFE5D7" stroke-width="1.2"/>
+<text x="876" y="403" font-size="15" fill="#18212F" font-weight="700" text-anchor="start">Postgres: 26 tables</text>
+<text x="1097" y="403" font-size="12" fill="#526072" font-weight="400" text-anchor="start">the only authoritative copy, keeps every day</text>
+<rect x="336" y="420" width="230" height="260" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<path d="M336 468V428a8 8 0 0 1 8-8H558a8 8 0 0 1 8 8V468Z" fill="#E3EDFB" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="348" y="440" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">Stored days: 4 tables</text>
+<text x="348" y="458" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">Each day, and rows not accepted yet</text>
+<text x="348" y="488" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">day_files</text>
+<text x="348" y="506" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">held_rows</text>
+<text x="348" y="524" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">archived_days</text>
+<text x="348" y="542" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">ingest_log</text>
+<text x="348" y="582" font-size="12" fill="#526072" font-weight="700" text-anchor="start">1 view</text>
+<text x="348" y="602" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">stored_rows</text>
+<text x="348" y="620" font-size="11" fill="#526072" font-weight="400" text-anchor="start">held_rows and daily_rows together</text>
+<rect x="606" y="420" width="230" height="260" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<path d="M606 468V428a8 8 0 0 1 8-8H828a8 8 0 0 1 8 8V468Z" fill="#FBEFCF" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="618" y="440" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">Workflow: 8 tables</text>
+<text x="618" y="458" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">Runs, flags and people&#x27;s answers</text>
+<text x="618" y="488" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">pipeline_runs</text>
+<text x="618" y="506" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">flags</text>
+<text x="618" y="524" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_cases</text>
+<text x="618" y="542" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">accepted_rows</text>
+<text x="618" y="560" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">confirmed_readmissions</text>
+<text x="618" y="578" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">change_requests</text>
+<text x="618" y="596" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">notifications</text>
+<text x="618" y="614" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">app_settings</text>
+<rect x="876" y="420" width="400" height="260" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<path d="M876 468V428a8 8 0 0 1 8-8H1268a8 8 0 0 1 8 8V468Z" fill="#DDF0E3" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="888" y="440" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">Core: 9 tables</text>
+<text x="888" y="458" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">Only rows that passed, one record per patient</text>
+<text x="888" y="488" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">day_uploads</text>
+<text x="888" y="506" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">daily_rows</text>
+<text x="888" y="524" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admissions</text>
+<text x="888" y="542" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">patient_master</text>
+<text x="888" y="560" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">facilities</text>
+<text x="888" y="578" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_events</text>
+<text x="888" y="596" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">review_items</text>
+<text x="888" y="614" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">review_decisions</text>
+<text x="888" y="632" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">discharge_answers</text>
+<text x="1080" y="488" font-size="12" fill="#526072" font-weight="700" text-anchor="start">5 views</text>
+<text x="1080" y="508" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">facility_census</text>
+<text x="1080" y="526" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">facility_daily_census</text>
+<text x="1080" y="544" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">pending_discharges</text>
+<text x="1080" y="562" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">daily_prefill</text>
+<text x="1080" y="580" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">open_reviews</text>
+<rect x="1316" y="420" width="238" height="260" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<path d="M1316 468V428a8 8 0 0 1 8-8H1546a8 8 0 0 1 8 8V468Z" fill="#FFF4D1" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="1328" y="440" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">Released gold: 5 tables</text>
+<text x="1328" y="458" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">The run&#x27;s results</text>
+<text x="1328" y="488" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">gold_decision_ready_admissions</text>
+<text x="1328" y="506" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">gold_patients</text>
+<text x="1328" y="524" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">gold_facilities</text>
+<text x="1328" y="542" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">gold_admission_coverage</text>
+<text x="1328" y="560" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">gold_scd2_coverage_history</text>
+<rect x="40" y="420" width="230" height="260" rx="8" fill="#FDF0EE" stroke="#E3B7B1" stroke-width="1.2"/>
+<text x="52" y="443" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">Redis</text>
+<text x="96" y="443" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">a copy, safe to lose</text>
+<text x="52" y="468" font-size="12" fill="#18212F" font-weight="400" text-anchor="start">The last 7 days that have</text>
+<text x="52" y="485" font-size="12" fill="#18212F" font-weight="400" text-anchor="start">patients, up to today.</text>
+<text x="52" y="514" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">A date with no patients is skipped</text>
+<text x="52" y="531" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">and an older day takes its place.</text>
+<text x="52" y="548" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">The first read of a new day</text>
+<text x="52" y="565" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">brings in the new set.</text>
+<text x="52" y="596" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">If Redis is off, the app reads the</text>
+<text x="52" y="613" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">same days from Postgres.</text>
+<rect x="320" y="790" width="1250" height="150" rx="12" fill="#FFFAEE" stroke="#EBD9A8" stroke-width="1.2"/>
+<text x="806" y="817" font-size="15" fill="#18212F" font-weight="700" text-anchor="start">Pipeline: nine scripts, run after every save</text>
+<rect x="336" y="832" width="430" height="90" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="348" y="855" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">Row checks</text>
+<text x="348" y="875" font-size="12" fill="#526072" font-weight="400" text-anchor="start">Each row passes or is held. A quick check reads only the</text>
+<text x="348" y="892" font-size="12" fill="#526072" font-weight="400" text-anchor="start">patients with new or edited rows; a full run reads every day</text>
+<rect x="806" y="832" width="130" height="90" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="818" y="855" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">Bronze</text>
+<text x="818" y="875" font-size="12" fill="#526072" font-weight="400" text-anchor="start">Patients and</text>
+<text x="818" y="892" font-size="12" fill="#526072" font-weight="400" text-anchor="start">admissions</text>
+<rect x="976" y="832" width="130" height="90" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="988" y="855" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">Silver</text>
+<text x="988" y="875" font-size="12" fill="#526072" font-weight="400" text-anchor="start">Cleaned</text>
+<text x="988" y="892" font-size="12" fill="#526072" font-weight="400" text-anchor="start">tables</text>
+<rect x="1146" y="832" width="408" height="90" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="1158" y="855" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">Release gate</text>
+<text x="1158" y="875" font-size="12" fill="#526072" font-weight="400" text-anchor="start">GREEN or YELLOW: what passed is released</text>
+<text x="1158" y="892" font-size="12" fill="#526072" font-weight="400" text-anchor="start">RED: nothing is released</text>
+<path d="M766 877H803" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<path d="M936 877H973" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<path d="M1106 877H1143" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<path d="M451 276V417" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<circle cx="451" cy="332" r="13" fill="#1F5FD1"/>
+<text x="451" y="337" font-size="13.5" fill="#fff" font-weight="700" text-anchor="middle">1</text>
+<text x="472" y="336" font-size="12" fill="#1F5FD1" font-weight="700" text-anchor="start">save</text>
+<path d="M400 680V829" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<circle cx="400" cy="740" r="13" fill="#1F5FD1"/>
+<text x="400" y="745" font-size="13.5" fill="#fff" font-weight="700" text-anchor="middle">2</text>
+<text x="421" y="744" font-size="12" fill="#1F5FD1" font-weight="700" text-anchor="start">rows to check</text>
+<circle cx="786" cy="852" r="13" fill="#1F5FD1"/>
+<text x="786" y="857" font-size="13.5" fill="#fff" font-weight="700" text-anchor="middle">3</text>
+<path d="M1210 832V683" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<path d="M1435 832V683" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<circle cx="1210" cy="740" r="13" fill="#1F5FD1"/>
+<text x="1210" y="745" font-size="13.5" fill="#fff" font-weight="700" text-anchor="middle">4</text>
+<text x="1231" y="744" font-size="12" fill="#1F5FD1" font-weight="700" text-anchor="start">GREEN or YELLOW only</text>
+<path d="M1076 420V279" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<path d="M1435 420V279" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<circle cx="1076" cy="332" r="13" fill="#1F5FD1"/>
+<text x="1076" y="337" font-size="13.5" fill="#fff" font-weight="700" text-anchor="middle">5</text>
+<text x="1097" y="336" font-size="12" fill="#1F5FD1" font-weight="700" text-anchor="start">read the results</text>
+<path d="M640 832V682" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
+<text x="632" y="736" font-size="11.5" fill="#B45309" font-weight="700" text-anchor="end">held: a flag</text>
+<text x="632" y="751" font-size="11.5" fill="#B45309" font-weight="700" text-anchor="end">says why</text>
+<path d="M720 680V830" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
+<text x="730" y="736" font-size="11.5" fill="#B45309" font-weight="700" text-anchor="start">the next run</text>
+<text x="730" y="751" font-size="11.5" fill="#B45309" font-weight="700" text-anchor="start">uses the answer</text>
+<path d="M640 420V278" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
+<text x="632" y="336" font-size="11.5" fill="#B45309" font-weight="700" text-anchor="end">to decide</text>
+<path d="M720 276V418" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
+<text x="730" y="336" font-size="11.5" fill="#B45309" font-weight="700" text-anchor="start">the answer</text>
+<path d="M155 420V278" fill="none" stroke="#526072" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mg)"/>
+<text x="165" y="336" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">the last 7 days</text>
+<path d="M336 625H272" fill="none" stroke="#526072" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mg)"/>
+<text x="260" y="652" font-size="11.5" fill="#526072" font-weight="400" text-anchor="end">rebuilt daily and</text>
+<text x="260" y="667" font-size="11.5" fill="#526072" font-weight="400" text-anchor="end">after every save</text>
+<path d="M155 680V877H334" fill="none" stroke="#526072" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mg)"/>
+<text x="165" y="738" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">quick check only: who</text>
+<text x="165" y="753" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">was there the day before</text>
+<rect x="806" y="990" width="748" height="60" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="818" y="1013" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">Output files on disk</text>
+<text x="818" y="1033" font-size="12" fill="#526072" font-weight="400" text-anchor="start">CSV and JSON, read by the summary and review pages</text>
+<path d="M1180 940V988" fill="none" stroke="#526072" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mg)"/>
+</svg>
