@@ -96,6 +96,7 @@ TABLES = {
         'about': 'one row per person',
         'columns': {'patient_id': 'P001, P002, ... one per person, never changes', 'birth_date': 'date of birth',
                     'sex': 'M or F', 'region': 'where the patient lives: Northeast, South, Midwest or West',
+                    'city': 'the city the patient lives in',
                     'coverage_type': 'current coverage: Medicare, Medicaid or Commercial'},
         'types': {'birth_date': 'DATE'},
     },

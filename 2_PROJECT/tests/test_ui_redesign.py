@@ -30,6 +30,10 @@ P1 = ('P001', '1950-01-01', 'M', 'South', 'Medicare', 'F001', 'Emergency', '2026
 P2 = ('P002', '1960-01-01', 'F', 'West', 'Medicaid', 'F002', 'Elective', '2026-01-02')
 
 
+def stored(p, city=''):    # as approvals compares it: city sits after region
+    return p[:4] + (city,) + p[4:]
+
+
 # ---------------------------------------------------------------- roles
 def test_only_the_verifier_records_coverage_decisions():
     assert 'cases.verify' not in auth.ROLES['admin'][1] and 'forms.verify' not in auth.ROLES['admin'][1]
@@ -50,20 +54,22 @@ def test_every_role_permission_is_defined():
 
 # ---------------------------------------------------------------- diff
 def test_an_edited_row_shows_once_with_only_the_changed_value():
-    before, after = [P1, P2], [P1[:3] + ('North',) + P1[4:], P2]
+    before, after = [stored(P1), stored(P2)], [stored(P1[:3] + ('North',) + P1[4:]), stored(P2)]
     diff = approvals.field_diff(approvals.row_changes(before, after))
     assert diff == [{'change': 'edited', 'patient_id': 'P001', 'field': 'region', 'old': 'South', 'new': 'North'}]
+    diff = approvals.field_diff(approvals.row_changes([stored(P1)], [stored(P1, 'Atlanta')]))
+    assert [(d['field'], d['new']) for d in diff] == [('city', 'Atlanta')]
 
 
 def test_a_deleted_row_and_a_new_row_show_once_each():
     p3 = ('P003',) + P2[1:]
-    diff = approvals.field_diff(approvals.row_changes([P1, P2], [P1, p3]))
+    diff = approvals.field_diff(approvals.row_changes([stored(P1), stored(P2)], [stored(P1), stored(p3)]))
     assert [(d['change'], d['patient_id']) for d in diff] == [('deleted', 'P002'), ('added', 'P003')]
     assert diff[0]['field'] == 'whole row' and 'West' in diff[0]['old']
 
 
 def test_no_change_no_diff():
-    assert approvals.field_diff(approvals.row_changes([P1, P2], [P2, P1])) == []
+    assert approvals.field_diff(approvals.row_changes([stored(P1), stored(P2)], [stored(P2), stored(P1)])) == []
     assert approvals.field_diff(None) == []
 
 

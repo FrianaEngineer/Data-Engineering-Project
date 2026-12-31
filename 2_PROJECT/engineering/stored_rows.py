@@ -17,14 +17,17 @@ from datetime import datetime
 from patient_checks import parse_text
 
 DAY_COLUMNS = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'facility_id', 'admission_type', 'extract_date']
-ROW_COLUMNS = DAY_COLUMNS + ['run_date']
+# city is optional: a day saved before it existed, or a CSV without it, counts as blank. ENTERED_COLUMNS is a row as a person
+# fills it in. In the tables city comes last, where an older database gets it.
+ENTERED_COLUMNS = [*DAY_COLUMNS[:4], 'city', *DAY_COLUMNS[4:]]
+ROW_COLUMNS = DAY_COLUMNS + ['run_date', 'city']
 NOT_CHECKED = 'not checked yet'
 
 TABLE = f"""
 CREATE TABLE IF NOT EXISTS held_rows(
-    file_name VARCHAR NOT NULL, row_num INTEGER NOT NULL, {', '.join(f'{c} VARCHAR' for c in ROW_COLUMNS)},
+    file_name VARCHAR NOT NULL, row_num INTEGER NOT NULL, {', '.join(f'{c} VARCHAR' for c in DAY_COLUMNS + ['run_date'])},
     upload_id INTEGER, status VARCHAR NOT NULL CHECK (status IN ('unchecked', 'held', 'copy')), reason VARCHAR,
-    held_since TIMESTAMP)"""
+    held_since TIMESTAMP, city VARCHAR DEFAULT '')"""
 
 # r.birth_date and r.extract_date are dates in the core and text here, as in the days' CSVs.
 _ACCEPTED = """

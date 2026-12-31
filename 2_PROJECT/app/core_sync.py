@@ -22,7 +22,7 @@ for _m in (core_rules, db_init):   # db.py is not reloaded: it holds the connect
     importlib.reload(_m)
 import auth
 
-PREFILL_COLUMNS = ['patient_id', 'admission_id', 'birth_date', 'sex', 'region', 'coverage_type', 'facility_id',
+PREFILL_COLUMNS = ['patient_id', 'admission_id', 'birth_date', 'sex', 'region', 'city', 'coverage_type', 'facility_id',
                    'admission_type', 'extract_date']
 
 
@@ -206,12 +206,12 @@ def resolve(review_id, accept, use_row=None):
 def held_copies(upload_id, patient_id):
     """The held rows of an upload for a patient (the copies an in-file duplicate review chooses between)."""
     with session() as c:
-        return c.df('SELECT row_num, birth_date, sex, region, coverage_type, facility_id, admission_type '
+        return c.df('SELECT row_num, birth_date, sex, region, city, coverage_type, facility_id, admission_type '
                     "FROM held_rows WHERE upload_id = ? AND trim(patient_id) = ? AND status = 'held' "
                     'ORDER BY row_num', (upload_id, patient_id))
 
 
-# The app's day files keep their 8 columns (the pipeline outputs are fixed), so a prefilled CSV's admission_id
+# The app's day files have no admission_id (the pipeline outputs are fixed), so a prefilled CSV's admission_id
 # column is taken out of the copy the app saves. Rows are otherwise kept exactly as uploaded, malformed ones too.
 def without_admission_id(text):
     rows = list(csv.reader(io.StringIO(text)))

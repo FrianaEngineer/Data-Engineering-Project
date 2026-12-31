@@ -1,13 +1,13 @@
 # The worked-out columns of core.patient_master (one row per patient, db/*_schema.sql). The trusted details (birth_date,
 # sex, region, coverage_type) are written only by core_rules.py; this file fills in the rest from where each fact is kept:
-#   stays()   coverage periods, current stay and facility, admission totals: core.daily_rows and core.admissions
+#   stays()   the last city entered, coverage periods, current stay and facility, admission totals: core.daily_rows and core.admissions
 #   work()    open flags and the latest coverage case: the app's flags and coverage_cases
 # The core calls refresh() when it changes a patient; flags.py and coverage_cases.py call work() when they do. Only rows
 # whose values changed are written, and updated_at says when.
 from datetime import datetime
 import json
 
-STAYS = ['coverage_since', 'coverage_history', 'in_hospital', 'current_facility_id', 'current_admission_id',
+STAYS = ['city', 'coverage_since', 'coverage_history', 'in_hospital', 'current_facility_id', 'current_admission_id',
          'first_admit_date', 'last_admit_date', 'last_discharge_date', 'total_admissions', 'total_days_in_hospital',
          'last_seen_on']
 WORK = ['open_flags', 'last_coverage_case']
@@ -45,10 +45,11 @@ def _periods(seen):
 def stays(con, ids=None, now=None):
     where, params = _only(ids)
     trusted = dict(con.rows(f'SELECT patient_id, coverage_type FROM core.patient_master WHERE true{where}', params))
-    seen, visits = {p: [] for p in trusted}, {p: [] for p in trusted}
-    for pid, day, cov in con.rows('SELECT patient_id, extract_date, coverage_type FROM core.daily_rows '
+    seen, visits, city = {p: [] for p in trusted}, {p: [] for p in trusted}, {}
+    for pid, day, cov, lives_in in con.rows('SELECT patient_id, extract_date, coverage_type, city FROM core.daily_rows '
                                   f'WHERE true{where} ORDER BY extract_date', params):
         seen[pid].append((_day(day), cov))
+        city[pid] = lives_in or city.get(pid)
     for pid, *a in con.rows('SELECT patient_id, admission_id, facility_id, admit_date, discharge_date, length_of_stay '
                             f'FROM core.admissions WHERE true{where} ORDER BY admit_date, length(admission_id), admission_id', params):
         visits[pid].append(a)
@@ -60,6 +61,7 @@ def stays(con, ids=None, now=None):
         since = next((p['from'] for p in reversed(periods) if p['coverage_type'] == coverage), None)
         left = [_day(a[3]) for a in mine if a[3] is not None]
         found[pid] = {
+            'city': city.get(pid),
             'coverage_since': datetime.strptime(since, '%Y-%m-%d').date() if since else None,
             'coverage_history': json.dumps(periods), 'in_hospital': now_in is not None,
             'current_facility_id': now_in[1] if now_in else None, 'current_admission_id': now_in[0] if now_in else None,

@@ -17,7 +17,7 @@ QUERIES = dbmod.named_queries(dbmod.SQL_DIR / 'ingest_day.sql')
 INVARIANTS = dbmod.named_queries(dbmod.SQL_DIR / 'invariants.sql')
 
 REQUIRED = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'facility_id', 'admission_type', 'extract_date']
-OPTIONAL = ['admission_id']
+OPTIONAL = ['admission_id', 'city']
 # Column a rebuild adds to a stored day's rows: each one's place in the day's file (db_init.keep_released).
 ROW = '_row'
 PATIENT_ID = re.compile(r'P[0-9]{3,}')
@@ -140,7 +140,7 @@ def ingest_day(db, csv_text, file_name, actor, role, now=None, refresh=True):
             q(db, 'stage_row', **base, row=i, patient_id=r['patient_id'], admission_id=r.get('admission_id') or None,
               birth_date=_parse_date(r['birth_date']), sex=r['sex'], region=r['region'],
               coverage_type=r['coverage_type'], facility_id=r['facility_id'], admission_type=r['admission_type'],
-              run_date=entered[i] if ROW in r and i in entered else r.get('run_date') or None)
+              run_date=entered[i] if ROW in r and i in entered else r.get('run_date') or None, city=r.get('city') or '')
         _keep_rejected_values(db, u, day)
 
         # 2-6: rows that can't go in as they are.
@@ -192,10 +192,10 @@ def _keep_waiting(db, base):
 # The rows an upload still has waiting, back in the staging table, for a decision made later.
 def _stage_held(db, u):
     _staging(db)
-    for row, pid, birth, sex, region, coverage, fac, adm, run_date, day in q(db, 'upload_held', u=u).fetchall():
+    for row, pid, birth, sex, region, coverage, fac, adm, run_date, city, day in q(db, 'upload_held', u=u).fetchall():
         q(db, 'stage_row', u=u, d=_as_date(day), row=row, patient_id=pid.strip(), admission_id=None, birth_date=_parse_date(birth),
           sex=sex.strip(), region=region.strip(), coverage_type=coverage.strip(), facility_id=fac.strip(),
-          admission_type=adm.strip(), run_date=run_date)
+          admission_type=adm.strip(), run_date=run_date, city=city)
         q(db, 'set_disposition', u=u, row=row, disposition='held')
 
 

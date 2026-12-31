@@ -49,6 +49,8 @@ DAY_COLUMNS = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'fa
 # hospital), so a late entry has a run_date after its extract_date. Optional in a file (the pipeline
 # doesn't read it); saving a day fills it in, see _run_dates.
 RUN_DATE = 'run_date'
+# The city the patient lives in is optional too, and no pipeline rule or output uses it. It is stored with the row
+# (stored_rows.ENTERED_COLUMNS) and compared by duplicate_patients.py.
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS day_files(
@@ -118,6 +120,8 @@ def _make_schema(con):
     if con.has_table('daily_patients') and not con.has_column('daily_patients', RUN_DATE):
         con.execute(f'ALTER TABLE daily_patients ADD COLUMN {RUN_DATE} VARCHAR')
         con.execute(f'UPDATE daily_patients SET {RUN_DATE} = extract_date')
+    if con.has_table('daily_patients') and not con.has_column('daily_patients', 'city'):
+        con.execute("ALTER TABLE daily_patients ADD COLUMN city VARCHAR DEFAULT ''")
     storage_merge.merge_days(con)      # databases from before old versions moved into archived_days
     import db_init                     # held_rows, the core tables and the view over both
     try:
@@ -458,7 +462,7 @@ def _put(con, name, raw, source, action, keep_dates=False):
     con.execute('INSERT INTO day_files VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                 [name, day_number(name), date, len(df), sha(raw), raw, source, datetime.now()])
     storage_merge.remember_ids(con, [raw])
-    rows = df.reindex(columns=DAY_COLUMNS + [RUN_DATE]).fillna('')
+    rows = df.reindex(columns=stored_rows.ROW_COLUMNS).fillna('')
     stored_rows.hold_day(con, name, rows.values.tolist())
 
 

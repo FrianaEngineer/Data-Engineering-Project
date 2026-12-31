@@ -10,7 +10,7 @@ import json
 
 import pandas as pd
 
-from stored_rows import DAY_COLUMNS
+from stored_rows import ENTERED_COLUMNS
 
 
 class Part:
@@ -27,7 +27,7 @@ class Part:
     def read(self, source):
         """(rows, malformed), as daily_inputs.read_source gives them; each row keeps its place in the whole day."""
         d = self.days[source]
-        return pd.DataFrame(d['rows'], columns=DAY_COLUMNS, index=d['index'], dtype=str), d['malformed']
+        return pd.DataFrame(d['rows'], columns=ENTERED_COLUMNS, index=d['index'], dtype=str), d['malformed']
 
     def width(self, source):
         """How many columns the day's header has, which a malformed row's message names."""

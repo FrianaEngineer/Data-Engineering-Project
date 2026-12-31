@@ -22,6 +22,12 @@ __pycache__/
 *.csv
 *.json
 *.sql
+# ...except the ones that create and load the database
+!2_PROJECT/db/*.sql
+# ...and the input files the pipeline reads but does not make
+!2_PROJECT/data/bronze/facilities.csv
+!2_PROJECT/data/fixtures/baseline_admissions.csv
+!2_PROJECT/engineering/contracts/data_contract.json
 outputs/
 test_files/
 docs/

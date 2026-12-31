@@ -63,10 +63,26 @@ def _empty(db):
         db.execute(f'ALTER SEQUENCE core.{s} RESTART')
 
 
+# A database from before the city column gets it, blank, at the end of the three tables that hold it.
+def _add_city(db):
+    old = [(s, t) for s, t in ((None, 'held_rows'), ('core', 'daily_rows'), ('core', 'patient_master'))
+           if db.has_table(t, schema=s) and 'city' not in db.columns(f'{s}.{t}' if s else t)]
+    if not old:
+        return
+    with db.transaction():
+        for schema, t in old:
+            blank = '' if t == 'patient_master' else " DEFAULT ''"
+            db.execute(f"ALTER TABLE {schema + '.' if schema else ''}{t} ADD COLUMN IF NOT EXISTS city VARCHAR{blank}")
+        if _in_core(db, 'patient_master'):
+            db.script(dbmod.SQL_DIR / 'views.sql')
+            stored_rows.make_view(db)
+
+
 # Make held_rows, the core tables and the stored_rows view in a database that hasn't got them (daily_inputs._make_schema
 # calls this). A database from before them is brought up to date once, in one transaction: its rows go to held_rows from
 # daily_patients (the table every row was in before), and the core is built again from the latest released run, as every pipeline run does.
 def prepare(db):
+    _add_city(db)
     ready = lambda: _in_core(db, 'patient_master') and db.has_table('stored_rows')
     if ready():
         return

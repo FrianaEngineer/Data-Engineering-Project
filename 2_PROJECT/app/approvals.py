@@ -16,7 +16,7 @@ import json, re
 import pandas as pd
 
 import store
-from store import DAY_COLUMNS, parse_csv, batch_date
+from store import ENTERED_COLUMNS, parse_csv, batch_date
 import auth
 import coverage_cases
 
@@ -37,19 +37,19 @@ def _norm(v):
     return '' if v is None else str(v).strip()
 
 
-# A day's stored rows as (values, run_date), values in DAY_COLUMNS order.
+# A day's stored rows as (values, run_date), values in ENTERED_COLUMNS order.
 def _stored(con, name):
-    rows = con.execute(f'SELECT {", ".join(DAY_COLUMNS)}, run_date FROM stored_rows WHERE file_name = ? '
+    rows = con.execute(f'SELECT {", ".join(ENTERED_COLUMNS)}, run_date FROM stored_rows WHERE file_name = ? '
                        'ORDER BY row_num', [name]).fetchall()
     return [(tuple(_norm(v) for v in r[:-1]), _norm(r[-1])) for r in rows]
 
 
 def _incoming(raw, keep_dates=False):
     df, _ = parse_csv(raw)
-    rows = df.reindex(columns=DAY_COLUMNS + ['run_date']).fillna('')
+    rows = df.reindex(columns=ENTERED_COLUMNS + ['run_date']).fillna('')
     out = [(tuple(_norm(v) for v in r[:-1]), _norm(r[-1])) for r in rows.values.tolist()]
     # An archived day is restored with its rows' own dates (no run_date: entered on the date they describe).
-    return [(v, d or (v[DAY_COLUMNS.index('extract_date')] if keep_dates else '')) for v, d in out]
+    return [(v, d or (v[ENTERED_COLUMNS.index('extract_date')] if keep_dates else '')) for v, d in out]
 
 
 def _locked(rows):
@@ -81,7 +81,7 @@ def _archived(con, archive_id):
 # (on no earlier day), and what is kept of them is copies as stored, unchanged. Removing such a copy fixes the
 # duplicate without changing anything anyone relied on. A patient with earlier days still needs approval.
 def _free_copies(con, date, before, after):
-    i = DAY_COLUMNS.index('patient_id')
+    i = ENTERED_COLUMNS.index('patient_id')
     free = set()
     for pid, n in Counter(v[i] for v, _ in before).items():
         if n < 2 or not pid:
@@ -105,7 +105,7 @@ def _scope(con, kind, p):
         after = _incoming(p['raw'])
         dates = {day[0], batch_date(parse_csv(p['raw'])[0])}
         free = _free_copies(con, day[0], before, after)
-        locked = [(v, d) for v, d in _locked(before) if v[DAY_COLUMNS.index('patient_id')] not in free]
+        locked = [(v, d) for v, d in _locked(before) if v[ENTERED_COLUMNS.index('patient_id')] not in free]
         return dates, {p['name']: day[1]}, not _keeps(locked, after), before, after
     if kind == 'save_day':
         plan = store.plan_day(p['date'])
@@ -304,12 +304,12 @@ def preview(r):
     return row_changes([v for v, _ in before], [v for v, _ in after])
 
 
-# Rows (value tuples in DAY_COLUMNS order) that are in before but not after ('removed') and the other way
-# round ('added'), as a DataFrame with a change column then DAY_COLUMNS.
+# Rows (value tuples in ENTERED_COLUMNS order) that are in before but not after ('removed') and the other way
+# round ('added'), as a DataFrame with a change column then ENTERED_COLUMNS.
 def row_changes(before, after):
     old, new = Counter(before), Counter(after)
     rows = [('removed', v) for v in (old - new).elements()] + [('added', v) for v in (new - old).elements()]
-    df = pd.DataFrame([[c, *v] for c, v in rows], columns=['change'] + DAY_COLUMNS)
+    df = pd.DataFrame([[c, *v] for c, v in rows], columns=['change'] + ENTERED_COLUMNS)
     return df.sort_values(['patient_id', 'change'], ascending=[True, False], kind='stable').reset_index(drop=True)
 
 
@@ -329,9 +329,9 @@ def edit_preview(name, raw):
 def field_diff(df):
     if df is None or df.empty:
         return []
-    cols = [c for c in DAY_COLUMNS if c != 'patient_id']
-    removed = {p: g[DAY_COLUMNS].to_dict('records') for p, g in df[df['change'] == 'removed'].groupby('patient_id', sort=False)}
-    added = {p: g[DAY_COLUMNS].to_dict('records') for p, g in df[df['change'] == 'added'].groupby('patient_id', sort=False)}
+    cols = [c for c in ENTERED_COLUMNS if c != 'patient_id']
+    removed = {p: g[ENTERED_COLUMNS].to_dict('records') for p, g in df[df['change'] == 'removed'].groupby('patient_id', sort=False)}
+    added = {p: g[ENTERED_COLUMNS].to_dict('records') for p, g in df[df['change'] == 'added'].groupby('patient_id', sort=False)}
     whole = lambda r: ' · '.join(str(r[c]) for c in cols if str(r[c]).strip())
     out = []
     for pid in list(dict.fromkeys([*removed, *added])):

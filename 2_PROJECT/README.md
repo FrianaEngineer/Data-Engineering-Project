@@ -160,6 +160,8 @@ engineering/
   stored_rows.py        held_rows and the stored_rows view: each stored row is kept in one place
   core_rules.py, core_sync.py  The core tables: their rules, and rebuilding them after a released run
   patient_master.py     Works out the one row per patient
+  duplicate_patients.py Scores pairs of patient IDs that may be one person, and keeps what a reviewer decided
+  cities.py, add_city.py  The cities the app offers, and adding made-up ones to older daily files
   recent_cache.py       The last 7 days with data, kept in Redis
   quick_check.py        Checks only patients with a new or edited row; the full run stays the default
   storage_merge.py      Brings a database from before the storage redesign up to date
@@ -364,6 +366,32 @@ The tab also shows the medallion **review queue** (`data/gold/review_queue.csv`)
 the raw contents of `outputs/quarantine.csv`, `outputs/human_review.csv`, `data/silver/quarantine.csv` and
 `data/gold/scd2_coverage_history_quarantine.csv`.
 
+#### Possible duplicate patients
+
+The rules above catch one patient ID used for two people. This check looks for the opposite: one person registered under
+two IDs (`engineering/duplicate_patients.py`). Each patient in `core.patient_master` is compared with every patient
+registered before them, and each matching detail adds points. A blank never matches.
+
+| Detail | Points |
+|---|---|
+| Birth date | 50 |
+| Sex | 20 |
+| Region, city, insurance | 10 each |
+
+| Score | Result |
+|---|---|
+| 85 or more | High priority |
+| 60 to 84 | Possible |
+| Below 60 | Unlikely, not shown |
+
+- A pair can only reach 60 when the birth dates match: everything else adds up to 50. So a mistyped birth date hides
+  a duplicate. Change `POINTS`, `HIGH` and `POSSIBLE` in that file after testing.
+- **A score of 100 is not proof.** Two people can share all of these details, so nothing is merged, held or blocked.
+- Pairs are listed at the bottom of **Rows to review**. The Receptionist or Admin records *Same person* or *Different
+  people* and what they checked. *Different people* comes back only if the pair's score rises. *Same person* stays
+  listed until the day files use one ID.
+- While a new patient is being entered, the page also warns if they look like a patient already on record.
+
 ### 6. Make corrections
 
 1. On an issue card, turn on **Edit dayN_patients.csv**. The day opens in an editor; the affected patient's rows
@@ -423,6 +451,16 @@ Each daily file is a CSV with a header row and one row per patient in hospital t
 **Optional column:** `run_date` (`YYYY-MM-DD`, when the row was entered). If left out, the app fills it in on save.
 The pipeline does not read it.
 
+**Optional column:** `city`, after `region`. The app offers a list of real cities (`engineering/cities.py`), but any text
+is accepted, and blank never holds a row. It goes to `core.patient_master.city` (the last city entered) and is used to
+find [possible duplicate patients](#possible-duplicate-patients). The cities in the sample data are made up. To add
+them to files saved before this column existed (a city already there is kept):
+
+```bash
+uv run python 2_PROJECT/engineering/add_city.py FILE.csv        # CSVs on disk, changed in place
+uv run python 2_PROJECT/engineering/add_city.py --database      # every stored day; then run the pipeline
+```
+
 Other notes:
 
 - Files are read as UTF-8 (a byte-order mark is accepted).
@@ -434,9 +472,9 @@ Other notes:
 Synthetic example:
 
 ```csv
-patient_id,birth_date,sex,region,coverage_type,facility_id,admission_type,extract_date
-P004,1949-03-22,M,Midwest,Medicare,F003,Emergency,2026-10-24
-P006,1940-11-05,M,Midwest,Medicare,F003,Elective,2026-10-24
+patient_id,birth_date,sex,region,city,coverage_type,facility_id,admission_type,extract_date
+P004,1949-03-22,M,Midwest,Minneapolis,Medicare,F003,Emergency,2026-10-24
+P006,1940-11-05,M,Midwest,Columbus,Medicare,F003,Elective,2026-10-24
 ```
 
 Sample day files: `data/fixtures/day24_patients.csv`, `data/fixtures/day25_patients.csv`, and the January set in
@@ -610,7 +648,7 @@ On DuckDB the core tables are in the app's own `data/warehouse.duckdb`.
 | `db/invariants.sql` | Checks run before every upload commits. On DuckDB they stand in for the Postgres-only constraints |
 
 **The master patient table** (`core.patient_master`, `engineering/patient_master.py`) has one row per patient: the trusted
-details (birth date, sex, region, current coverage), and what follows from the other tables: coverage periods, where the
+details (birth date, sex, region, city, current coverage), and what follows from the other tables: coverage periods, where the
 patient is now, first, last and total admissions, days in hospital, last day seen, open flags and the state of the latest
 coverage case. It is worked out again whenever one of those changes. `updated_at` is when the patient last changed.
 *Ask the data* uses only the trusted details, since the totals cover all dates and not the period chosen on the page.

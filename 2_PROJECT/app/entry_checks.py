@@ -17,7 +17,7 @@ from store import ROOT
 sys.path.insert(0, str(ROOT / 'engineering'))
 import core_rules, dates
 
-DETAIL_COLUMNS = ['birth_date', 'sex', 'region', 'coverage_type', 'facility_id', 'admission_type']
+DETAIL_COLUMNS = ['birth_date', 'sex', 'region', 'city', 'coverage_type', 'facility_id', 'admission_type']
 IDENTITY = ('birth_date', 'sex')
 LABEL = {'birth_date': 'birth date', 'sex': 'sex'}
 

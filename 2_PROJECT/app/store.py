@@ -10,6 +10,7 @@
 #                   (coverage_cases.py, coverage_forms.py). pdf_source says whether the form was filled in on the
 #                   page ('filled') or uploaded as a PDF ('uploaded')
 #   notifications   messages to the people working on a case
+#   duplicate_reviews  what a person decided about two patient IDs that may be one person (duplicate_patients.py)
 #   change_requests maker/checker requests to change roster rows entered before today (see approvals.py)
 # Tables from before the merge (flag_events, coverage_forms and others) are copied in once: storage_merge.py.
 from pathlib import Path
@@ -19,12 +20,13 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'engineering'))
-import daily_inputs, patient_master, recent_cache, storage_limits, storage_merge
+import daily_inputs, duplicate_patients, patient_master, recent_cache, storage_limits, storage_merge
 # Streamlit only reloads edited modules inside app/, so pick up edits to engineering/daily_inputs.py here.
 importlib.reload(daily_inputs)
 from daily_inputs import (DAY_COLUMNS, DB_PATH, day_number, files_by_date, plan_day, archive_day, restore_day,
                           archived, versions, has_day,
                           confirm_readmission, confirmed_readmissions)
+from stored_rows import ENTERED_COLUMNS
 from patient_checks import MISSING, as_text, batch_date, parse_text as parse_csv
 from dates import normalize_csv as normalize_dates   # any readable date -> stored YYYY-MM-DD
 
@@ -49,6 +51,7 @@ CREATE TABLE IF NOT EXISTS change_requests(
     request_id VARCHAR PRIMARY KEY, kind VARCHAR, summary VARCHAR, payload VARCHAR, dates VARCHAR, base VARCHAR,
     requested_by VARCHAR, requested_name VARCHAR, requested_role VARCHAR, requested_at TIMESTAMP, status VARCHAR,
     decided_by VARCHAR, decided_name VARCHAR, decided_role VARCHAR, decided_at TIMESTAMP, note VARCHAR);
+{duplicate_patients.TABLE};
 CREATE TABLE IF NOT EXISTS pipeline_runs(
     run_id VARCHAR PRIMARY KEY, started_at TIMESTAMP, status VARCHAR, released BOOLEAN, record VARCHAR,
     {storage_merge.columns_sql(storage_merge.RUN_COLUMNS)});

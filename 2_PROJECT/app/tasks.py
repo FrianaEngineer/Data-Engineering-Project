@@ -17,8 +17,9 @@ def _task(kind, label, title, button, target, pick=None):
 
 # user: {username, role}; can: permission -> bool; status: the latest run's status (or None); found: the run's
 # issues (issues.build); flags_df: flags.all_flags(); requests_df: approvals.requests(); decidable: request ids
-# this user may approve; cases_df: coverage_cases.cases(); days: stored batch dates; today: 'YYYY-MM-DD'.
-def home_tasks(user, can, status, found, flags_df, requests_df, decidable, cases_df, days, today):
+# this user may approve; duplicates: pairs of patient IDs to check
+# (duplicate_patients.pairs, the open ones); cases_df: coverage_cases.cases(); days: stored batch dates; today: 'YYYY-MM-DD'.
+def home_tasks(user, can, status, found, flags_df, requests_df, decidable, cases_df, days, today, duplicates=()):
     me, out = user['username'], []
     if can('cases.resubmit') and len(cases_df):
         back = cases_df[(cases_df['status'] == 'returned') & (cases_df['submitted_by'] == me)]
@@ -46,6 +47,12 @@ def home_tasks(user, can, status, found, flags_df, requests_df, decidable, cases
         readmits = [i for i in found if i['rule'] == 're-added' and i['patient_id'] != 'whole day']
         out += [_task('wait', 'Waiting for you', f'Confirm {i["patient_id"]}\'s readmission on {i["date"]}', 'Review',
                       'issues', i['patient_id']) for i in readmits]
+    if can('daily.edit') and duplicates:
+        first, high = duplicates[0], sum(d['level'] == 'high' for d in duplicates)
+        out.append(_task('wait' if high else 'info', 'High priority' if high else 'Needs a check',
+                         f'{len(duplicates)} possible duplicate patient(s) to check ({first["new_id"]} and '
+                         f'{first["existing_id"]}, score {first["score"]}' + (', …' if len(duplicates) > 1 else '') + ')',
+                         'Check duplicates', 'issues'))
     if can('flags.resolve') and len(flags_df):
         waiting = flags_df[flags_df['status'] == 'needs_review']
         if len(waiting):

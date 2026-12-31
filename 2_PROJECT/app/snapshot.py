@@ -116,6 +116,7 @@ def build(date, run, facility_names):
             'Age': age,
             'Coverage': values['coverage_type'] or '—',
             'Region': values['region'] or '—',
+            'City': values.get('city') or '—',
             'Facility': facility_names.get(values['facility_id'], values['facility_id'] or '—'),
             'Admission type': values['admission_type'] or '—',
             'Previous admissions': len(earlier),

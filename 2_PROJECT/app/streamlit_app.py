@@ -29,7 +29,9 @@ import importlib
 for module in (period, store, issues, snapshot, events, changes, coverage_forms, change_form, flags, gates, pipeline, auth,
                core_sync, approvals, coverage_cases, tasks, ui, entry_checks, ask, brain):
     importlib.reload(module)
-from store import ROOT, DAY_COLUMNS, MISSING, as_text
+from store import ROOT, DAY_COLUMNS, ENTERED_COLUMNS, MISSING, as_text
+from cities import ALL_CITIES
+import duplicate_patients
 
 st.set_page_config(page_title='Patient Pipeline', page_icon='🏥', layout='wide')
 ui.inject()
@@ -215,7 +217,7 @@ def facility_ids():
 # Dropdowns for the coded columns, keeping any value already in the file so nothing is hidden.
 def column_config(df):
     cfg = {}
-    for c, opts in dict(ALLOWED, facility_id=facility_ids()).items():
+    for c, opts in dict(ALLOWED, city=ALL_CITIES, facility_id=facility_ids()).items():
         if c in df.columns:
             extra = sorted({v for v in df[c].dropna() if v and v not in opts})
             cfg[c] = st.column_config.SelectboxColumn(c, options=opts + extra)
@@ -241,6 +243,8 @@ def day_editor(name, key, add_columns=(), mark=None, source='edited in app', onl
     for c in add_columns:
         if c not in full.columns:
             full[c] = ''
+    if 'city' not in full.columns and 'region' in full.columns:      # a day from before city was recorded
+        full.insert(full.columns.get_loc('region') + 1, 'city', '')
     mine = full['patient_id'].fillna('').str.strip() == only if only and 'patient_id' in full.columns else None
     df = full[mine].copy() if mine is not None else full.copy()
     flag, drop = '⚠ needs fixing', 'delete'
@@ -417,9 +421,9 @@ def day_table(date, key, prev=None, prev_label='', default_prefill=True):
     skey = f'{key}_{date}_{pick[:4]}'
     if f'{skey}_base' not in st.session_state:
         if prev is not None and pick.startswith('Copy'):
-            base = prev.reindex(columns=DAY_COLUMNS).fillna('')
+            base = prev.reindex(columns=ENTERED_COLUMNS).fillna('')
         else:
-            base = pd.DataFrame(columns=DAY_COLUMNS)
+            base = pd.DataFrame(columns=ENTERED_COLUMNS)
         base['extract_date'] = pd.Timestamp(date).date().isoformat()
         st.session_state[f'{skey}_base'] = ui.to_entry(base).reset_index(drop=True)
     if prev is not None and pick.startswith('Copy'):
@@ -445,9 +449,20 @@ def day_table(date, key, prev=None, prev_label='', default_prefill=True):
     for c in conflicts:
         c['pos'] = positions[c['pos']]      # back to the row's place in the table
     identity_gate(conflicts, f'{skey}_gate', lambda ids: _fix_entry_row(skey, ekey, ids), df['patient_id'])
+    likely_duplicates(df, records)
     df.attrs['bad_dates'] = wrong
     df.attrs['blocked'] = wrong + [c['patient_id'] for c in conflicts]
     return df
+
+
+# A new patient ID whose details look like a patient already on record: said while the row is being entered, when it is
+# easiest to put right. It never blocks Save, because two people can share every detail.
+def likely_duplicates(df, records):
+    found = duplicate_patients.check_new(store.connect, df.to_dict('records'), records)
+    if found:
+        st.warning('**Possibly already a patient.** Check these before saving. If it is the same person, use their existing '
+                   'patient ID. If not, save as usual.\n\n'
+                   + '\n'.join(f'- {duplicate_patients.sentence(p)}' for p in found))
 
 
 # The table as the person sees it now: the stored base plus the edits the editor holds (st.data_editor state).
@@ -988,6 +1003,72 @@ def core_reviews():
                     st.rerun()
 
 
+# Pairs of patient IDs that may be one person (engineering/duplicate_patients.py), for a person to decide. Nothing is
+# merged or held: saying "same person" keeps the pair listed until the day files use one ID.
+def duplicate_review():
+    every = CTX['duplicates']
+    if not every:
+        return
+    waiting, confirmed, apart = ([p for p in every if p['status'] == s] for s in duplicate_patients.STATUSES)
+    with st.container(border=True, key='card_duplicates'):
+        st.markdown(f'### Possible duplicate patients ({len(waiting)})')
+        points = ', '.join(f'{duplicate_patients.LABEL[f]} {n}' for f, n in duplicate_patients.POINTS.items())
+        st.caption(f'Two patient IDs that may be the same person, whatever the dates above. Points for each matching detail: {points}. '
+                   f'{duplicate_patients.HIGH} or more is high priority, {duplicate_patients.POSSIBLE} or more is possible. '
+                   'Even a score of 100 is not proof: two people can share all of these details.')
+        if waiting:
+            ui.show([{'New patient': p['new_id'], 'Existing patient': p['existing_id'], 'Score': p['score'],
+                      'Priority': duplicate_patients.LEVELS[p['level']], 'Same': duplicate_patients.words(p['same']),
+                      'Different': duplicate_patients.words(p['different']) or '—'} for p in waiting])
+        else:
+            st.success('No pairs waiting for a decision.')
+        if waiting and auth.can('daily.edit'):
+            _decide_duplicate(waiting)
+        if confirmed:
+            st.markdown('**Confirmed as the same person, still to correct**')
+            st.caption('Change the wrong patient ID to the right one in the day files (Daily patients). The pair leaves this '
+                       'list once the pipeline has run and only one ID is left.')
+            _decided_duplicates(confirmed, 'same')
+        if apart:
+            with st.expander(f'Checked: different people ({len(apart)})'):
+                _decided_duplicates(apart, 'apart')
+
+
+# The list is part of the key: once a pair leaves it the browser would go on showing that pair's name over the next
+# pair's details, so a changed list gets a new picker. The same for the picker in _decided_duplicates.
+def _decide_duplicate(waiting):
+    by_key = {f'{p["new_id"]}|{p["existing_id"]}': p for p in waiting}
+    k = st.selectbox('Pair to check', list(by_key), key=f'dup_pick_{",".join(by_key)}', format_func=lambda k: (
+        f'{by_key[k]["new_id"]} and {by_key[k]["existing_id"]} · score {by_key[k]["score"]}'))
+    p = by_key[k]
+    ui.show([{'Detail': duplicate_patients.LABEL[f].capitalize(), p['new_id']: dates.shown(p['new'][f]) or '—',
+              p['existing_id']: dates.shown(p['existing'][f]) or '—', 'Points': n if f in p['same'] else 0}
+             for f, n in duplicate_patients.POINTS.items()])
+    note = st.text_input('What did you check?', key=f'dup_note_{k}', placeholder='e.g. called the patient, compared ID cards')
+    c = st.columns(2)
+    for col, decision, text in ((c[0], 'same_person', 'Same person'), (c[1], 'different_people', 'Different people')):
+        if col.button(text, key=f'dup_{decision}', width='stretch', disabled=not note.strip()):
+            auth.require('daily.edit')
+            with store.connect() as con:
+                duplicate_patients.decide(con, p, decision, note, auth.user())
+            flash(f'{p["new_id"]} and {p["existing_id"]}: saved as {text.lower()}.')
+            st.rerun()
+
+
+def _decided_duplicates(pairs, key):
+    ui.show([{'Patients': f'{p["new_id"]} and {p["existing_id"]}', 'Score': p['score'], 'Checked': p['review']['note'],
+              'By': p['review']['decided_name'], 'When': str(p['review']['decided_at'])[:16]} for p in pairs])
+    if auth.can('daily.edit'):
+        names = {f'{p["new_id"]} and {p["existing_id"]}': p for p in pairs}
+        c = st.columns([3, 1], vertical_alignment='bottom')
+        pick = c[0].selectbox('Change a decision', list(names), key=f'dup_undo_pick_{key}_{",".join(names)}')
+        if c[1].button('Check again', key=f'dup_undo_{key}', width='stretch'):
+            auth.require('daily.edit')
+            with store.connect() as con:
+                duplicate_patients.reopen(con, names[pick], auth.user())
+            st.rerun()
+
+
 def core_build():
     with st.spinner('Replaying the released days…'):
         try:
@@ -1179,7 +1260,7 @@ def _fix_csv_row(fkey, ids):
 # with any error, or a row whose details don't match its patient ID's record, can't be saved, so the pipeline
 # can't run on it; a mismatch can be fixed here (new patient ID, or the record's details).
 def csv_upload():
-    ups = st.file_uploader('Day files, one per day (CSV with ' + ', '.join(DAY_COLUMNS) + '; run_date optional, '
+    ups = st.file_uploader('Day files, one per day (CSV with ' + ', '.join(DAY_COLUMNS) + '; city and run_date optional, '
                            'today if left out). Pick several files to add several days at once.',
                            type='csv', accept_multiple_files=True, key='add_upload')
     texts, source, opts, names, blocked = {}, {}, {}, {}, []
@@ -1859,7 +1940,7 @@ def day_changes(run, date, start=None):
     held = {(r['batch_date'], r['patient_id']): r['reason'] for r in run['review'].get('held_rows', [])}
 
     def with_change(rows, on):
-        data = rows[[c for c in DAY_COLUMNS + ['run_date'] if c in rows.columns]].copy()
+        data = rows[[c for c in ENTERED_COLUMNS + ['run_date'] if c in rows.columns]].copy()
         data.insert(0, 'change', ['; '.join(change.get((day, p), []) + ([f'⛔ Held: {snapshot.label(held[(d, p)])}']
                                                                     if (d, p) in held else []))
                                   for day, d, p in zip(on, rows['batch_date'], rows['patient_id'].fillna(''))])
@@ -1920,6 +2001,7 @@ def page_issues():
         if auth.can('run.status'):
             run_status(run)
         rows_to_review(run)
+    duplicate_review()
     core_reviews()
 
 
@@ -3203,10 +3285,16 @@ def context():
     decidable = [r['request_id'] for r in reqs[reqs['status'] == 'pending'].to_dict('records') if approvals.can_decide(r, me)]
     cases = coverage_cases.cases() if auth.can('cases.view') else pd.DataFrame(columns=['status', 'submitted_by', 'case_id'])
     days = store.list_days()['batch_date'].tolist()
+    pairs = []
+    if auth.can('issues.view'):
+        with store.connect() as con:
+            pairs = duplicate_patients.pairs(con)
+    waiting = [p for p in pairs if p['status'] == 'open']
     todo = tasks.home_tasks(me, auth.can, run['status'] if run else None, found, flags_df, reqs, decidable, cases, days,
-                            approvals.today())
+                            approvals.today(), waiting)
     core = core_sync.status()
     return {'run': run, 'period': current_period(), 'found': found, 'flags': flags_df, 'decidable': decidable, 'cases': cases, 'tasks': todo,
+            'duplicates': pairs, 'duplicates_open': len(waiting),
             'core_reviews': len(core['reviews']) if core.get('ready') else 0}
 
 
@@ -3523,7 +3611,7 @@ ME = auth.user()
 store.keep_limits()
 CTX = context()
 COUNTS = {'home': len(CTX['tasks']), 'approvals': len(CTX['decidable']),
-          'issues': len(CTX['found']) + CTX['core_reviews']}
+          'issues': len(CTX['found']) + CTX['core_reviews'] + CTX['duplicates_open']}
 if len(CTX['cases']):
     COUNTS['cases'] = (int((CTX['cases']['status'] == 'awaiting_verification').sum()) if auth.can('cases.verify') else
                        int(((CTX['cases']['status'] == 'returned') & (CTX['cases']['submitted_by'] == ME['username'])).sum())

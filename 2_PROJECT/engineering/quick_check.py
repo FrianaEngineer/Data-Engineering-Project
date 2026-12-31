@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'engineering'), str(ROOT)]
 import daily_inputs
 from patient_checks import MISSING, as_text, parse_text
-from stored_rows import DAY_COLUMNS
+from stored_rows import DAY_COLUMNS, ENTERED_COLUMNS
 
 BRONZE_FILES = ['outputs/quarantine.csv', 'outputs/human_review.csv', 'outputs/patient_change_history.csv',
                 'outputs/decision_ready_admissions.csv', 'outputs/incremental_result.json',
@@ -84,7 +84,7 @@ def _patients(text):
     left out. A row with no patient_id also has its place in the day, which its message names."""
     rows, malformed = parse_text(text)
     out = {}
-    for n, r in enumerate(rows.reindex(columns=DAY_COLUMNS).fillna('').values.tolist()):
+    for n, r in enumerate(rows.reindex(columns=ENTERED_COLUMNS).fillna('').values.tolist()):
         pid = _pid(r[0])
         out.setdefault(pid, []).append(('row', *([n] if pid == BLANK else []), *r))
     for fields in malformed:
@@ -114,13 +114,13 @@ def _day_rows(con, date):
     import recent_cache
     cached = recent_cache.rows(date, date)
     if cached is not None:
-        return cached[['row_num', *DAY_COLUMNS]].values.tolist()
-    return con.rows(f'SELECT row_num, {", ".join(DAY_COLUMNS)} FROM stored_rows WHERE batch_date = ? ORDER BY row_num', [date])
+        return cached[['row_num', *ENTERED_COLUMNS]].values.tolist()
+    return con.rows(f'SELECT row_num, {", ".join(ENTERED_COLUMNS)} FROM stored_rows WHERE batch_date = ? ORDER BY row_num', [date])
 
 
 def _rows_of(con, patients):
     """Every stored row of these patients: the ones the core accepted, and the held ones."""
-    cols, out = f'file_name, row_num, {", ".join(DAY_COLUMNS)}', []
+    cols, out = f'file_name, row_num, {", ".join(ENTERED_COLUMNS)}', []
     named = sorted(p for p in patients if p != BLANK)
     for i in range(0, len(named), 500):
         some = named[i:i + 500]
@@ -247,7 +247,7 @@ def _run_rules(script, p, work):
         'out': str(work), 'pairs': [[src(a), src(b)] for a, b in pairs],
         'days': [{'source': src(n), 'date': name_date[n], 'index': [k - 1 for k, _ in mine.get(n, [])],
                   'rows': [v for _, v in mine.get(n, [])], 'malformed': bad.get(n, []),
-                  'width': p['width'].get(n, len(DAY_COLUMNS))} for n in used],
+                  'width': p['width'].get(n, len(ENTERED_COLUMNS))} for n in used],
         **{k: p[k] for k in ('confirmed', 'unverified', 'accepted', 'verified')}}))
     argv, sys.argv = sys.argv, [str(script), '--only', str(work / 'part.json')]
     try:
@@ -288,7 +288,7 @@ def bronze(p, root, work):
     held = set(zip(quarantine['source_file'], quarantine['patient_id'])) if len(quarantine) else set()
     last_file, last_date, _ = p['days'][-1]
     raw = pd.DataFrame([r[2:] + [src(r[0]), daily_inputs.day_number(r[0])] for r in p['rows']],
-                       columns=DAY_COLUMNS + ['source_file', 'day'])
+                       columns=ENTERED_COLUMNS + ['source_file', 'day'])
     old_patients, old_stays = (_csv(root / f'data/bronze/{n}.csv') for n in ('patients', 'admissions'))
     was = json.loads((root / 'outputs/patient_tracking_summary.json').read_text())['summary']
     patients, stays, held_stays = old_patients.iloc[:0], old_stays.iloc[:0], []
@@ -335,7 +335,7 @@ def bronze(p, root, work):
         'decision_ready_rows': int(released),
         'bronze': {'patients': len(patients), 'admissions': len(stays), 'still_in_hospital': int((stays['discharge_date'] == '').sum())}}
     ready_columns = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'extract_date']
-    ready = pd.DataFrame([r[1:] for r in p['last_rows']], columns=DAY_COLUMNS)[ready_columns]
+    ready = pd.DataFrame([r[1:] for r in p['last_rows']], columns=ENTERED_COLUMNS)[ready_columns]
     ready = ready[[_pid(k) != BLANK and (src(last_file), k) not in held_apart for k in ready['patient_id']]].sort_values('patient_id')
 
     # Everything is worked out before the first file is written.
