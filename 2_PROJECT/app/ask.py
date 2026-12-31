@@ -21,7 +21,7 @@ ADM_COLS = ['admission_id', 'patient_id', 'facility_id', 'admit_date', 'admissio
 
 # The core tables, read in a transaction that is always rolled back (as page_query does), so nothing can change.
 # Returns {'adm', 'pat', 'fac', 'run'}, or None when the core isn't there yet. Coverage at admit is matched on patient
-# and admit date: gold numbers its admissions separately, so an admission_id can be a different visit there.
+# and admit date: the core can have one stay where gold has two, so an admission_id alone doesn't always find the visit.
 def released():
     try:
         with store.connect() as con:

@@ -202,6 +202,17 @@ ORDER BY s.row_num;
 -- name: next_admission_number
 SELECT COALESCE(max(CAST(substr(admission_id, 2) AS INTEGER)), 0) + 1 FROM core.admissions;
 
+-- The number the released run gave the patient's stay that covers :d, unless another core admission already has it. The
+-- gold table's dates are text (YYYY-MM-DD), with discharge_date blank for a stay that is still open.
+-- name: released_number
+SELECT g.admission_id FROM gold_decision_ready_admissions g
+WHERE g.patient_id = :patient_id AND CAST(g.admit_date AS VARCHAR) <= :d
+  AND (COALESCE(CAST(g.discharge_date AS VARCHAR), '') = '' OR CAST(g.discharge_date AS VARCHAR) >= :d)
+  AND NOT EXISTS (SELECT 1 FROM core.admissions a WHERE a.admission_id = g.admission_id);
+
+-- name: last_released_number
+SELECT COALESCE(max(CAST(substr(admission_id, 2) AS INTEGER)), 0) FROM gold_decision_ready_admissions;
+
 -- Last day the admission's patient was in a daily file before :before (NULL for a seeded admission with no
 -- daily rows yet; core_rules.py then uses the day before, never earlier than admit_date).
 -- name: last_seen

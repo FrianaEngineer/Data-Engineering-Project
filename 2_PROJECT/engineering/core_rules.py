@@ -218,7 +218,7 @@ def _place(db, base, result, row_num, pid, fac, adm_type, open_id, open_fac, ope
             left = _last_seen(db, open_id, open_admit, day)
             q(db, 'close_admission', a=open_id, discharge_date=left)
             q(db, 'log_event', **ev, a=open_id, facility_id=open_fac, event='transferred_out', on=left)
-        admission = _next_admission(db)
+        admission = _next_admission(db, pid, day)
         q(db, 'open_admission', **ev, a=admission, facility_id=fac, admission_type=adm_type)
         q(db, 'log_event', **ev, a=admission, facility_id=fac,
           event='transferred_in' if open_id else 'admitted', on=day)
@@ -228,8 +228,16 @@ def _place(db, base, result, row_num, pid, fac, adm_type, open_id, open_fac, ope
     return admission
 
 
-def _next_admission(db):
-    return f"A{db.one(QUERIES['next_admission_number']):03d}"
+# The number for a stay the patient starts on day: the one the released run gave it, so the files and the core call the
+# same stay the same. A stay that run doesn't have gets a number neither side has used.
+def _next_admission(db, pid, day):
+    n = db.one(QUERIES['next_admission_number'])
+    if db.has_table('gold_decision_ready_admissions'):
+        found = q(db, 'released_number', patient_id=pid, d=str(day)).fetchone()
+        if found:
+            return found[0]
+        n = max(n, db.one(QUERIES['last_released_number']) + 1)
+    return f'A{n:03d}'
 
 
 def _as_date(value):
@@ -498,7 +506,7 @@ def apply_held_row(db, upload_id, row_num, actor, now=None):
                 left = _last_seen(db, aid, a_admit, day)
                 q(db, 'set_discharge', a=aid, discharge_date=left)
                 q(db, 'log_event', **ev, a=aid, facility_id=a_fac, event='transferred_out', on=left)
-                admission = _next_admission(db)
+                admission = _next_admission(db, pid, day)
                 q(db, 'insert_admission', **ev, a=admission, facility_id=fac, admission_type=adm_type,
                   discharge_date=a_dis, los=(a_dis - day).days if a_dis else None)
                 q(db, 'log_event', **ev, a=admission, facility_id=fac, event='transferred_in', on=day)

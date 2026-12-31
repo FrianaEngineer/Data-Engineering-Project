@@ -653,6 +653,9 @@ uv run python 2_PROJECT/engineering/db_init.py --backend postgres --seed   # tab
   patient-details review, the reviewed fields take the patient's latest day's values. An accept that later
   days contradict is refused and nothing changes. A row that couldn't be read can only be rejected and
   re-uploaded fixed. Verifying a coverage change on Insurance changes accepts the matching review.
+- **Admission numbers.** An admission gets the number the released run's files gave that patient's stay, whatever order
+  the day's rows are in, so `A012` is the same patient in the files and in `core.admissions`. A stay the files don't have
+  gets a number neither side has used.
 - **Prefill.** `daily_prefill` is the next day's file: one row per open admission with its `admission_id` filled
   in. Anyone discharged has no open admission, so they drop out.
 

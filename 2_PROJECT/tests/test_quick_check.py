@@ -249,6 +249,54 @@ def test_days_with_every_row_held_do_not_fail_the_run():
 
 
 # ---- 1,000 admissions and more: A1000 comes after A999, not between A100 and A101 ---------------------------------
+# ---- the files and the core call the same stay by the same number, and every row stays with its own patient ----
+def numbers():
+    with store.connect() as con:
+        core = {(p, str(d)[:10]): a for a, p, d in con.rows('SELECT admission_id, patient_id, admit_date FROM core.admissions')}
+        gold = {(p, d): a for a, p, d in con.rows('SELECT admission_id, patient_id, admit_date FROM gold_decision_ready_admissions')}
+        assert core_rules.audit(con) == {}
+    return core, gold
+
+
+@pytest.mark.parametrize('how', ['full', 'quick'])
+def test_patients_admitted_the_same_day_get_the_same_number_in_any_row_order(how):
+    facilities()
+    day(D[0], line('P003', D[0]), line('P001', D[0]))
+    assert pipeline.run()['status'] == 'GREEN'
+    day(D[1], line('P004', D[1]), line('P003', D[1]), line('P002', D[1]), line('P001', D[1]))
+    assert pipeline.run(how=how)['status'] == 'GREEN'
+    core, gold = numbers()
+    assert core == gold == {('P001', D[0]): 'A001', ('P003', D[0]): 'A002', ('P002', D[1]): 'A003', ('P004', D[1]): 'A004'}
+    with store.connect() as con:
+        rows = con.rows('SELECT patient_id, birth_date, sex, region, coverage_type, facility_id, admission_type FROM core.daily_rows')
+    assert len(rows) == 6 and all(','.join(map(str, r[1:])) == VALUES[r[0]] for r in rows)
+
+
+def test_a_number_never_means_two_patients_when_the_core_has_other_stays():
+    # P003 changes admission type during the stay (two stays in the files, one in the core), and P004 is released late.
+    late_release()
+    day(D[4], line('P001', D[4]), line('P004', D[4]))
+    edit(D[2], line('P001', D[2], admission_type='Urgent'), line('P003', D[2]), line('P004', D[2], region='Mars'))
+    assert pipeline.run()['released']
+    core, gold = numbers()
+    whose = {a: p for (p, _), a in gold.items()}
+    assert len(gold) > len(core) and all(whose.get(a, p) == p for (p, _), a in core.items())
+    with store.connect() as con:                           # the core opens a stay the files don't have
+        new = core_rules._next_admission(con, 'P002', D[4])
+    assert new not in core.values() and new not in gold.values()
+
+
+def test_two_patients_whose_ids_were_swapped_are_held():
+    start()
+    swapped = [line('P001', D[4]).replace('P001', 'P002'), line('P002', D[4]).replace('P002', 'P001'), line('P003', D[4])]
+    day(D[4], *swapped)
+    held = {r['patient_id'] for r in pipeline.run()['review']['held_rows']}
+    assert held == {'P001', 'P002'}
+    with store.connect() as con:
+        assert con.rows('SELECT patient_id FROM core.daily_rows WHERE extract_date = ?', [D[4]]) in ([('P003',)], [])
+        assert dict(con.rows('SELECT patient_id, sex FROM core.patient_master')) == {'P001': 'F', 'P002': 'M', 'P003': 'F'}
+
+
 def many(d, first, last):
     day(d, *(f'P{n:04d},1960-05-01,F,South,Medicare,F001,Emergency,{d}\n' for n in range(first, last + 1)))
 
@@ -273,7 +321,7 @@ def test_the_pipeline_works_past_1000_admissions(project, monkeypatch):
     with store.connect() as con:
         assert con.one('SELECT count(*) FROM core.admissions') == 1003
         assert core_rules.audit(con) == {}
-        assert core_rules._next_admission(con) == 'A1004'
+        assert core_rules._next_admission(con, 'P9999', D[3]) == 'A1004'
         left = core_rules.pending_discharges(con)['admission_id'].tolist()
     listed = ask.released()['adm']['admission_id'].tolist()
     assert listed == ids                                   # in number order, not A100, A1000, A101

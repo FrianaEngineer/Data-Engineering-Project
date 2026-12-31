@@ -87,9 +87,9 @@ def available_models():
 
 # ================================================================ 3. THE SCHEMA
 # Patients, admissions and facilities come from core, which is filled from each GREEN or YELLOW run after its own second
-# round of checks. Core keeps no coverage history, so two gold tables cover that. Gold numbers its admissions
-# separately, so the same admission_id can be a different visit there: gold's admission_id is left out, so the model
-# can't join on it. The model is never told about daily rows or held rows, and section 6 refuses any other table.
+# round of checks. Core keeps no coverage history, so two gold tables cover that. The core can have
+# one stay where gold has two (the admission type changed), so gold's admission_id is left out and the model can't join
+# on it. The model is never told about daily rows or held rows, and section 6 refuses any other table.
 # A column is TEXT unless 'types' says otherwise.
 TABLES = {
     'core.patient_master': {
