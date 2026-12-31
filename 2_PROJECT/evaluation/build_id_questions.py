@@ -1,4 +1,4 @@
-# Builds tests/ask_questions_ids.json: questions on the three core tables (core.patient_master, core.admissions,
+# Builds evaluation/ask_questions_ids.json: questions on the three core tables (core.patient_master, core.admissions,
 # core.facilities) that show when a model mixes up patient_id (one per person) and admission_id (one per visit).
 #
 # Every question has two queries:
@@ -9,10 +9,10 @@
 #
 # Each right answer is worked out twice, by the SQL and in pandas without SQL, and the file is only written if both
 # agree. Run it from the project folder (it needs the database, not Ollama):
-#   uv run python 2_PROJECT/tests/build_id_questions.py
+#   uv run python 2_PROJECT/evaluation/build_id_questions.py
 #
 # Then test the models on it:
-#   uv run python 2_PROJECT/app/compare_models.py --questions 2_PROJECT/tests/ask_questions_ids.json \
+#   uv run python 2_PROJECT/evaluation/compare_models.py --questions 2_PROJECT/evaluation/ask_questions_ids.json \
 #       --report 2_PROJECT/docs/model_comparison_ids.md
 import json
 import sys
@@ -20,7 +20,8 @@ from pathlib import Path
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parent      # also where compare_models.py is
+ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / 'app'))
 import brain
 import store
@@ -199,7 +200,7 @@ for i, (cat, question, right, check, trap, mistake) in enumerate(Q, 1):
 
 doc = {'about': 'Questions on core.patient_master, core.admissions and core.facilities that show when a model mixes up '
                 'patient_id (one per person) and admission_id (one per visit). expected is the right answer; '
-                'trap_answer is what the usual mix-up returns. Made by tests/build_id_questions.py.',
+                'trap_answer is what the usual mix-up returns. Made by evaluation/build_id_questions.py.',
        'questions': out}
-(ROOT / 'tests' / 'ask_questions_ids.json').write_text(json.dumps(doc, indent=2) + '\n')
-print(f'Wrote tests/ask_questions_ids.json ({len(out)} questions)')
+(HERE / 'ask_questions_ids.json').write_text(json.dumps(doc, indent=2) + '\n')
+print(f'Wrote evaluation/ask_questions_ids.json ({len(out)} questions)')

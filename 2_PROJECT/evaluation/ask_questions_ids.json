@@ -1,5 +1,5 @@
 {
-  "about": "Questions on core.patient_master, core.admissions and core.facilities that show when a model mixes up patient_id (one per person) and admission_id (one per visit). expected is the right answer; trap_answer is what the usual mix-up returns. Made by tests/build_id_questions.py.",
+  "about": "Questions on core.patient_master, core.admissions and core.facilities that show when a model mixes up patient_id (one per person) and admission_id (one per visit). expected is the right answer; trap_answer is what the usual mix-up returns. Made by evaluation/build_id_questions.py.",
   "questions": [
     {
       "id": 1,

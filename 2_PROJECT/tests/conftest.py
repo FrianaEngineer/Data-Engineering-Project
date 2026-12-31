@@ -7,8 +7,8 @@ import sys
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engineering'))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+for folder in ('evaluation', 'engineering/maintenance', 'engineering', 'app'):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / folder))
 import db as dbmod
 
 TEST_URL = dbmod.settings()['TEST_DATABASE_URL']

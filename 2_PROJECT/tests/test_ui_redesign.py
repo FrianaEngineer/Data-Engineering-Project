@@ -1,4 +1,4 @@
-# The logic behind the redesigned screens (sample_screens/): role permissions, the before/after diff that shows an
+# The logic behind the redesigned screens: role permissions, the before/after diff that shows an
 # edited row once, Home tasks, one-click duplicate fixes, and whether a coverage form was filled in or uploaded.
 # Runs on a temporary DuckDB and on the Postgres test database (tests/conftest.py), never the project's own.
 # Usage:  uv run pytest 2_PROJECT/tests/test_ui_redesign.py   (from the repo root)

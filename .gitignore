@@ -1,36 +1,75 @@
 # Python environment and caches
 .venv/
+venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 
-# Mac system files
+# Mac system files, and settings for one person's editor or tools
 .DS_Store
+.claude/
+.vscode/
+.idea/
 
-# Streamlit app warehouse (rebuilt from data/fixtures on first launch)
-2_PROJECT/data/warehouse.duckdb
-2_PROJECT/data/warehouse.duckdb.wal
+# Secrets and local settings. .env.example is the template to copy
+.env
+.env.*
+!.env.example
+secrets*.toml
+*credentials*.json
+*service_account*.json
+*.pem
+*.key
 
-# Local Streamlit secrets (demo account password hashes)
-.streamlit/secrets.toml
+# Databases, and copies or dumps of them (they hold every stored row)
+*.duckdb
+*.duckdb.wal
+*.db
+*.sqlite*
+*.dump
+*.bundle
+*.sql.gz
+backups/
 
-# Local database settings (copy of 2_PROJECT/.env.example)
-2_PROJECT/.env
-
-# Database backups (hold patient rows)
-2_PROJECT/backups/
-
-*.csv
-*.json
-*.sql
-# ...except the ones that create and load the database
-!2_PROJECT/db/*.sql
-# ...and the input files the pipeline reads but does not make
+# Made by the pipeline: rewritten by every run. Only what it reads but does not make is kept
+2_PROJECT/data/*
+!2_PROJECT/data/bronze/
+2_PROJECT/data/bronze/*
 !2_PROJECT/data/bronze/facilities.csv
+!2_PROJECT/data/silver/
+2_PROJECT/data/silver/*
+!2_PROJECT/data/silver/.keep
+!2_PROJECT/data/gold/
+2_PROJECT/data/gold/*
+!2_PROJECT/data/gold/.keep
+!2_PROJECT/data/fixtures/
+2_PROJECT/data/fixtures/*
 !2_PROJECT/data/fixtures/baseline_admissions.csv
-!2_PROJECT/engineering/contracts/data_contract.json
-# ...and the questions and earlier prompts the tests and compare_models.py read
-!2_PROJECT/app/old_prompts.json
-!2_PROJECT/tests/ask_questions*.json
-outputs/
-test_files/
-docs/
+!2_PROJECT/data/fixtures/day24_patients.csv
+!2_PROJECT/data/fixtures/day25_patients.csv
+2_PROJECT/outputs/*
+!2_PROJECT/outputs/.keep
+
+# Exports and forms saved by hand can hold patient rows. The one PDF in git is the blank form the app fills in
+/*.csv
+2_PROJECT/*.csv
+2_PROJECT/app/**/*.csv
+2_PROJECT/engineering/**/*.csv
+2_PROJECT/evaluation/**/*.csv
+2_PROJECT/tests/**/*.csv
+*.xlsx
+*.parquet
+*.zip
+*.pdf
+!2_PROJECT/app/templates/*.pdf
+
+# Kept on this computer only: earlier course work, notes, model reports (evaluation/compare_models.py) and design mockups
+2_PROJECT/test_files/
+2_PROJECT/docs/*
+!2_PROJECT/docs/*.svg
+sample_screens/
+
+# SQL dumps don't belong in the project; schemas, migrations and queries live in these folders
+*.sql
+!2_PROJECT/db/**/*.sql
+!2_PROJECT/engineering/**/*.sql

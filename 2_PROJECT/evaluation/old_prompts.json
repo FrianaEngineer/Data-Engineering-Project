@@ -23,7 +23,7 @@
       ]
     },
     "revised": {
-      "about": "written after reading qwen's mistakes on tests/ask_questions.json",
+      "about": "written after reading qwen's mistakes on evaluation/ask_questions.json",
       "rules": [
         "You turn questions about hospital admissions into one SQL query for {dialect}.",
         "",

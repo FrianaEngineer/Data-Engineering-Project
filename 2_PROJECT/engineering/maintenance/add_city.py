@@ -1,13 +1,13 @@
 # Gives the daily files saved before city was recorded a made-up city (cities.py), the same one for a patient on every day.
 # A row that already has a city keeps it; no other value changes.
 # Usage (from 2_PROJECT/):
-#   python engineering/add_city.py FILE.csv [...]   daily CSVs on disk, changed in place
-#   python engineering/add_city.py --database       every stored day; the version before is kept in its history. Run the
+#   python engineering/maintenance/add_city.py FILE.csv [...]   daily CSVs on disk, changed in place
+#   python engineering/maintenance/add_city.py --database       every stored day; the version before is kept in its history. Run the
 #                                                   pipeline afterwards, so the core takes the cities too
 import argparse, csv, io, sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))     # engineering/
 from cities import made_up_city
 
 

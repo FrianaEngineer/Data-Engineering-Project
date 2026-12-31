@@ -1,5 +1,5 @@
 {
-  "about": "Held-out Ask the data questions: written after the revised prompt in brain.py and never used to change it. Each expected answer comes from a hand-written reference query and was checked against a separate pandas calculation on the released gold data (run RUN_20261226_091749); see tests/build_holdout_questions.py. Marked the same way as ask_questions.json.",
+  "about": "Held-out Ask the data questions: written after the revised prompt in brain.py and never used to change it. Each expected answer comes from a hand-written reference query and was checked against a separate pandas calculation on the released gold data (run RUN_20261226_091749); see evaluation/build_holdout_questions.py. Marked the same way as ask_questions.json.",
   "questions": [
     {
       "id": 1,

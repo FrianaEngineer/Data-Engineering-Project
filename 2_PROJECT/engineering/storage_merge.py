@@ -6,7 +6,7 @@
 #   coverage_case_events  -> coverage_cases   (one dated column per step, and times_sent_back)
 #   coverage_forms        -> coverage_cases   (latest_pdf: only the newest form of a case)
 # Each merge is one transaction: if the copied rows don't add up, that merge is undone and an error is raised.
-# The old tables are only read. They stay in the database, unused, until drop_old_tables.py is run.
+# The old tables are only read. They stay in the database, unused, until maintenance/drop_old_tables.py is run.
 import json, re
 
 OLD_TABLES = {'day_file_versions': 'archived_days', 'flag_syncs': 'pipeline_runs', 'flag_events': 'flags',

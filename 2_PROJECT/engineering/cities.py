@@ -1,4 +1,5 @@
-# The cities a patient can live in, by region: the pick list on the entry form, and what add_city.py gives the days saved
+# The cities a patient can live in, by region: the pick list on the entry form, and what maintenance/add_city.py gives
+# the days saved
 # before city was recorded. The cities are real places; which patient lives where is made up (all data here is synthetic).
 CITIES = {
     'Northeast': ['Boston', 'New York', 'Philadelphia', 'Pittsburgh', 'Buffalo', 'Hartford', 'Providence', 'Newark'],

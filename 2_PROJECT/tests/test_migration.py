@@ -1,4 +1,4 @@
-# engineering/migrate_to_postgres.py: a small DuckDB warehouse, made with the app's own functions, is copied to
+# engineering/maintenance/migrate_to_postgres.py: a small DuckDB warehouse, made with the app's own functions, is copied to
 # the Postgres test database (TEST_DATABASE_URL) exactly, and the core schema is built there from its days.
 # Usage:  uv run pytest 2_PROJECT/tests/test_migration.py   (from the repo root)
 from pathlib import Path

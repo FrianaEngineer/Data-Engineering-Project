@@ -1,5 +1,5 @@
 # The end of the storage redesign, on both backends: how long archived days and run reports are kept
-# (engineering/storage_limits.py), and dropping the replaced tables (engineering/drop_old_tables.py), which must refuse
+# (engineering/storage_limits.py), and dropping the replaced tables (engineering/maintenance/drop_old_tables.py), which must refuse
 # unless the new tables hold everything the old ones do.
 # Usage:  uv run pytest 2_PROJECT/tests/test_storage_limits.py   (from the repo root)
 from datetime import datetime, timedelta

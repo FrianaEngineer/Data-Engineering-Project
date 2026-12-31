@@ -4,11 +4,11 @@
 # is deleted). A CSV that differs from the day already in the database is a conflict: it is left in place
 # until you choose, with --keep dayN_patients.csv=file (use the CSV; the database version goes to history)
 # or --keep dayN_patients.csv=database (keep the database; the CSV goes to history).
-# Usage:  python engineering/migrate_daily_inputs.py [--dry-run] [--keep NAME=file|database ...]   (from inside 2_PROJECT)
+# Usage:  python engineering/maintenance/migrate_daily_inputs.py [--dry-run] [--keep NAME=file|database ...]   (from inside 2_PROJECT)
 import argparse, sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))     # engineering/
 import daily_inputs
 
 daily_inputs.READ_ONLY = False

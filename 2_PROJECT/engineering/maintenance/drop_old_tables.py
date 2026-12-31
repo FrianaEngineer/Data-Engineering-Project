@@ -1,14 +1,14 @@
 # Drops the tables that storage_merge.py and db_init.prepare replaced, from the database in use (DB_BACKEND).
 # Usage (from the repo root), after a backup that you have restored once to see that it works:
-#   uv run python 2_PROJECT/engineering/drop_old_tables.py            check only: what would go, and whether it is safe
-#   uv run python 2_PROJECT/engineering/drop_old_tables.py --drop     check, then drop them all in one transaction
+#   uv run python 2_PROJECT/engineering/maintenance/drop_old_tables.py            check only: what would go, and whether it is safe
+#   uv run python 2_PROJECT/engineering/maintenance/drop_old_tables.py --drop     check, then drop them all in one transaction
 # It refuses to drop anything unless everything the old tables hold is found in the tables that replaced them. Tables are
 # dropped without CASCADE, so one that something still depends on stops it, and nothing is dropped.
 from collections import Counter
 from pathlib import Path
 import argparse, sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))     # engineering/
 import daily_inputs, storage_merge, stored_rows
 import db as dbmod
 from db_init import OLD_CORE_TABLES

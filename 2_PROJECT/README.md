@@ -23,7 +23,7 @@ All data in this repository is synthetic.
 
 - [Architecture](#architecture)
 
-1. [Main workflow vs. older demos](#main-workflow-vs-older-demos)
+1. [Main workflow and other tools](#main-workflow-and-other-tools)
 2. [Prerequisites](#prerequisites)
 3. [Installation](#installation)
 4. [Launch the app](#launch-the-app)
@@ -50,13 +50,15 @@ The 27 tables and how they link:
 
 ---
 
-## Main workflow vs. older demos
+## Main workflow and other tools
 
 | | What | Where |
 |---|---|---|
 | **Main workflow** | Streamlit app: add days, run gates and the full pipeline, review, correct | `app/` |
 | **Main pipeline** | The nine scripts the app runs in order (see [Run the pipeline](#4-run-the-full-pipeline)) | `run_patient_tracking.py`, `tests/`, `engineering/` |
-| Optional / older | Course "slice" demos and practice scripts that are **not** part of the app workflow | `run_business_de_demo.py`, `engineering/sql/`, `load_csv_to_mysql.py`, `test_files/`, `docs/` |
+| Model tests | Measures how well the models answer *Ask the data* questions; not used by the app | `evaluation/` |
+| Maintenance | One-off scripts for moving or upgrading a database; not used by the app | `engineering/maintenance/` |
+| Optional | Two SQL query files and a script that runs them on the pipeline's CSVs | `engineering/sql/` |
 
 ---
 
@@ -64,34 +66,13 @@ The 27 tables and how they link:
 
 - **Python 3.11 or newer** (`requires-python = ">=3.11"` in `pyproject.toml`).
 - **[uv](https://docs.astral.sh/uv/)** (recommended). The repository has a `uv.lock`.
-- Dependencies, from `pyproject.toml`:
+- Python packages: listed in `pyproject.toml` and installed by `uv sync`.
 
-  | Package | Version |
-  |---|---|
-  | pandas | >= 2.2 |
-  | duckdb | >= 1.1 |
-  | psycopg[binary] | >= 3.2 |
-  | redis | >= 5 |
-  | pytest | >= 8 |
-  | streamlit | >= 1.66.1 |
-  | plotly | >= 7.1.0 |
+Nothing else is needed: without any settings the app keeps its data in **DuckDB**, a single file. These are optional:
 
-- **A database:** **Postgres** (the default once migrated; see below), or **DuckDB**, an embedded file that needs
-  no server. `DB_BACKEND` in `2_PROJECT/.env` picks one (copy `.env.example`).
-
-  ```bash
-  brew install postgresql@17 && brew services start postgresql@17
-  createdb de_project && createdb de_project_test      # the app's database, and one the tests may wipe
-  uv run python 2_PROJECT/engineering/migrate_to_postgres.py --dry-run   # an existing DuckDB warehouse...
-  uv run python 2_PROJECT/engineering/migrate_to_postgres.py             # ...copied to Postgres, core built
-  ```
-
-Optional, **not** in `pyproject.toml`:
-
-- `load_csv_to_mysql.py` imports `mysql.connector` and needs a local MySQL server with a `de_practice` database.
-  Install `mysql-connector-python` yourself if you want to use it.
-- `engineering/join/relational_engineering.py` checks whether `pyspark` is installed and only reports the result;
-  it runs fine without it.
+- **Postgres**, for several people using the app at once (see [Core schema](#core-schema-db)).
+- **Redis**, for faster reads of the last 7 days (see [The last 7 days in Redis](#the-last-7-days-in-redis-engineeringrecent_cachepy)).
+- **Ollama**, for *Ask the data*. The other pages work without it.
 
 ---
 
@@ -111,29 +92,58 @@ Without uv (standard `venv` + `pip`):
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "pandas>=2.2" "duckdb>=1.1" "pytest>=8" "streamlit>=1.66.1" "plotly>=7.1.0" "redis>=5"
+pip install "pandas>=2.2" "duckdb>=1.1" "streamlit>=1.66.1" "plotly>=7.1.0" "pypdf>=7.0.0" "reportlab>=5.1.0" \
+  "psycopg[binary]>=3.2" "openai>=3.65.0" "redis>=5" "pytest>=8" "fakeredis>=2.26"
 ```
+
+On Windows, activate it with `.venv\Scripts\activate`. In the commands below, leave out `uv run`.
 
 ---
 
 ## Launch the app
 
-From the **repository root**:
+From the **repository root**, make the sign-in accounts once, then start the app:
 
 ```bash
+uv run python 2_PROJECT/app/demo_accounts.py
 uv run streamlit run 2_PROJECT/app/streamlit_app.py
 ```
 
+The first command asks for a private **admin password** and writes `.streamlit/secrets.toml`, which is git-ignored and holds
+only salted hashes. `reception`, `verifier` and `auditor` use the public demo password shown on the sign-in page. It doesn't
+open `admin`.
+
+To change the admin password, run it again and restart the app. For a hosted app, see
+[Change the hosted admin password](#change-the-hosted-admin-password).
+
 Streamlit prints the local URL (by default `http://localhost:8501`).
 
-The app finds its files from its own location, not from the current directory, so it always uses
-`2_PROJECT/data/warehouse.duckdb` and the other files under `2_PROJECT/`. If you activated `.venv` yourself,
+The app finds its files from its own location, not from the current directory. If you activated `.venv` yourself,
 `streamlit run 2_PROJECT/app/streamlit_app.py` works too.
 
-> **First launch on a fresh clone:** `data/warehouse.duckdb` is git-ignored, so a fresh clone has no database. The
-> app creates an empty one on first use; you then add days yourself (see [Add daily data](#1-add-daily-data)).
-> It does **not** import anything from `data/fixtures/` automatically. (The comment in `.gitignore` saying the
-> warehouse is "rebuilt from data/fixtures on first launch" does not match the current code.)
+**Settings (optional).** Without a settings file the app uses DuckDB and no Redis. To use Postgres or Redis, copy
+`2_PROJECT/.env.example` to `2_PROJECT/.env` and edit it.
+
+> **First launch:** a fresh copy has no database, so the app makes an empty one and the pages have nothing to show until
+> you add days (see [Add daily data](#1-add-daily-data)). Nothing is imported from `data/fixtures/` by itself. To try it with
+> the two sample days, sign in as `admin`, switch on CSV upload, and upload `day24_patients.csv` and then
+> `day25_patients.csv` from that folder.
+
+### Change the hosted admin password
+
+The hosted app reads its accounts from its **Secrets** on Streamlit Cloud, not from a file in the repository:
+
+1. Make the new accounts in a folder of their own, so your local ones stay as they are. From the repository root:
+
+   ```bash
+   REPO="$PWD"; mkdir ../hosted-accounts && cd ../hosted-accounts && uv run --project "$REPO" python "$REPO/2_PROJECT/app/demo_accounts.py"
+   ```
+
+   They are in `.streamlit/secrets.toml` in that folder.
+2. In the hosted app's Secrets, replace only the `[demo_users.admin]` block with the new one. Leave the other accounts and
+   secrets, such as `DATABASE_URL`, as they are.
+3. Sign in there once as `admin` with the new password, and check that the public demo password no longer opens it.
+4. Delete that folder.
 
 ---
 
@@ -144,9 +154,11 @@ Paths are relative to `2_PROJECT/`.
 ```
 app/
   streamlit_app.py      Streamlit UI: a menu per role (Home, Summary, Daily patients, Insurance changes, Approvals,
-                        Rows to review, Technical tools), laid out after the mockups in sample_screens/
+                        Rows to review, Technical tools)
   ui.py                 shared look: status pills, task cards, the red Fix needed panel, before/after diff table
   tasks.py              what each person has to do next (Home tasks, menu counts) and one-click duplicate fixes
+  auth.py               Sign-in, and what each role may do
+  demo_accounts.py      Writes the sign-in accounts to .streamlit/secrets.toml
   store.py              App access to the database; pipeline_runs and gold_* tables
   gates.py              Pre-run gates (structure only)
   pipeline.py           Runs the nine pipeline steps, builds the run record, releases gold; rule explanations
@@ -161,15 +173,13 @@ engineering/
   core_rules.py, core_sync.py  The core tables: their rules, and rebuilding them after a released run
   patient_master.py     Works out the one row per patient
   duplicate_patients.py Scores pairs of patient IDs that may be one person, and keeps what a reviewer decided
-  cities.py, add_city.py  The cities the app offers, and adding made-up ones to older daily files
+  cities.py             The cities the app offers
   recent_cache.py       The last 7 days with data, kept in Redis
   quick_check.py        Checks only patients with a new or edited row; the full run stays the default
   storage_merge.py      Brings a database from before the storage redesign up to date
   storage_limits.py     Deletes archived days after 7 days, shortens run reports after 30
-  drop_old_tables.py    Drops the tables the storage redesign replaced, once it has checked nothing is lost
   part_of_days.py       Lets incremental_load.py and scd_demo.py check just those rows (--only)
   patient_checks.py     Shared row checks and CSV parsing
-  migrate_daily_inputs.py  One-off import of old daily CSVs into DuckDB
   incremental/incremental_load.py   Compares each day with the day before; writes held rows and review flags
   scd/scd_demo.py       SCD1 current state and SCD2 coverage history
   scd/admission_coverage.py  Coverage at admit / discharge for each admission
@@ -179,7 +189,14 @@ engineering/
   join/relational_engineering.py    Admissions × facilities join diagnostics
   cdc/cdc_pipeline.py   Day 1 vs day 2 change data capture
   contracts/data_contract.json      Required columns for bronze patients
-  sql/                  Practice SQL and a runner (optional)
+  sql/                  sql.py runs a query file on data/bronze: quality_and_gold.sql, temporal_labels.sql
+  maintenance/          One-off scripts, not used by the app:
+    migrate_to_postgres.py   Copies a DuckDB database to Postgres
+    migrate_daily_inputs.py  Imports old daily CSVs
+    add_city.py              Adds made-up cities to days saved before city was recorded
+    drop_old_tables.py       Drops the tables the storage redesign replaced, once it has checked nothing is lost
+db/                     The core tables' SQL: schemas, views, upload rules (see Core schema)
+evaluation/             Tests of the Ask the data models: the questions, the scripts that make them, compare_models.py
 run_patient_tracking.py Builds bronze patients/admissions from every stored day (pipeline step 1)
 tests/
   check_date.py         Every calendar day has exactly one day of data
@@ -189,14 +206,12 @@ data/
   warehouse.duckdb      The database (git-ignored; created on first use)
   bronze/ silver/ gold/ Pipeline outputs (CSV/JSON). bronze/facilities.csv is a static input.
   fixtures/             baseline_admissions.csv (used by medallion) and two sample day files
-  migration_backup_*/   CSVs moved here by a previous migration
 outputs/                Intake outputs (held rows, human review, change history, summaries)
-test_files/             Test inputs from the earlier course slices
-docs/                   The two diagrams, model comparisons, and mentor / student cards from slices 2 and 3
+docs/                   The two diagrams
 ```
 
-The CSV/JSON files committed under `data/bronze`, `data/silver`, `data/gold` and `outputs/` are outputs of an
-earlier run. Every pipeline run overwrites them.
+The files a pipeline run makes in `data/bronze`, `data/silver`, `data/gold` and `outputs/` are git-ignored. A fresh copy has
+none until the first run.
 
 ---
 
@@ -458,8 +473,8 @@ find [possible duplicate patients](#possible-duplicate-patients). The cities in 
 them to files saved before this column existed (a city already there is kept):
 
 ```bash
-uv run python 2_PROJECT/engineering/add_city.py FILE.csv        # CSVs on disk, changed in place
-uv run python 2_PROJECT/engineering/add_city.py --database      # every stored day; then run the pipeline
+uv run python 2_PROJECT/engineering/maintenance/add_city.py FILE.csv        # CSVs on disk, changed in place
+uv run python 2_PROJECT/engineering/maintenance/add_city.py --database      # every stored day; then run the pipeline
 ```
 
 Other notes:
@@ -478,8 +493,7 @@ P004,1949-03-22,M,Midwest,Minneapolis,Medicare,F003,Emergency,2026-10-24
 P006,1940-11-05,M,Midwest,Columbus,Medicare,F003,Elective,2026-10-24
 ```
 
-Sample day files: `data/fixtures/day24_patients.csv`, `data/fixtures/day25_patients.csv`, and the January set in
-`test_files/slice3/january_daily_files/`.
+Sample day files: `data/fixtures/day24_patients.csv` and `data/fixtures/day25_patients.csv`. The patients are made up.
 
 ---
 
@@ -495,7 +509,7 @@ through `engineering/db.py`, on whichever backend `DB_BACKEND` names:
 - **DuckDB** (`DUCKDB_PATH`, default `data/warehouse.duckdb`): the same tables in one file. After a migration the
   file is left as it was, so switching back gives the database as it was then.
 
-`engineering/migrate_to_postgres.py` copies every table from DuckDB to Postgres in one transaction, checks row
+`engineering/maintenance/migrate_to_postgres.py` copies every table from DuckDB to Postgres in one transaction, checks row
 counts and checksums (each day's text, each form's PDF) before committing, and builds the core schema from the
 copied days.
 
@@ -524,8 +538,8 @@ would be lost or altered). Back up the database before opening it with a newer v
 To drop the old tables, back up, restore the backup once to see that it works, then:
 
 ```bash
-uv run python 2_PROJECT/engineering/drop_old_tables.py          # check only
-uv run python 2_PROJECT/engineering/drop_old_tables.py --drop   # check again, then drop them in one transaction
+uv run python 2_PROJECT/engineering/maintenance/drop_old_tables.py          # check only
+uv run python 2_PROJECT/engineering/maintenance/drop_old_tables.py --drop   # check again, then drop them in one transaction
 ```
 
 It drops nothing unless the new tables hold everything the old ones do. Versions of the app from before the redesign can't
@@ -559,14 +573,14 @@ keeps every day, those 7 included, and stays the only authoritative copy.
   here who was in hospital the day before a new day.
 - **Redis off or down:** the app reads the database instead, and tries Redis again after 30 seconds.
 
-Set `REDIS_URL` in `2_PROJECT/.env` (a hosted app sets it as a root-level secret). Local setup, once:
-`brew install redis && brew services start redis`.
+Set `REDIS_URL` in `2_PROJECT/.env` (a hosted app sets it as a root-level secret). To run Redis locally,
+[install it](https://redis.io/docs/latest/operate/oss_and_stack/install/) and start it.
 
 ### Uploaded inputs, fixture files and database records
 
 - **Uploads and manual entries** go straight into the database. No CSV copy is written to disk.
 - **CSV files in `data/fixtures/` are never read by the pipeline** and never block it. They only enter the
-  database if you import them on purpose with `engineering/migrate_daily_inputs.py`, or upload them in the app.
+  database if you import them on purpose with `engineering/maintenance/migrate_daily_inputs.py`, or upload them in the app.
 - `data/fixtures/baseline_admissions.csv` is different: it is a reference file read by `medallion_pipeline.py`
   for the facility-missingness drift check.
 - `data/bronze/facilities.csv` is a static input. The pipeline reads it but never rewrites it.
@@ -576,9 +590,9 @@ Set `REDIS_URL` in `2_PROJECT/.env` (a hosted app sets it as a root-level secret
 From `2_PROJECT/`:
 
 ```bash
-uv run python engineering/migrate_daily_inputs.py --dry-run
-uv run python engineering/migrate_daily_inputs.py
-uv run python engineering/migrate_daily_inputs.py --keep day24_patients.csv=database
+uv run python engineering/maintenance/migrate_daily_inputs.py --dry-run
+uv run python engineering/maintenance/migrate_daily_inputs.py
+uv run python engineering/maintenance/migrate_daily_inputs.py --keep day24_patients.csv=database
 ```
 
 - It imports `data/fixtures/dayN_patients.csv` as current days and `data/app_archive/*_dayN_patients.csv` as
@@ -657,12 +671,21 @@ coverage case. It is worked out again whenever one of those changes. `updated_at
 **Switching backend.** Copy `.env.example` to `.env` and set `DB_BACKEND=duckdb` or `DB_BACKEND=postgres`. An
 environment variable of the same name overrides the file. `engineering/db.py` gives both backends the same calls.
 
-**Local Postgres setup** (once):
+**Local Postgres setup** (once). [Install Postgres](https://www.postgresql.org/download/) 17 or newer and start it. If
+`createdb` isn't found, add the `bin` folder of your Postgres installation to your `PATH`. If your server needs a user name and
+password, put them in `DATABASE_URL` in `2_PROJECT/.env`.
 
 ```bash
-brew install postgresql@17 && brew services start postgresql@17
-createdb de_project && createdb de_project_test     # psql/createdb live in /opt/homebrew/opt/postgresql@17/bin
+createdb de_project          # the app's database
+createdb de_project_test     # one the tests may wipe
 uv run python 2_PROJECT/engineering/db_init.py --backend postgres --seed   # tables + views, then replay every stored day
+```
+
+If you already have days in DuckDB, copy them instead:
+
+```bash
+uv run python 2_PROJECT/engineering/maintenance/migrate_to_postgres.py --dry-run   # what would be copied
+uv run python 2_PROJECT/engineering/maintenance/migrate_to_postgres.py             # copy, check, build the core
 ```
 
 **Rules for a daily upload** (`core_rules.ingest_day`, one transaction):
@@ -914,7 +937,7 @@ The database in this repository had no flags yet when this was added.
 
 ### Limitations
 
-- **No sign-in or user identity.** Logs, versions and flags record what changed and when, not who changed it.
+- **Shared demo accounts.** Each role has one account, so records of who did something name the role, not a person.
 - **No approve / dismiss for open flags.** An issue the data still raises can only be resolved by correcting the
   data or, for `re-added`, confirming the readmission. A person can mark a flag resolved only once it is in *needs
   review*. In particular, a patient whose coverage really did change more than once stays flagged
@@ -1013,26 +1036,19 @@ or release gold to the database; only the app's **Run full pipeline** does that.
 `data/bronze/patients.csv`, `data/bronze/admissions.csv` and `outputs/patient_tracking_summary.json`, and prints the
 days that were not GREEN plus a summary (held rows, held stays, human review items, bronze counts).
 
-### Optional scripts and older demos
+### Optional scripts
 
 These are not part of the app workflow.
 
 | Command (from `2_PROJECT/`) | What it does |
 |---|---|
-| `uv run python run_business_de_demo.py` | Runs `medallion_pipeline.run()` only (slice 1 entry point) |
-| `uv run python engineering/incremental/incremental_load.py --folder test_files/slice3/january_daily_files` | Incremental load over a folder of `dayN_patients.csv` files instead of DuckDB |
+| `uv run python engineering/incremental/incremental_load.py --folder data/fixtures` | Incremental load over a folder of `dayN_patients.csv` files instead of the stored days |
 | `uv run python engineering/incremental/incremental_load.py --previous <file> --incoming <file>` | Compare one pair of days |
-| `uv run python engineering/sql/sql.py [file.sql]` | Runs a `.sql` file against `data/bronze/*.csv` in an in-memory DuckDB (default: `engineering/sql/temporal_labels.sql`) |
-| `python load_csv_to_mysql.py` | Loads `data/bronze/*.csv` into a local MySQL `de_practice` database (needs `mysql-connector-python` and MySQL; prompts for the password) |
+| `uv run python engineering/sql/sql.py [file.sql]` | Runs a `.sql` file against `data/bronze/*.csv` in an in-memory DuckDB (default: `engineering/sql/temporal_labels.sql`). Needs a pipeline run first |
 
 > `incremental_load.py --folder` rewrites `outputs/quarantine.csv`, `outputs/human_review.csv`,
 > `outputs/patient_change_history.csv` and the other intake outputs. Run the full pipeline again afterwards to
 > restore them from the database.
-
-`test_files/slice1`, `slice2` and `slice3` keep each slice's test inputs under their original names (for example
-`slice2/day2_DUPLICATE_P002.csv`, `slice3/day15_patients_WRONG_DATE.csv`, `slice3/admissions_READMIT.csv`). To try
-a day file in the app, upload it on **Daily patients → Add a day**. The January files are dated 2026-01; if the
-database already starts later, the app will offer to renumber the days.
 
 ---
 
@@ -1079,7 +1095,7 @@ The day was added or edited after the latest run. Run the pipeline again.
 
 **A script says `data/warehouse.duckdb not found: no daily inputs yet`.**
 There is no database yet (for example, a fresh clone). Add days in the app, or import CSVs with
-`engineering/migrate_daily_inputs.py`.
+`engineering/maintenance/migrate_daily_inputs.py`.
 
 **A command-line script fails with a DuckDB lock error while the app is open.**
 Scripts open the database read-only and retry for about five seconds while another process writes. If it still

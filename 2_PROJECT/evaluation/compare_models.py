@@ -2,7 +2,7 @@
 # many each got right and how long each took. Models get the rules the page uses (brain.DEFAULT_PROMPT); --prompts runs
 # the chat models (qwen) once per version named, so versions can be compared. sqlcoder has one prompt and runs once.
 #
-# The questions are in 2_PROJECT/tests/ask_questions.json. Each has one or more reference queries we wrote by hand
+# The questions are in 2_PROJECT/evaluation/ask_questions.json. Each has one or more reference queries we wrote by hand
 # and the expected answer they return (the first row). Several references mean the question can fairly be read more
 # than one way ("most common coverage": by patient or by admission), and any of them counts as correct.
 #
@@ -15,16 +15,16 @@
 #   blocked      brain.py's safety check refused it (not one SELECT on the allowed tables), so it never ran
 #   bad_reply    the reply had no query in it
 # A question can also have a trap_answer: what mixing up patient_id and admission_id gives. A wrong answer that matches
-# it is counted as a mix-up in the report (tests/ask_questions_ids.json, made by tests/build_id_questions.py).
+# it is counted as a mix-up in the report (evaluation/ask_questions_ids.json, made by evaluation/build_id_questions.py).
 #
 # Run it from the project folder (50 questions with both models takes 10 to 20 minutes):
-#   uv run python 2_PROJECT/app/compare_models.py
-#   uv run python 2_PROJECT/app/compare_models.py --models qwen3.5:4b      (only one model)
-#   uv run python 2_PROJECT/app/compare_models.py --prompts revised core   (more than one version)
-#   uv run python 2_PROJECT/app/compare_models.py --limit 5                (only the first 5 questions)
+#   uv run python 2_PROJECT/evaluation/compare_models.py
+#   uv run python 2_PROJECT/evaluation/compare_models.py --models qwen3.5:4b      (only one model)
+#   uv run python 2_PROJECT/evaluation/compare_models.py --prompts revised core   (more than one version)
+#   uv run python 2_PROJECT/evaluation/compare_models.py --limit 5                (only the first 5 questions)
 # The held-out questions (never used to write the prompts) are a separate file with their own report:
-#   uv run python 2_PROJECT/app/compare_models.py --models qwen3.5:4b \
-#       --questions 2_PROJECT/tests/ask_questions_holdout.json --report 2_PROJECT/docs/model_comparison_holdout.md
+#   uv run python 2_PROJECT/evaluation/compare_models.py --models qwen3.5:4b \
+#       --questions 2_PROJECT/evaluation/ask_questions_holdout.json --report 2_PROJECT/docs/model_comparison_holdout.md
 # The report is written to 2_PROJECT/docs/model_comparison.md (or --report) and a short version is printed.
 from datetime import datetime
 from pathlib import Path
@@ -33,14 +33,15 @@ import argparse
 import json
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT / 'app'))
 import brain
 import store
 
-ROOT = Path(__file__).resolve().parents[1]
-QUESTIONS = ROOT / 'tests' / 'ask_questions.json'
+QUESTIONS = HERE / 'ask_questions.json'
 REPORT = ROOT / 'docs' / 'model_comparison.md'
-OLD_PROMPTS = ROOT / 'app' / 'old_prompts.json'
+OLD_PROMPTS = HERE / 'old_prompts.json'
 
 MARK = {'correct': '✅ correct', 'wrong': '❌ wrong answer', 'sql_error': '💥 SQL error', 'blocked': '🚫 blocked',
         'bad_reply': '❓ no SQL in reply', 'no_model': '⛔ model not reachable'}
@@ -156,7 +157,7 @@ def report(results, plan, questions, stale_ids, source=QUESTIONS, path=REPORT, s
          f'{n} questions from `{Path(source).resolve().relative_to(ROOT.parent)}`, '
          f'run on {datetime.now():%Y-%m-%d %H:%M} against the '
          f'last released run ({run_info["run_id"][0]}, {run_info["status"][0]}) on {store.backend_label()}. '
-         'Made by `2_PROJECT/app/compare_models.py`; run it again to refresh this page.', '']
+         'Made by `2_PROJECT/evaluation/compare_models.py`; run it again to refresh this page.', '']
     if skipped:
         L += [f'Left out: questions {list(skipped)}, because the instructions (`brain.EXAMPLES`) give their answer.',
               '']

@@ -1,4 +1,4 @@
-# Theme for the Streamlit app (2_PROJECT/app/streamlit_app.py), from the design mockups in sample_screens/.
+# Theme for the Streamlit app (2_PROJECT/app/streamlit_app.py).
 # Streamlit reads this from the folder the app is launched from (the repo root). Status pills, cards and coloured
 # buttons the theme can't set are styled in 2_PROJECT/app/ui.py.
 [theme]

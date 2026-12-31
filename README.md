@@ -16,7 +16,11 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). From the repository 
 
 ```bash
 uv sync
+uv run python 2_PROJECT/app/demo_accounts.py       # asks for a private admin password, once
 uv run streamlit run 2_PROJECT/app/streamlit_app.py
 ```
+
+No database server is needed: by default the app keeps its data in a local DuckDB file, which starts empty. Postgres, Redis
+and Ollama are optional; the [full guide](2_PROJECT/README.md#launch-the-app) covers them and the sample data.
 
 All project code and data live in [`2_PROJECT/`](2_PROJECT/).

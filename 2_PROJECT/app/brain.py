@@ -145,11 +145,11 @@ def schema_text(tables):
 # We ask for a JSON object with two keys, so the answer is easy to read in code:
 #   {"sql": "SELECT ...", "explanation": "one sentence on what the query counts"}
 #
-# These are the only rules the page uses. The earlier versions, written for the gold tables, are in old_prompts.json so
-# compare_models.py can still measure against them.
+# These are the only rules the page uses. The earlier versions, written for the gold tables, are in
+# evaluation/old_prompts.json so compare_models.py can still measure against them.
 #
 # Sample questions with the correct query, shown to both models at the end of the rules. They come from
-# tests/ask_questions_ids.json; compare_models.py leaves a question out of the test when its answer is given here.
+# evaluation/ask_questions_ids.json; compare_models.py leaves a question out of the test when its answer is given here.
 EXAMPLES = [
     ('how many patients have been admitted',
      'SELECT COUNT(DISTINCT patient_id) FROM core.admissions'),

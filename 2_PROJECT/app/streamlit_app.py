@@ -1,6 +1,6 @@
 # Streamlit front end for the 2_PROJECT pipeline.
 # Run from the repo root:  uv run streamlit run 2_PROJECT/app/streamlit_app.py
-# Each role gets its own menu (MENUS at the bottom), laid out after the mockups in sample_screens/:
+# Each role gets its own menu (MENUS at the bottom):
 #   Home               your tasks, most urgent first, with the fix for the most urgent one (Admin, Receptionist)
 #   Summary            hero cards from the latest run (or the last released gold in the database)
 #   Ask the data       plain questions (admissions, most common type / coverage) answered from core

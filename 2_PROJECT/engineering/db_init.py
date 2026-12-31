@@ -38,7 +38,7 @@ def _in_core(db, table):
 CORE_TABLES = ('daily_rows', 'admission_events', 'review_items', 'admissions', 'patient_master', 'day_uploads', 'facilities',
                'review_decisions', 'discharge_answers')
 # Replaced by patient_master and held_rows. On Postgres the ones an older database has stay in it, unused, until
-# drop_old_tables.py is run.
+# maintenance/drop_old_tables.py is run.
 OLD_CORE_TABLES = ('patients', 'daily_staging')
 
 

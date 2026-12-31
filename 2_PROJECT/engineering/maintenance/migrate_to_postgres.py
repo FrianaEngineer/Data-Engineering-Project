@@ -1,7 +1,7 @@
 # Copy the app's database from DuckDB (data/warehouse.duckdb) to Postgres, then build the core schema there.
 # Usage (from the repo root):
-#   uv run python 2_PROJECT/engineering/migrate_to_postgres.py --dry-run     what would be copied, nothing written
-#   uv run python 2_PROJECT/engineering/migrate_to_postgres.py               copy, check, build the core
+#   uv run python 2_PROJECT/engineering/maintenance/migrate_to_postgres.py --dry-run     what would be copied, nothing written
+#   uv run python 2_PROJECT/engineering/maintenance/migrate_to_postgres.py               copy, check, build the core
 #   add --replace to empty the Postgres app tables first (they must be empty otherwise)
 #   add --url postgresql://... to copy somewhere other than DATABASE_URL
 # Every table in DuckDB's main schema is copied in one Postgres transaction: days, their history and archive,
@@ -14,7 +14,7 @@
 from pathlib import Path
 import argparse, hashlib, os, shutil, sys, tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'engineering'))
 sys.path.insert(0, str(ROOT / 'app'))
 import db as dbmod

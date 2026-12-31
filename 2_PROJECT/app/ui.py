@@ -1,4 +1,4 @@
-# Shared look for the app's pages, from the design mockups in sample_screens/: status pills, task cards, the red
+# Shared look for the app's pages: status pills, task cards, the red
 # "Fix needed" panel, "At a glance" numbers, the before/after diff table and coloured buttons. Colours and
 # fonts for the whole app are in .streamlit/config.toml; this adds what a theme can't set.
 # Streamlit gives a widget or container with a key the class st-key-<key>, so the stylesheet styles them by key

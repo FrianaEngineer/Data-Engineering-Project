@@ -13,7 +13,7 @@
 # as it saw the CSV file: malformed rows, blank values, extra columns and column order included.
 # Each day keeps the label it had as a file, data/fixtures/dayN_patients.csv, as its source in
 # outputs/quarantine.csv and the other outputs, so those files keep the same format and values.
-# Days get in only by being added (the app, or migrate() / engineering/migrate_daily_inputs.py when run on
+# Days get in only by being added (the app, or migrate() / engineering/maintenance/migrate_daily_inputs.py when run on
 # purpose for old CSVs in data/fixtures). Every change to a day runs inside recent_cache.writing(), which keeps the
 # copy of the last 7 days in Redis in step (recent_cache.py); everything read from this module is the database.
 # Nothing scans a folder: a CSV on disk is never read by the
@@ -91,7 +91,7 @@ def connect(read_only=False):
     if read_only:
         if not DB_PATH.exists():
             raise SystemExit(f'{_shown(DB_PATH)} not found: no daily inputs yet. '
-                             'Add days in the app, or import CSVs with python engineering/migrate_daily_inputs.py')
+                             'Add days in the app, or import CSVs with python engineering/maintenance/migrate_daily_inputs.py')
         for attempt in range(20):
             try:
                 return dbmod.connect('duckdb', duckdb_path=DB_PATH, read_only=True)

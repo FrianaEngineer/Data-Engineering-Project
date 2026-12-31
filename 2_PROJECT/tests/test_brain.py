@@ -94,7 +94,7 @@ def test_both_models_get_the_age_rule():
         assert 'the later date' in brain.messages('q', style)[0]['content']
 
 
-# The page's rules describe the core tables; the earlier versions, in old_prompts.json, keep their gold ones.
+# The page's rules describe the core tables; the earlier versions, in evaluation/old_prompts.json, keep their gold ones.
 def test_each_prompt_names_its_own_tables():
     import compare_models
     compare_models.add_old_prompts()
@@ -112,7 +112,7 @@ def test_samples_are_in_both_prompts():
     import json
     from pathlib import Path
     tested = {q['question']: q['reference_sql'][0]
-              for q in json.loads((Path(__file__).parent / 'ask_questions_ids.json').read_text())['questions']}
+              for q in json.loads((Path(__file__).parents[1] / 'evaluation/ask_questions_ids.json').read_text())['questions']}
     chat, coder = (brain.messages('q', style, 'core')[0]['content'] for style in ('chat', 'sqlcoder'))
     for question, sql in brain.EXAMPLES:
         assert brain.check_sql(sql) == '' and tested[question] == sql

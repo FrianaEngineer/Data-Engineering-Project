@@ -1,4 +1,4 @@
-# Builds tests/ask_questions_holdout.json: 20 Ask the data questions kept apart from tests/ask_questions.json.
+# Builds evaluation/ask_questions_holdout.json: 20 Ask the data questions kept apart from evaluation/ask_questions.json.
 # They were written after the revised prompt in app/brain.py was finished and are never used to change it, so the
 # score on them shows how the prompts do on questions they weren't written for.
 #
@@ -7,14 +7,15 @@
 #   2. the same question answered in pandas from the full gold tables, without SQL
 #
 # Run it from the project folder (it needs the database, not Ollama):
-#   uv run python 2_PROJECT/tests/build_holdout_questions.py
+#   uv run python 2_PROJECT/evaluation/build_holdout_questions.py
 import json
 import sys
 from pathlib import Path
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / 'app'))
 import brain
 import store
@@ -122,7 +123,7 @@ def norm(v):
         return str(v).strip().lower()
 
 
-old = {q['question'] for q in json.loads((ROOT / 'tests' / 'ask_questions.json').read_text())['questions']}
+old = {q['question'] for q in json.loads((HERE / 'ask_questions.json').read_text())['questions']}
 out = []
 for i, (cat, question, refs, checks) in enumerate(Q, 1):
     assert question not in old, ('already in the tuning set', question)
@@ -141,9 +142,9 @@ run_id = store.query('SELECT run_id FROM pipeline_runs WHERE released ORDER BY s
 doc = {
     'about': 'Held-out Ask the data questions: written after the revised prompt in brain.py and never used to change '
              'it. Each expected answer comes from a hand-written reference query and was checked against a separate '
-             f'pandas calculation on the released gold data (run {run_id}); see tests/build_holdout_questions.py. '
+             f'pandas calculation on the released gold data (run {run_id}); see evaluation/build_holdout_questions.py. '
              'Marked the same way as ask_questions.json.',
     'questions': out,
 }
-(ROOT / 'tests' / 'ask_questions_holdout.json').write_text(json.dumps(doc, indent=2) + '\n')
-print('Wrote tests/ask_questions_holdout.json')
+(HERE / 'ask_questions_holdout.json').write_text(json.dumps(doc, indent=2) + '\n')
+print('Wrote evaluation/ask_questions_holdout.json')
