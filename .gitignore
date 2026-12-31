@@ -18,3 +18,10 @@ __pycache__/
 
 # Database backups (hold patient rows)
 2_PROJECT/backups/
+
+*.csv
+*.json
+*.sql
+outputs/
+test_files/
+docs/

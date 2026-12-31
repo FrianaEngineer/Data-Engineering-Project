@@ -1,2 +1,0 @@
-timestamp,stage,dataset,record_key,rule,status,detail
-2026-12-29T14:20:58.647156+00:00,RELEASE,pack,BATCH,RELEASE_GATE,GREEN,"{""release_status"": ""GREEN"", ""high_issues"": 0, ""medium_issues"": 0, ""issue_count"": 0, ""human_review_required"": false, ""gold_rows"": 46}"

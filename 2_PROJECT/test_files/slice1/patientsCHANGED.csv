@@ -1,6 +1,0 @@
-patient_id,birth_date,sex,region,source_run_id,coverage_type
-P001,4/2/58,F,South,RUN_D1,private
-P002,9/10/71,M,Northeast,RUN_D1,public
-P003,12/15/84,F,West,RUN_D1,public
-P004,3/22/49,M,Midwest,RUN_D1,private
-P005,7/1/92,F,South,RUN_D1,public
