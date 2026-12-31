@@ -109,12 +109,9 @@ uv run python 2_PROJECT/app/demo_accounts.py
 uv run streamlit run 2_PROJECT/app/streamlit_app.py
 ```
 
-The first command asks for a private **admin password** and writes `.streamlit/secrets.toml`, which is git-ignored and holds
-only salted hashes. `reception`, `verifier` and `auditor` use the public demo password shown on the sign-in page. It doesn't
-open `admin`.
-
-To change the admin password, run it again and restart the app. For a hosted app, see
-[Change the hosted admin password](#change-the-hosted-admin-password).
+The first command asks for a password for each of the four accounts and writes `.streamlit/secrets.toml`, which is git-ignored
+and holds only salted hashes. Use the demo password shown on the sign-in page: that page always shows the same one, so an
+account with another password won't open with it. To change the accounts, run the command again and restart the app.
 
 Streamlit prints the local URL (by default `http://localhost:8501`).
 
@@ -128,22 +125,6 @@ The app finds its files from its own location, not from the current directory. I
 > you add days (see [Add daily data](#1-add-daily-data)). Nothing is imported from `data/fixtures/` by itself. To try it with
 > the two sample days, sign in as `admin`, switch on CSV upload, and upload `day24_patients.csv` and then
 > `day25_patients.csv` from that folder.
-
-### Change the hosted admin password
-
-The hosted app reads its accounts from its **Secrets** on Streamlit Cloud, not from a file in the repository:
-
-1. Make the new accounts in a folder of their own, so your local ones stay as they are. From the repository root:
-
-   ```bash
-   REPO="$PWD"; mkdir ../hosted-accounts && cd ../hosted-accounts && uv run --project "$REPO" python "$REPO/2_PROJECT/app/demo_accounts.py"
-   ```
-
-   They are in `.streamlit/secrets.toml` in that folder.
-2. In the hosted app's Secrets, replace only the `[demo_users.admin]` block with the new one. Leave the other accounts and
-   secrets, such as `DATABASE_URL`, as they are.
-3. Sign in there once as `admin` with the new password, and check that the public demo password no longer opens it.
-4. Delete that folder.
 
 ---
 

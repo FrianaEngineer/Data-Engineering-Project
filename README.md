@@ -16,7 +16,7 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). From the repository 
 
 ```bash
 uv sync
-uv run python 2_PROJECT/app/demo_accounts.py       # asks for a private admin password, once
+uv run python 2_PROJECT/app/demo_accounts.py       # makes the sign-in accounts, once
 uv run streamlit run 2_PROJECT/app/streamlit_app.py
 ```
 

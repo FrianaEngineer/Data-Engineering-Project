@@ -401,8 +401,8 @@ def pending():
 # Called by every script before it reads days. Only the database is checked; CSVs on disk are ignored.
 def require_database():
     if not database_exists():
-        where = (f'Postgres ({dbmod.settings()["DATABASE_URL"]})' if dbmod.backend() == 'postgres'
-                 else str(_shown(DB_PATH)))
+        # The address holds a password, and this message ends up in the pipeline logs shown in the app.
+        where = 'The Postgres database in DATABASE_URL' if dbmod.backend() == 'postgres' else str(_shown(DB_PATH))
         raise SystemExit(f'{where} not found: no daily inputs yet. Add days in the app.')
 
 
