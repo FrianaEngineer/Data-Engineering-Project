@@ -20,8 +20,27 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'engineering'))
+import db as dbmod
+
+
+# Streamlit only reloads edited modules inside app/, and the hosted app keeps running when a new version is pushed. When a
+# file in engineering/ has changed since this process last looked, load those modules again, each after the ones it uses,
+# and let the database upgrades run again. db.py is left out, because it holds the open connections: restart the app after
+# changing it. It also keeps the note of which version is loaded.
+def _load_changed_code():
+    now = {f.name: f.stat().st_mtime_ns for f in (ROOT / 'engineering').glob('*.py')}
+    if getattr(dbmod, 'CODE_LOADED', None) == now:
+        return
+    for name in ('dates', 'patient_checks', 'stored_rows', 'patient_master', 'storage_merge', 'storage_limits', 'recent_cache',
+                 'cities', 'duplicate_patients', 'part_of_days', 'daily_inputs', 'core_rules', 'db_init', 'quick_check'):
+        if name in sys.modules:
+            importlib.reload(sys.modules[name])
+    dbmod.forget_schemas()
+    dbmod.CODE_LOADED = now
+
+
+_load_changed_code()
 import daily_inputs, duplicate_patients, patient_master, recent_cache, storage_limits, storage_merge
-# Streamlit only reloads edited modules inside app/, so pick up edits to engineering/daily_inputs.py here.
 importlib.reload(daily_inputs)
 from daily_inputs import (DAY_COLUMNS, DB_PATH, day_number, files_by_date, plan_day, archive_day, restore_day,
                           archived, versions, has_day,
