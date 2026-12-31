@@ -10,6 +10,10 @@ gates and the pipeline, review held rows and view the results.
 
 **Full guide: [2_PROJECT/README.md](2_PROJECT/README.md)**
 
+## Architecture
+
+![The app reads the last 7 days from Redis and older days from Postgres; saves go to Postgres and then through the pipeline](2_PROJECT/docs/architecture.svg)
+
 ## Quick start
 
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). From the repository root:
