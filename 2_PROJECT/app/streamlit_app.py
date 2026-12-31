@@ -749,9 +749,7 @@ def page_summary():
     run = store.latest_run()
     source = st.radio('Show', ['Latest pipeline run', 'Last released gold (database)'], horizontal=True, key='summary_src')
     if source.startswith('Latest'):
-        adm = pipeline.read_csv('data/gold/decision_ready_admissions.csv')
-        pat = pipeline.read_csv('data/silver/patients.csv')
-        fac = pipeline.read_csv('data/silver/facilities.csv')
+        adm, pat, fac = (store.released(t) for t in ('decision_ready_admissions', 'patients', 'facilities'))
         status = run['status'] if run else None
         when = run['finished_at'] if run else None
     else:
@@ -769,12 +767,12 @@ def page_summary():
                 'Run the pipeline on **Gates & pipeline run** to refresh them.')
     elif status == 'FAILED' and source.startswith('Latest'):
         st.warning(f'⛔ The latest run did not rebuild gold ({run["stopped_at"]} did not succeed), so these cards show the '
-                   'gold files from before it. See **Rows to review**.')
+                   'gold from before it. See **Rows to review**.')
     elif status == 'RED' and source.startswith('Latest'):
-        st.error('⛔ The latest run is **RED**: medallion wrote no gold rows, so these cards show the last GREEN/YELLOW '
-                 'release still in data/gold/decision_ready_admissions.csv. Review the run on **Rows to review**.')
+        st.error('⛔ The latest run is **RED**: nothing was released, so these cards show the last GREEN/YELLOW '
+                 'release. Review the run on **Rows to review**.')
     if adm.empty:
-        st.warning('data/gold/decision_ready_admissions.csv is empty.')
+        st.warning('No gold admissions yet. Run the pipeline on **Gates & pipeline run**.')
         return
 
     # The period at the top of the page: admissions that started in it, stays that ended in it for the average length,
@@ -1812,8 +1810,8 @@ def fix_panel(mine, tracked, edited):
 def run_events(run):
     if 'patient_events' in run:
         return run['patient_events']
-    st.caption('This run is older than the patient-event view, so events are built from the current files.')
-    return events.build()
+    st.caption('This run is older than the patient-event view, so events are built from the released gold.')
+    return events.build(run)
 
 
 # What a validation issue is about, from its rule name (possible_patient_id_mixup is about sex and birth date).
@@ -2071,8 +2069,7 @@ def run_status_details(run):
                        'logs on **Run logs & file changes**.' if run.get('failed') else ''))
     elif status == 'RED':
         st.markdown(head + '\n\nEvery row was held, or the medallion release gate found a HIGH issue, so **nothing was released**: '
-                    'data/gold/decision_ready_admissions.csv still holds the last GREEN/YELLOW release and nothing was released '
-                    'to the database. The review queue, audit trail and rows to review below are from this run. Fix the source and run again.')
+                    'the last GREEN/YELLOW release stays in the database. The review queue, audit trail and rows to review below are from this run. Fix the source and run again.')
     else:
         st.markdown(head + f'\n\n**{run["stopped_at"]}** did not succeed, so gold was not rebuilt and nothing was released. '
                     'Every step that didn\'t depend on it still ran: its results are below and each step\'s log is on '
@@ -2523,6 +2520,8 @@ def flag_tracking():
 def file_changes(run):
     ch = run['changes']
     st.markdown(f'**Table-level changes** since the files before {run["run_id"]}')
+    if ch.get('not_compared'):
+        st.caption('Not compared, because the app had restarted and the earlier files were gone: ' + ', '.join(ch['not_compared']))
     if not ch['tables'] and not ch['values']:
         st.success('Nothing changed compared with the files before this run.')
     for rel, d in ch['tables'].items():
@@ -3451,7 +3450,7 @@ def glance():
     c[0].markdown('### At a glance')
     if c[1].button('Open Summary', key='home_summary', width='stretch'):
         open_page('summary')
-    adm = pipeline.read_csv('data/gold/decision_ready_admissions.csv')
+    adm = store.released('decision_ready_admissions')
     if adm.empty:
         st.caption('No gold admissions yet.')
         return

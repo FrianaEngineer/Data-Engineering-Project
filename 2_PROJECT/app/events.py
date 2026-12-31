@@ -1,25 +1,15 @@
 # Patient events for the "Audit trail" and "What changed" tabs: admitted, discharged, readmitted,
 # transferred, coverage changed, region changed. Built from the pipeline's own outputs, the same way
-# bronze is: stays come from data/bronze/admissions.csv, and coverage / region changes from the released
-# daily rows (rows in outputs/quarantine.csv are left out). Nothing here changes any data.
-from pathlib import Path
+# bronze is: stays come from the admissions, and coverage / region changes from the released daily rows (rows
+# the run held are left out). Nothing here changes any data.
 import pandas as pd
 
 import store
-from store import ROOT
 
 ORDER = {'Admitted': 0, 'Readmitted': 0, 'Transferred': 1, 'Coverage changed': 2, 'Region changed': 2, 'Discharged': 3}
 
 
-def _read(rel):
-    path = ROOT / rel
-    if not path.exists() or not path.read_text().strip():
-        return pd.DataFrame()
-    return pd.read_csv(path, dtype=str, keep_default_na=False)
-
-
-def _released_rows():
-    held = _read('outputs/quarantine.csv')
+def _released_rows(held):
     held = set(zip(held.get('source_file', []), held.get('patient_id', [])))
     rows = []
     for name, raw in store.day_texts().items():
@@ -30,12 +20,16 @@ def _released_rows():
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
 
-def build():
-    adm = _read('data/bronze/admissions.csv')
-    fac = _read('data/bronze/facilities.csv')
+def build(run=None):
+    """Every patient event. Without run, from the files the pipeline has just made. With a run's record, from the released
+    gold and the rows that run held, for a page: the files may be gone or from another run."""
+    if run is None:
+        adm, held = store.read_csv('data/bronze/admissions.csv'), store.read_csv('outputs/quarantine.csv')
+    else:
+        adm, held = store.released('decision_ready_admissions'), pd.DataFrame(run['review']['held_rows'])
+    fac = store.read_csv('data/bronze/facilities.csv')
     names = dict(zip(fac.get('facility_id', []), fac.get('facility_name', [])))
     place = lambda r: f'{names.get(r.facility_id, r.facility_id or "no facility")} · {r.admission_type or "no type"}'
-    held = _read('outputs/quarantine.csv')
     held_days = set(zip(held.get('patient_id', []), held.get('batch_date', [])))
     events = []
 
@@ -62,7 +56,7 @@ def build():
                         detail=f'{s.length_of_stay} day stay' if s.length_of_stay else '')
                 prev = s
 
-    rows = _released_rows()
+    rows = _released_rows(held)
     if not rows.empty:
         rows = rows.sort_values(['patient_id', 'extract_date'])
         for col, event in [('coverage_type', 'Coverage changed'), ('region', 'Region changed')]:

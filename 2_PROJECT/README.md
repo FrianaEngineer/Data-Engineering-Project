@@ -192,7 +192,8 @@ docs/                   The two diagrams
 ```
 
 The files a pipeline run makes in `data/bronze`, `data/silver`, `data/gold` and `outputs/` are git-ignored. A fresh copy has
-none until the first run.
+none until the first run. The app's pages don't read them: they show the released gold and the run records in the database, so
+they work after a hosted app restarts on an empty disk.
 
 ---
 

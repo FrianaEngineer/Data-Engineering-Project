@@ -8,7 +8,7 @@ import json, shutil
 import pytest
 
 from test_core_wiring import ADMIN, HEADER, facilities
-import ask, auth, core_rules, core_sync, daily_inputs, events, pipeline, quick_check, recent_cache, store
+import ask, auth, core_rules, core_sync, daily_inputs, pipeline, quick_check, recent_cache, store
 
 PROJECT = Path(__file__).resolve().parents[1]
 ALL_STEPS = pipeline.STEPS
@@ -23,7 +23,7 @@ def project(app_db, tmp_path, monkeypatch):   # on DuckDB and on Postgres (tests
     for part in ('engineering', 'tests', 'data', 'outputs', 'db'):
         shutil.copytree(PROJECT / part, root / part, ignore=shutil.ignore_patterns('__pycache__', '*.duckdb*'))
     shutil.copy(PROJECT / 'run_patient_tracking.py', root)
-    for module in (store, pipeline, events, quick_check):
+    for module in (store, pipeline, quick_check):
         monkeypatch.setattr(module, 'ROOT', root)
     if app_db == 'duckdb':
         monkeypatch.setenv('DUCKDB_PATH', str(daily_inputs.DB_PATH))     # for the pipeline's own processes

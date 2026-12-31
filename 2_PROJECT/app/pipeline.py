@@ -81,11 +81,7 @@ TRACKED_JSON = ['data/gold/release_summary.json', 'outputs/coverage_summary.json
 RANK = {'GREEN': 0, 'YELLOW': 1, 'RED': 2}
 
 
-def read_csv(rel):
-    path = ROOT / rel
-    if not path.exists() or path.stat().st_size == 0 or not path.read_text().strip():
-        return pd.DataFrame()
-    return pd.read_csv(path, dtype=str, keep_default_na=False)
+read_csv = store.read_csv
 
 
 def read_json(rel):
@@ -95,6 +91,20 @@ def read_json(rel):
 
 def snapshot():
     return {'csv': {rel: read_csv(rel) for rel in TRACKED}, 'json': {rel: read_json(rel) for rel in TRACKED_JSON}}
+
+
+# The files as the last run left them. After a restart on a new disk they are gone though there was a run: the released
+# tables then come from the database, and the others are None, so changes() doesn't list all their rows as added.
+def before_run():
+    before = snapshot()
+    if store.runs().empty:
+        return before
+    names = {rel: name for name, rel in store.RELEASED.items()}
+    for kind, files in before.items():
+        for rel in files:
+            if not (ROOT / rel).exists():
+                files[rel] = store.released(names[rel]) if rel in names else None
+    return before
 
 
 # Rows added, removed and changed (column by column) between two versions of a table.
@@ -135,9 +145,12 @@ def diff_json(before, after, prefix=''):
 
 
 def changes(before, after):
-    tables = {rel: d for rel in TRACKED if (d := diff_table(before['csv'][rel], after['csv'][rel], TRACKED[rel]))}
-    values = {rel: d for rel in TRACKED_JSON if (d := diff_json(before['json'][rel], after['json'][rel]))}
-    return {'tables': tables, 'values': values}
+    old = {**before['csv'], **before['json']}
+    tables = {rel: d for rel in TRACKED if old[rel] is not None
+              and (d := diff_table(old[rel], after['csv'][rel], TRACKED[rel]))}
+    values = {rel: d for rel in TRACKED_JSON if old[rel] is not None
+              and (d := diff_json(old[rel], after['json'][rel]))}
+    return {'tables': tables, 'values': values, 'not_compared': [rel for rel, v in old.items() if v is None]}
 
 
 def records(df):
@@ -227,7 +240,7 @@ def _run(on_step, how, folder):
 
     record = {'run_id': run_id, 'started_at': datetime.now().isoformat(timespec='seconds'), 'steps': [],
               'stopped_at': None, 'audit': {}}
-    before = snapshot()
+    before = before_run()
     # The days this run checks, by date and content hash, so the app can tell later whether a
     # day was added or edited after the run.
     record['day_files'] = dict(store.query("SELECT batch_date, sha256 FROM day_files").values.tolist())
@@ -323,13 +336,7 @@ def _run(on_step, how, folder):
     record['released'] = status in ('GREEN', 'YELLOW')
     if record['released']:
         # Only tables this run rebuilt; one from a failed extra step keeps its earlier release.
-        publish(run_id, {name: read_csv(rel) for name, rel in [
-            ('decision_ready_admissions', 'data/gold/decision_ready_admissions.csv'),
-            ('patients', 'data/silver/patients.csv'),
-            ('facilities', 'data/silver/facilities.csv'),
-            ('admission_coverage', 'data/gold/admission_coverage.csv'),
-            ('scd2_coverage_history', 'data/gold/scd2_coverage_history.csv'),
-        ] if fresh(rel)})
+        publish(run_id, {name: read_csv(rel) for name, rel in store.RELEASED.items() if fresh(rel)})
     save_run(record)
     # Keep every issue this run raised in the persistent flags (a failed or incomplete run never resolves one).
     flags.sync(record)

@@ -323,6 +323,32 @@ def previous_run(run_id):
     return json.loads(row[0]) if row else None
 
 
+# The released gold tables, and the file a pipeline run makes each one from. The files are only the run's working copies:
+# they are not in git, and a hosted app loses them whenever it restarts. So pages read released(), never the files.
+RELEASED = {'decision_ready_admissions': 'data/gold/decision_ready_admissions.csv',
+            'patients': 'data/silver/patients.csv',
+            'facilities': 'data/silver/facilities.csv',
+            'admission_coverage': 'data/gold/admission_coverage.csv',
+            'scd2_coverage_history': 'data/gold/scd2_coverage_history.csv'}
+
+
+def read_csv(rel):
+    path = ROOT / rel
+    if not path.exists() or not path.read_text().strip():
+        return pd.DataFrame()
+    return pd.read_csv(path, dtype=str, keep_default_na=False)
+
+
+# A released gold table from the database, as text with '' for blank, like its file. Before anything has been released
+# it is the file, if the pipeline was run from the command line.
+def released(name):
+    with connect() as con:
+        if con.has_table(f'gold_{name}'):
+            df = con.df(f'SELECT * FROM gold_{name}').drop(columns='run_id', errors='ignore')
+            return df.astype(object).where(df.notna(), '').astype(str)
+    return read_csv(RELEASED[name])
+
+
 # Copy this run's gold tables into the database as the released version.
 def publish(run_id, tables):
     with connect() as con:
