@@ -210,7 +210,7 @@ shows (see [The time period](#the-time-period)).
 | Insurance Verifier | Insurance changes · Coverage change report | Insurance changes → 2 · Review |
 | Audit Reviewer | Approvals · Audit trail · Flags & runs · Insurance changes (view only) | Approvals |
 
-- **Home** lists your tasks, most urgent first (a duplicate holding gold back, a form sent back to you, today's roster
+- **Home** opens with what the project is for, then lists your tasks, most urgent first (a duplicate holding gold back, a form sent back to you, today's roster
   to enter, a request to approve, a readmission to confirm, a flag to check). Each button opens the page where it is
   done, on the right item. The most urgent fix is shown right below with one-click buttons (for a duplicate: keep one
   row, or give one a new ID).

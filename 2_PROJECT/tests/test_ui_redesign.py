@@ -400,3 +400,19 @@ def test_tables_show_and_take_dates_as_month_day_year():
     assert ui.bad_dates(saved) == ['birth_date row 3: 02/30/1950']
     ok = lambda v: re.fullmatch(ui.MDY_PATTERN.replace('^$|', ''), v) is not None
     assert ok('03/22/1949') and ok('3/2/1949') and not ok('1949-03-22') and not ok('22/03/1949') and not ok('13/01/1949')
+
+
+@pytest.mark.parametrize('role', ['admin', 'receptionist'])
+def test_home_opens_with_what_the_project_is_for(role, app_db, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    if app_db == 'duckdb':
+        monkeypatch.setenv('DUCKDB_PATH', str(daily_inputs.DB_PATH))     # the page loads its modules again
+    user = {'username': role, 'name': role.title(), 'role': role}
+    monkeypatch.setattr(auth, 'user', lambda: user)
+    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app/streamlit_app.py'), default_timeout=60)
+    at.session_state['auth_user'] = user
+    at.run()
+    assert not at.exception, at.exception
+    said = [m.value for m in at.markdown]
+    intro = next(i for i, v in enumerate(said) if '**The Problem**' in v and '**The Solution**' in v)
+    assert intro < next(i for i, v in enumerate(said) if 'Your tasks' in v)

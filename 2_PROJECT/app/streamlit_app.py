@@ -3335,8 +3335,26 @@ def open_task(t):
     open_page(target)
 
 
+# What the project is for, at the top of Home for someone new to it.
+INTRO = """
+### Patient Tracking & Data Quality System
+
+**The Problem**
+
+Hospitals receive patient data every day, but this information is not always accurate or consistent. Patients may be assigned duplicate IDs, insurance information may change, and errors in patient records can make it difficult to accurately track admissions, discharges, and readmissions. If these issues go unnoticed, they can affect reporting and insurance claims.
+
+**The Solution**
+
+This project was built to automatically process, organize, and validate daily hospital patient data. The system compares records across days, tracks changes in patient information, identifies potential errors and duplicate patients, and flags suspicious records for human review. The dashboard allows users to explore patient data, monitor data quality, and review issues before the information is used for further analysis.
+
+*This project uses entirely synthetic patient data to simulate a real-world hospital environment.*
+"""
+
+
 def page_home():
     me, todo = auth.user(), CTX['tasks']
+    with st.container(border=True, key='card_intro'):
+        st.markdown(INTRO)
     st.markdown(f'### Your tasks ({len(todo)})')
     if not todo:
         st.success('Nothing to do right now.')
