@@ -1,13 +1,15 @@
 # Finds the same person registered under two patient IDs. Each patient in core.patient_master is compared with the ones
-# registered before them, and every matching detail adds points (POINTS). A pair with enough points is listed for a person
-# to check: high priority from HIGH, possible from POSSIBLE. A high score is never proof, since two people can share every
+# registered before them, and every matching detail adds points (POINTS). The score puts a pair in one of three levels: a
+# high-priority potential duplicate from HIGH, a possible duplicate from POSSIBLE, an unlikely duplicate below that. The
+# first two are listed for a person to check. A high score is never proof, since two people can share every
 # detail, so nothing is held, merged or changed here.
 #   pairs()      worked out from patient_master each time, so a corrected detail or patient ID counts straight away
+#   closest()    every patient's best match, so the unlikely ones can be looked at too
 #   check_new()  the same comparison for rows still being entered (Add a day)
 #   decide()     what a person decided, the only thing stored (duplicate_reviews). "Different people" stands until the
 #                two match on more than they did then
 # The weights and limits are a first setting, to adjust once real decisions show how well they work. With these, details
-# other than the birth date add up to 50, so no pair is listed unless the birth dates match.
+# other than the birth date add up to 50, so every pair is unlikely unless the birth dates match.
 from datetime import datetime
 
 import dates
@@ -15,7 +17,8 @@ import dates
 POINTS = {'birth_date': 50, 'sex': 20, 'region': 10, 'city': 10, 'coverage_type': 10}
 HIGH, POSSIBLE = 85, 60
 LABEL = {'birth_date': 'birth date', 'sex': 'sex', 'region': 'region', 'city': 'city', 'coverage_type': 'insurance'}
-LEVELS = {'high': 'High', 'possible': 'Possible', 'unlikely': 'Unlikely'}
+LEVELS = {'high': 'High-priority potential duplicate', 'possible': 'Possible duplicate', 'unlikely': 'Unlikely duplicate'}
+SCORES = {'high': f'{HIGH} or higher', 'possible': f'{POSSIBLE} to {HIGH - 1}', 'unlikely': f'below {POSSIBLE}'}
 DECISIONS = ('same_person', 'different_people')
 STATUSES = ('open', *DECISIONS)
 
@@ -63,14 +66,19 @@ def _patients(con):
 
 def _compare(new, existing):
     """The likely pairs of one new patient with the ones before them."""
-    out = []
-    for old in existing:
-        same = matching(new, old)
-        points = sum(POINTS[f] for f in same)
-        if points >= POSSIBLE:
-            out.append({'new_id': new['patient_id'], 'existing_id': old['patient_id'], 'score': points, 'level': level(points),
-                        'same': same, 'different': [f for f in POINTS if f not in same], 'new': new, 'existing': old})
-    return out
+    return [_pair(new, old) for old in existing if score(new, old) >= POSSIBLE]
+
+
+def _pair(new, old):
+    same = matching(new, old)
+    points = sum(POINTS[f] for f in same)
+    return {'new_id': new['patient_id'], 'existing_id': old['patient_id'], 'score': points, 'level': level(points),
+            'same': same, 'different': [f for f in POINTS if f not in same], 'new': new, 'existing': old}
+
+
+def _best(new, existing):
+    """The pair with the highest score, whatever its level; the earliest patient when several score the same."""
+    return _pair(new, max(existing, key=lambda old: score(new, old)))
 
 
 # While a pair can't be listed without the same birth date, only patients who share one are compared: comparing everyone
@@ -99,8 +107,17 @@ def pairs(con):
     return sorted(out, key=lambda p: (-p['score'], _number(p['new_id']), _number(p['existing_id'])))
 
 
+def closest(con):
+    """Each patient's best match among the ones registered before them, highest score first. It compares everyone with
+    everyone, so it is worked out only when someone asks to see it."""
+    everyone = _patients(con)
+    out = [_best(p, everyone[:i]) for i, p in enumerate(everyone) if i]
+    return sorted(out, key=lambda p: (-p['score'], _number(p['new_id'])))
+
+
 def check_new(connect, rows, known=()):
-    """Likely pairs for rows being entered under a patient ID nobody has yet. connect: opens the database, only when there
+    """Likely pairs for rows being entered under a patient ID nobody has yet, or the best match of a row that has none, so
+    every new patient gets a result. connect: opens the database, only when there
     is such a row; known: patient IDs already in the stored days."""
     rows = [{**r, 'patient_id': str(r.get('patient_id') or '').strip()} for r in rows]
     rows = [r for r in rows if r['patient_id'] not in known and _value('birth_date', r.get('birth_date'))]
@@ -109,7 +126,7 @@ def check_new(connect, rows, known=()):
     with connect() as con:
         existing = _patients(con)
     ids = {p['patient_id'] for p in existing}
-    return [p for r in rows if r['patient_id'] not in ids for p in _compare(r, existing)]
+    return [p for r in rows if existing and r['patient_id'] not in ids for p in _compare(r, existing) or [_best(r, existing)]]
 
 
 def decide(con, pair, decision, note, user):
@@ -142,6 +159,5 @@ def words(fields):
 
 def sentence(p):
     who = f'**{p["new_id"]}**' if p['new_id'] else 'A new row with no patient ID yet'
-    return (f'{who} looks like **{p["existing_id"]}** (score {p["score"]}, {LEVELS[p["level"]].lower()}'
-            f'{" priority" if p["level"] == "high" else ""}): same {words(p["same"])}'
+    return (f'{who} and **{p["existing_id"]}**: score {p["score"]}, {LEVELS[p["level"]].lower()}; same {words(p["same"]) or "nothing"}'
             + (f'; different {words(p["different"])}' if p['different'] else '') + '.')

@@ -44,7 +44,7 @@ All data in this repository is synthetic.
 
 ![The app reads the last 7 days from Redis and older days from Postgres; saves go to Postgres and then through the pipeline](docs/architecture.svg)
 
-The 26 tables and how they link:
+The 27 tables and how they link:
 
 ![patient_master has one row per patient; daily rows, held rows, admissions, coverage cases and flags link to it](docs/data_model.svg)
 
@@ -380,17 +380,18 @@ registered before them, and each matching detail adds points. A blank never matc
 
 | Score | Result |
 |---|---|
-| 85 or more | High priority |
-| 60 to 84 | Possible |
-| Below 60 | Unlikely, not shown |
+| 85 or higher | High-priority potential duplicate |
+| 60 to 84 | Possible duplicate |
+| Below 60 | Unlikely duplicate |
 
 - A pair can only reach 60 when the birth dates match: everything else adds up to 50. So a mistyped birth date hides
   a duplicate. Change `POINTS`, `HIGH` and `POSSIBLE` in that file after testing.
 - **A score of 100 is not proof.** Two people can share all of these details, so nothing is merged, held or blocked.
-- Pairs are listed at the bottom of **Rows to review**. The Receptionist or Admin records *Same person* or *Different
+- High-priority and possible pairs are listed at the bottom of **Rows to review**; *Show unlikely duplicates* there gives
+  every other patient's closest match. The Receptionist or Admin records *Same person* or *Different
   people* and what they checked. *Different people* comes back only if the pair's score rises. *Same person* stays
   listed until the day files use one ID.
-- While a new patient is being entered, the page also warns if they look like a patient already on record.
+- While a new patient is being entered, the page shows which of the three levels they fall in.
 
 ### 6. Make corrections
 

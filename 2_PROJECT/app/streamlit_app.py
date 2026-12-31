@@ -455,14 +455,17 @@ def day_table(date, key, prev=None, prev_label='', default_prefill=True):
     return df
 
 
-# A new patient ID whose details look like a patient already on record: said while the row is being entered, when it is
+# How each new patient scores against the patients already on record: said while the row is being entered, when it is
 # easiest to put right. It never blocks Save, because two people can share every detail.
 def likely_duplicates(df, records):
     found = duplicate_patients.check_new(store.connect, df.to_dict('records'), records)
-    if found:
-        st.warning('**Possibly already a patient.** Check these before saving. If it is the same person, use their existing '
-                   'patient ID. If not, save as usual.\n\n'
-                   + '\n'.join(f'- {duplicate_patients.sentence(p)}' for p in found))
+    todo = 'Check before saving. If it is the same person, use their existing patient ID. If not, save as usual.'
+    for level, box, what in (('high', st.error, todo), ('possible', st.warning, todo),
+                             ('unlikely', st.info, 'Nothing to do. The closest patient on record is shown.')):
+        at_level = [p for p in found if p['level'] == level]
+        if at_level:
+            box(f'**{duplicate_patients.LEVELS[level]} (score {duplicate_patients.SCORES[level]}).** {what}\n\n'
+                + '\n'.join(f'- {duplicate_patients.sentence(p)}' for p in at_level))
 
 
 # The table as the person sees it now: the stored base plus the edits the editor holds (st.data_editor state).
@@ -1007,18 +1010,18 @@ def core_reviews():
 # merged or held: saying "same person" keeps the pair listed until the day files use one ID.
 def duplicate_review():
     every = CTX['duplicates']
-    if not every:
-        return
     waiting, confirmed, apart = ([p for p in every if p['status'] == s] for s in duplicate_patients.STATUSES)
     with st.container(border=True, key='card_duplicates'):
-        st.markdown(f'### Possible duplicate patients ({len(waiting)})')
+        st.markdown(f'### Duplicate patients to check ({len(waiting)})')
         points = ', '.join(f'{duplicate_patients.LABEL[f]} {n}' for f, n in duplicate_patients.POINTS.items())
         st.caption(f'Two patient IDs that may be the same person, whatever the dates above. Points for each matching detail: {points}. '
-                   f'{duplicate_patients.HIGH} or more is high priority, {duplicate_patients.POSSIBLE} or more is possible. '
                    'Even a score of 100 is not proof: two people can share all of these details.')
+        ui.show([{'Score': duplicate_patients.SCORES[k].capitalize(), 'Result': name, 'Waiting for a decision':
+                  str(sum(p['level'] == k for p in waiting)) if k != 'unlikely' else 'No decision needed'}
+                 for k, name in duplicate_patients.LEVELS.items()])
         if waiting:
             ui.show([{'New patient': p['new_id'], 'Existing patient': p['existing_id'], 'Score': p['score'],
-                      'Priority': duplicate_patients.LEVELS[p['level']], 'Same': duplicate_patients.words(p['same']),
+                      'Result': duplicate_patients.LEVELS[p['level']], 'Same': duplicate_patients.words(p['same']),
                       'Different': duplicate_patients.words(p['different']) or '—'} for p in waiting])
         else:
             st.success('No pairs waiting for a decision.')
@@ -1032,6 +1035,14 @@ def duplicate_review():
         if apart:
             with st.expander(f'Checked: different people ({len(apart)})'):
                 _decided_duplicates(apart, 'apart')
+        if st.toggle(f'Show unlikely duplicates (score {duplicate_patients.SCORES["unlikely"]})', key='dup_unlikely'):
+            with store.connect() as con:
+                unlikely = [p for p in duplicate_patients.closest(con) if p['level'] == 'unlikely']
+            st.caption(f'{len(unlikely)} patient(s) whose closest match among the patients registered before them scores '
+                       f'{duplicate_patients.SCORES["unlikely"]}. Only the closest match is shown.')
+            ui.show([{'Patient': p['new_id'], 'Closest existing patient': p['existing_id'], 'Score': p['score'],
+                      'Result': duplicate_patients.LEVELS[p['level']], 'Same': duplicate_patients.words(p['same']) or '—'}
+                     for p in unlikely])
 
 
 # The list is part of the key: once a pair leaves it the browser would go on showing that pair's name over the next

@@ -47,7 +47,7 @@
 <path d="M1076 119V177" stroke="#526072" stroke-width="1.5" marker-start="url(#mg)" marker-end="url(#mg)"/>
 <path d="M606 252H569" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
 <rect x="320" y="376" width="1250" height="320" rx="12" fill="#F4FAF6" stroke="#CFE5D7" stroke-width="1.2"/>
-<text x="876" y="403" font-size="15" fill="#18212F" font-weight="700" text-anchor="start">Postgres: 26 tables</text>
+<text x="876" y="403" font-size="15" fill="#18212F" font-weight="700" text-anchor="start">Postgres: 27 tables</text>
 <text x="1097" y="403" font-size="12" fill="#526072" font-weight="400" text-anchor="start">the only authoritative copy, keeps every day</text>
 <rect x="336" y="420" width="230" height="260" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
 <path d="M336 468V428a8 8 0 0 1 8-8H558a8 8 0 0 1 8 8V468Z" fill="#E3EDFB" stroke="#B9C4D2" stroke-width="1.2"/>
@@ -62,7 +62,7 @@
 <text x="348" y="620" font-size="11" fill="#526072" font-weight="400" text-anchor="start">held_rows and daily_rows together</text>
 <rect x="606" y="420" width="230" height="260" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
 <path d="M606 468V428a8 8 0 0 1 8-8H828a8 8 0 0 1 8 8V468Z" fill="#FBEFCF" stroke="#B9C4D2" stroke-width="1.2"/>
-<text x="618" y="440" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">Workflow: 8 tables</text>
+<text x="618" y="440" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">Workflow: 9 tables</text>
 <text x="618" y="458" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">Runs, flags and people&#x27;s answers</text>
 <text x="618" y="488" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">pipeline_runs</text>
 <text x="618" y="506" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">flags</text>
@@ -72,6 +72,7 @@
 <text x="618" y="578" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">change_requests</text>
 <text x="618" y="596" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">notifications</text>
 <text x="618" y="614" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">app_settings</text>
+<text x="618" y="632" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">duplicate_reviews</text>
 <rect x="876" y="420" width="400" height="260" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
 <path d="M876 468V428a8 8 0 0 1 8-8H1268a8 8 0 0 1 8 8V468Z" fill="#DDF0E3" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="888" y="440" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">Core: 9 tables</text>

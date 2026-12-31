@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1610 1282" width="1610" height="1282" role="img" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" aria-label="How a day moves through the 26 tables. A saved day (day_files) becomes unchecked rows (held_rows), a pipeline run checks them, the core takes the rows that passed (day_uploads, daily_rows, admissions), and patient_master keeps one row per patient. Held rows become flags; a person fixes the row, accepts it or verifies the coverage, and the next run checks again."><rect width="1610" height="1282" fill="#fff"/><defs><marker id="mb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="15" markerHeight="15" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1F5FD1"/></marker><marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#B45309"/></marker><marker id="mg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#526072"/></marker></defs>
-<text x="40" y="42" font-size="21" fill="#18212F" font-weight="700" text-anchor="start">Data model: how a day moves through the 26 tables</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1610 1282" width="1610" height="1282" role="img" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" aria-label="How a day moves through the 27 tables. A saved day (day_files) becomes unchecked rows (held_rows), a pipeline run checks them, the core takes the rows that passed (day_uploads, daily_rows, admissions), and patient_master keeps one row per patient. Held rows become flags; a person fixes the row, accepts it or verifies the coverage, and the next run checks again."><rect width="1610" height="1282" fill="#fff"/><defs><marker id="mb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="15" markerHeight="15" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1F5FD1"/></marker><marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#B45309"/></marker><marker id="mg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#526072"/></marker></defs>
+<text x="40" y="42" font-size="21" fill="#18212F" font-weight="700" text-anchor="start">Data model: how a day moves through the 27 tables</text>
 <text x="40" y="65" font-size="13" fill="#526072" font-weight="400" text-anchor="start">Follow the blue arrows from left to right. Links between tables are written in the rows: &quot;FK patient_id → patient_master&quot;.</text>
 <path d="M1000 38H1030" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
 <text x="1038" y="42" font-size="12" fill="#18212F" font-weight="400" text-anchor="start">the main path</text>
@@ -7,7 +7,7 @@
 <text x="1208" y="42" font-size="12" fill="#18212F" font-weight="400" text-anchor="start">when a row is held</text>
 <path d="M1375 38H1405" fill="none" stroke="#526072" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mg)"/>
 <text x="1413" y="42" font-size="12" fill="#18212F" font-weight="400" text-anchor="start">copies and side records</text>
-<rect x="984" y="150" width="602" height="928" rx="12" fill="#F4FAF6" stroke="#CFE5D7" stroke-width="1.2"/>
+<rect x="984" y="150" width="602" height="946" rx="12" fill="#F4FAF6" stroke="#CFE5D7" stroke-width="1.2"/>
 <rect x="24" y="692" width="922" height="566" rx="12" fill="#FFFAEE" stroke="#EBD9A8" stroke-width="1.2"/>
 <text x="40" y="719" font-size="15" fill="#18212F" font-weight="700" text-anchor="start">If a row is held, a person decides</text>
 <text x="40" y="737" font-size="12" fill="#526072" font-weight="400" text-anchor="start">The answer is used by the next run.</text>
@@ -64,7 +64,7 @@
 <text x="70" y="610" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">reason</text>
 <path d="M165 354V416" fill="none" stroke="#526072" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mg)"/>
 <text x="175" y="390" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">old copy</text>
-<rect x="360" y="164" width="250" height="298" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<rect x="360" y="164" width="250" height="316" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
 <path d="M360 194V172a8 8 0 0 1 8-8H602a8 8 0 0 1 8 8V194Z" fill="#E3EDFB" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="372" y="184" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">held_rows</text>
 <text x="390" y="212" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">file_name</text>
@@ -81,16 +81,17 @@
 <text x="390" y="302" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">birth_date</text>
 <text x="390" y="320" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">sex</text>
 <text x="390" y="338" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">region</text>
-<text x="390" y="356" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_type</text>
-<text x="370" y="374" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
-<text x="390" y="374" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">facility_id</text>
-<text x="600" y="374" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ facilities</text>
-<text x="390" y="392" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_type</text>
-<text x="390" y="410" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">status</text>
-<text x="600" y="410" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">unchecked, held, copy</text>
-<text x="390" y="428" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">reason</text>
-<text x="600" y="428" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">why it is held</text>
-<text x="390" y="446" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">held_since</text>
+<text x="390" y="356" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">city</text>
+<text x="390" y="374" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_type</text>
+<text x="370" y="392" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
+<text x="390" y="392" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">facility_id</text>
+<text x="600" y="392" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ facilities</text>
+<text x="390" y="410" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_type</text>
+<text x="390" y="428" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">status</text>
+<text x="600" y="428" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">unchecked, held, copy</text>
+<text x="390" y="446" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">reason</text>
+<text x="600" y="446" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">why it is held</text>
+<text x="390" y="464" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">held_since</text>
 <rect x="680" y="164" width="250" height="226" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
 <path d="M680 194V172a8 8 0 0 1 8-8H922a8 8 0 0 1 8 8V194Z" fill="#FBEFCF" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="692" y="184" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">pipeline_runs</text>
@@ -132,7 +133,7 @@
 <text x="1030" y="320" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">uploaded_at</text>
 <text x="1030" y="338" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">status</text>
 <text x="1030" y="356" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">row_count</text>
-<rect x="1000" y="414" width="250" height="244" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<rect x="1000" y="414" width="250" height="262" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
 <path d="M1000 444V422a8 8 0 0 1 8-8H1242a8 8 0 0 1 8 8V444Z" fill="#DDF0E3" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="1012" y="434" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">daily_rows</text>
 <text x="1010" y="462" font-size="9" fill="#526072" font-weight="700" text-anchor="start">PK</text>
@@ -152,32 +153,33 @@
 <text x="1030" y="552" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">birth_date</text>
 <text x="1030" y="570" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">sex</text>
 <text x="1030" y="588" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">region</text>
-<text x="1030" y="606" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_type</text>
-<text x="1030" y="624" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_type</text>
-<text x="1030" y="642" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">run_date</text>
-<text x="1240" y="642" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">date entered</text>
-<rect x="1000" y="700" width="250" height="190" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
-<path d="M1000 730V708a8 8 0 0 1 8-8H1242a8 8 0 0 1 8 8V730Z" fill="#DDF0E3" stroke="#B9C4D2" stroke-width="1.2"/>
-<text x="1012" y="720" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">admissions</text>
-<text x="1010" y="748" font-size="9" fill="#526072" font-weight="700" text-anchor="start">PK</text>
-<text x="1030" y="748" font-size="10.8" fill="#18212F" font-weight="700" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_id</text>
-<text x="1010" y="766" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
-<text x="1030" y="766" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">patient_id</text>
-<text x="1240" y="766" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ patient_master</text>
+<text x="1030" y="606" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">city</text>
+<text x="1030" y="624" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_type</text>
+<text x="1030" y="642" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_type</text>
+<text x="1030" y="660" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">run_date</text>
+<text x="1240" y="660" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">date entered</text>
+<rect x="1000" y="718" width="250" height="190" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<path d="M1000 748V726a8 8 0 0 1 8-8H1242a8 8 0 0 1 8 8V748Z" fill="#DDF0E3" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="1012" y="738" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">admissions</text>
+<text x="1010" y="766" font-size="9" fill="#526072" font-weight="700" text-anchor="start">PK</text>
+<text x="1030" y="766" font-size="10.8" fill="#18212F" font-weight="700" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_id</text>
 <text x="1010" y="784" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
-<text x="1030" y="784" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">facility_id</text>
-<text x="1240" y="784" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ facilities</text>
-<text x="1030" y="802" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admit_date</text>
-<text x="1030" y="820" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">discharge_date</text>
-<text x="1030" y="838" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_type</text>
-<text x="1030" y="856" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">length_of_stay</text>
-<text x="1010" y="874" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
-<text x="1030" y="874" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">source_run_id</text>
-<text x="1240" y="874" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ pipeline_runs</text>
+<text x="1030" y="784" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">patient_id</text>
+<text x="1240" y="784" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ patient_master</text>
+<text x="1010" y="802" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
+<text x="1030" y="802" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">facility_id</text>
+<text x="1240" y="802" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ facilities</text>
+<text x="1030" y="820" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admit_date</text>
+<text x="1030" y="838" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">discharge_date</text>
+<text x="1030" y="856" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_type</text>
+<text x="1030" y="874" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">length_of_stay</text>
+<text x="1010" y="892" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
+<text x="1030" y="892" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">source_run_id</text>
+<text x="1240" y="892" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ pipeline_runs</text>
 <path d="M1125 372V411" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
 <text x="1137" y="397" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">its rows</text>
-<path d="M1125 658V697" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
-<text x="1137" y="683" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">grouped into stays</text>
+<path d="M1125 676V715" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<text x="1137" y="701" font-size="11.5" fill="#526072" font-weight="400" text-anchor="start">grouped into stays</text>
 <rect x="1320" y="164" width="250" height="100" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
 <path d="M1320 194V172a8 8 0 0 1 8-8H1562a8 8 0 0 1 8 8V194Z" fill="#DDF0E3" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="1332" y="184" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">facilities</text>
@@ -192,7 +194,7 @@
 <text x="1332" y="309" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">Movement log</text>
 <text x="1332" y="326" font-size="11" fill="#526072" font-weight="400" text-anchor="start">Each arrival, transfer and discharge</text>
 <text x="1332" y="349" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">admission_events</text>
-<rect x="1320" y="484" width="250" height="406" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<rect x="1320" y="484" width="250" height="424" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
 <path d="M1320 514V492a8 8 0 0 1 8-8H1562a8 8 0 0 1 8 8V514Z" fill="#DDF0E3" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="1332" y="504" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">patient_master</text>
 <text x="1330" y="532" font-size="9" fill="#526072" font-weight="700" text-anchor="start">PK</text>
@@ -200,56 +202,59 @@
 <text x="1350" y="550" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">birth_date</text>
 <text x="1350" y="568" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">sex</text>
 <text x="1350" y="586" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">region</text>
-<text x="1350" y="604" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_type</text>
-<text x="1560" y="604" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">now</text>
-<text x="1350" y="622" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_since</text>
-<text x="1350" y="640" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_history</text>
-<text x="1560" y="640" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">list of periods</text>
-<text x="1330" y="658" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
-<text x="1350" y="658" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">current_facility_id</text>
-<text x="1560" y="658" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ facilities</text>
+<text x="1350" y="604" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">city</text>
+<text x="1350" y="622" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_type</text>
+<text x="1560" y="622" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">now</text>
+<text x="1350" y="640" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_since</text>
+<text x="1350" y="658" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">coverage_history</text>
+<text x="1560" y="658" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">list of periods</text>
 <text x="1330" y="676" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
-<text x="1350" y="676" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">current_admission_id</text>
-<text x="1560" y="676" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ admissions</text>
-<text x="1350" y="694" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">in_hospital</text>
-<text x="1560" y="694" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">yes or no</text>
-<text x="1350" y="712" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">first_admit_date</text>
-<text x="1350" y="730" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">last_admit_date</text>
-<text x="1350" y="748" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">last_discharge_date</text>
-<text x="1350" y="766" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">total_admissions</text>
-<text x="1350" y="784" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">total_days_in_hospital</text>
-<text x="1350" y="802" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">last_seen_on</text>
-<text x="1350" y="820" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">open_flags</text>
-<text x="1560" y="820" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">counted from flags</text>
-<text x="1350" y="838" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">last_coverage_case</text>
-<text x="1560" y="838" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">its status</text>
-<text x="1330" y="856" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
-<text x="1350" y="856" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">source_run_id</text>
-<text x="1560" y="856" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ pipeline_runs</text>
-<text x="1350" y="874" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">updated_at</text>
+<text x="1350" y="676" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">current_facility_id</text>
+<text x="1560" y="676" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ facilities</text>
+<text x="1330" y="694" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
+<text x="1350" y="694" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">current_admission_id</text>
+<text x="1560" y="694" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ admissions</text>
+<text x="1350" y="712" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">in_hospital</text>
+<text x="1560" y="712" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">yes or no</text>
+<text x="1350" y="730" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">first_admit_date</text>
+<text x="1350" y="748" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">last_admit_date</text>
+<text x="1350" y="766" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">last_discharge_date</text>
+<text x="1350" y="784" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">total_admissions</text>
+<text x="1350" y="802" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">total_days_in_hospital</text>
+<text x="1350" y="820" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">last_seen_on</text>
+<text x="1350" y="838" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">open_flags</text>
+<text x="1560" y="838" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">counted from flags</text>
+<text x="1350" y="856" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">last_coverage_case</text>
+<text x="1560" y="856" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">its status</text>
+<text x="1330" y="874" font-size="9" fill="#526072" font-weight="700" text-anchor="start">FK</text>
+<text x="1350" y="874" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">source_run_id</text>
+<text x="1560" y="874" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">→ pipeline_runs</text>
+<text x="1350" y="892" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">updated_at</text>
 <path d="M1250 544H1317" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
-<path d="M1250 790H1317" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
+<path d="M1250 808H1317" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
 <path d="M290 224H357" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
 <path d="M610 224H677" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
 <path d="M930 224H997" fill="none" stroke="#1F5FD1" stroke-width="3.5" stroke-linejoin="round" marker-end="url(#mb)"/>
 <text x="957" y="214" font-size="11.5" fill="#1F5FD1" font-weight="700" text-anchor="middle">passed</text>
-<rect x="1000" y="940" width="570" height="109" rx="8" fill="#DDF0E3" stroke="#B9C4D2" stroke-width="1.2"/>
-<text x="1012" y="961" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">Questions the core still asks</text>
-<text x="1012" y="978" font-size="11" fill="#526072" font-weight="400" text-anchor="start">Its own checks found a difference, or a patient is missing the next day. Answers are kept and reused.</text>
-<text x="1012" y="1001" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">review_items</text>
-<text x="1012" y="1019" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">review_decisions</text>
-<text x="1012" y="1037" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">discharge_answers</text>
-<text x="1150" y="1001" font-size="10.8" fill="#526072" font-weight="400" text-anchor="start">what to look at</text>
-<text x="1150" y="1019" font-size="10.8" fill="#526072" font-weight="400" text-anchor="start">accepted or rejected</text>
-<text x="1150" y="1037" font-size="10.8" fill="#526072" font-weight="400" text-anchor="start">discharged or still admitted</text>
-<path d="M1125 890V938" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
-<text x="1137" y="919" font-size="11.5" fill="#B45309" font-weight="400" text-anchor="start">needs an answer</text>
-<rect x="984" y="1096" width="602" height="109" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
-<text x="996" y="1117" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">Outside the flow</text>
-<text x="996" y="1134" font-size="11" fill="#526072" font-weight="400" text-anchor="start">Messages to people, settings, and a log of what happened</text>
-<text x="996" y="1157" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">notifications</text>
-<text x="996" y="1175" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">app_settings</text>
-<text x="996" y="1193" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">ingest_log</text>
+<rect x="1000" y="958" width="570" height="109" rx="8" fill="#DDF0E3" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="1012" y="979" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">Questions the core still asks</text>
+<text x="1012" y="996" font-size="11" fill="#526072" font-weight="400" text-anchor="start">Its own checks found a difference, or a patient is missing the next day. Answers are kept and reused.</text>
+<text x="1012" y="1019" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">review_items</text>
+<text x="1012" y="1037" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">review_decisions</text>
+<text x="1012" y="1055" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">discharge_answers</text>
+<text x="1150" y="1019" font-size="10.8" fill="#526072" font-weight="400" text-anchor="start">what to look at</text>
+<text x="1150" y="1037" font-size="10.8" fill="#526072" font-weight="400" text-anchor="start">accepted or rejected</text>
+<text x="1150" y="1055" font-size="10.8" fill="#526072" font-weight="400" text-anchor="start">discharged or still admitted</text>
+<path d="M1125 908V956" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
+<text x="1137" y="937" font-size="11.5" fill="#B45309" font-weight="400" text-anchor="start">needs an answer</text>
+<rect x="984" y="1114" width="602" height="127" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
+<text x="996" y="1135" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">Outside the flow</text>
+<text x="996" y="1152" font-size="11" fill="#526072" font-weight="400" text-anchor="start">Messages to people, settings, a log of what happened, and decisions on possible duplicate patients</text>
+<text x="996" y="1175" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">notifications</text>
+<text x="996" y="1193" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">app_settings</text>
+<text x="996" y="1211" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">ingest_log</text>
+<text x="996" y="1229" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">duplicate_reviews</text>
+<text x="1150" y="1229" font-size="10.8" fill="#526072" font-weight="400" text-anchor="start">two patient IDs: same person or different people</text>
 <rect x="360" y="758" width="250" height="352" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
 <path d="M360 788V766a8 8 0 0 1 8-8H602a8 8 0 0 1 8 8V788Z" fill="#FBEFCF" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="372" y="778" font-size="13.5" fill="#18212F" font-weight="700" text-anchor="start">flags</text>
@@ -276,8 +281,8 @@
 <text x="390" y="1076" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">resolution_method</text>
 <text x="390" y="1094" font-size="10.8" fill="#18212F" font-weight="400" text-anchor="start" font-family="Menlo, Consolas, monospace">times_reopened</text>
 <text x="600" y="1094" font-size="10.5" fill="#526072" font-weight="400" text-anchor="end">count</text>
-<path d="M485 462V756" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
-<text x="495" y="492" font-size="11.5" fill="#B45309" font-weight="700" text-anchor="start">held: a flag says why</text>
+<path d="M485 480V756" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
+<text x="495" y="510" font-size="11.5" fill="#B45309" font-weight="700" text-anchor="start">held: a flag says why</text>
 <rect x="40" y="758" width="250" height="88" rx="8" fill="#FBEFCF" stroke="#B9C4D2" stroke-width="1.2"/>
 <text x="52" y="779" font-size="13" fill="#18212F" font-weight="700" text-anchor="start">Fix the row</text>
 <text x="52" y="796" font-size="11" fill="#526072" font-weight="400" text-anchor="start">An edit to an earlier day also needs</text>

@@ -160,9 +160,18 @@ def test_new_rows_are_checked_while_they_are_entered(app):
     build()
     row = lambda pid, **c: {**ANN, 'patient_id': pid, **c}
     found = dup.check_new(app.connect, [row('P001'), row('P009'), row(''), row('P010', birth_date=''), row('P011', birth_date='1990-01-01')])
-    assert [(p['new_id'], p['existing_id'], p['score']) for p in found] == [('P009', 'P001', 100), ('', 'P001', 100)]
-    assert 'high priority' in dup.sentence(found[0])
+    assert [(p['new_id'], p['existing_id'], p['score']) for p in found] == [('P009', 'P001', 100), ('', 'P001', 100), ('P011', 'P001', 50)]
+    assert 'high-priority potential duplicate' in dup.sentence(found[0]) and 'unlikely duplicate' in dup.sentence(found[2])
     assert dup.check_new(None, [row('P009')], known={'P009'}) == []        # already a patient: the database isn't opened
+
+
+def test_every_patient_has_a_closest_match(app):
+    save('2026-10-01', P1)
+    save('2026-10-02', P1, ('P002', '1990-01-01', 'F', 'West', 'Denver', 'Medicaid', 'F001', 'Emergency'))
+    build()
+    with app.connect() as con:
+        assert dup.pairs(con) == []
+        assert [(p['new_id'], p['existing_id'], p['score'], p['level']) for p in dup.closest(con)] == [('P002', 'P001', 20, 'unlikely')]
 
 
 def test_changing_only_the_city_of_an_older_row_is_seen(app):

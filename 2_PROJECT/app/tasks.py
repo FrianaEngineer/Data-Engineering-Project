@@ -49,8 +49,9 @@ def home_tasks(user, can, status, found, flags_df, requests_df, decidable, cases
                       'issues', i['patient_id']) for i in readmits]
     if can('daily.edit') and duplicates:
         first, high = duplicates[0], sum(d['level'] == 'high' for d in duplicates)
+        counts = [f'{n} {what}' for n, what in ((high, 'high-priority'), (len(duplicates) - high, 'possible')) if n]
         out.append(_task('wait' if high else 'info', 'High priority' if high else 'Needs a check',
-                         f'{len(duplicates)} possible duplicate patient(s) to check ({first["new_id"]} and '
+                         f'{" and ".join(counts)} duplicate patient(s) to check ({first["new_id"]} and '
                          f'{first["existing_id"]}, score {first["score"]}' + (', …' if len(duplicates) > 1 else '') + ')',
                          'Check duplicates', 'issues'))
     if can('flags.resolve') and len(flags_df):

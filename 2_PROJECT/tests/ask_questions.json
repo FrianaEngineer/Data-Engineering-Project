@@ -1,0 +1,735 @@
+{
+  "about": "Ask the data test questions. Each question has one or more hand-written reference queries; expected is the first row each reference returns on the released gold data (run RUN_20261226_091749). A model's answer is correct when every value of one expected row appears in the first look_in_rows rows of its result. compare_models.py runs these and warns when the data no longer gives these answers.",
+  "questions": [
+    {
+      "id": 1,
+      "category": "Counts",
+      "question": "how many admissions are there in total",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions"
+      ],
+      "expected": [
+        [
+          "44"
+        ]
+      ]
+    },
+    {
+      "id": 2,
+      "category": "Counts",
+      "question": "how many patients are there",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_patients"
+      ],
+      "expected": [
+        [
+          "38"
+        ]
+      ]
+    },
+    {
+      "id": 3,
+      "category": "Counts",
+      "question": "how many times has P004 been admitted",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE patient_id = 'P004'"
+      ],
+      "expected": [
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "id": 4,
+      "category": "Counts",
+      "question": "how many times has P001 been admitted",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE patient_id = 'P001'"
+      ],
+      "expected": [
+        [
+          "5"
+        ]
+      ]
+    },
+    {
+      "id": 5,
+      "category": "Counts",
+      "question": "how many admissions does P002 have",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE patient_id = 'P002'"
+      ],
+      "expected": [
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "id": 6,
+      "category": "Counts",
+      "question": "how many admissions were at F002",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE facility_id = 'F002'"
+      ],
+      "expected": [
+        [
+          "18"
+        ]
+      ]
+    },
+    {
+      "id": 7,
+      "category": "Counts",
+      "question": "how many admissions were at the North Public Medical Center",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions a JOIN gold_facilities f ON f.facility_id = a.facility_id WHERE f.facility_name = 'North Public Medical Center'"
+      ],
+      "expected": [
+        [
+          "13"
+        ]
+      ]
+    },
+    {
+      "id": 8,
+      "category": "Counts",
+      "question": "how many emergency admissions were there",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE admission_type = 'Emergency'"
+      ],
+      "expected": [
+        [
+          "19"
+        ]
+      ]
+    },
+    {
+      "id": 9,
+      "category": "Counts",
+      "question": "how many elective admissions were there at F001",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE admission_type = 'Elective' AND facility_id = 'F001'"
+      ],
+      "expected": [
+        [
+          "6"
+        ]
+      ]
+    },
+    {
+      "id": 10,
+      "category": "Counts",
+      "question": "how many urgent admissions were there in F003",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE admission_type = 'Urgent' AND facility_id = 'F003'"
+      ],
+      "expected": [
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "id": 11,
+      "category": "Patients",
+      "question": "how many patients have Medicaid",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_patients WHERE coverage_type = 'Medicaid'"
+      ],
+      "expected": [
+        [
+          "11"
+        ]
+      ]
+    },
+    {
+      "id": 12,
+      "category": "Patients",
+      "question": "how many patients have Commercial coverage",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_patients WHERE coverage_type = 'Commercial'"
+      ],
+      "expected": [
+        [
+          "16"
+        ]
+      ]
+    },
+    {
+      "id": 13,
+      "category": "Patients",
+      "question": "how many male patients are there",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_patients WHERE sex = 'M'"
+      ],
+      "expected": [
+        [
+          "20"
+        ]
+      ]
+    },
+    {
+      "id": 14,
+      "category": "Patients",
+      "question": "how many patients live in the Midwest",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_patients WHERE region = 'Midwest'"
+      ],
+      "expected": [
+        [
+          "9"
+        ]
+      ]
+    },
+    {
+      "id": 15,
+      "category": "Patients",
+      "question": "which region do most Medicaid patients live in",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT region, COUNT(*) AS n FROM gold_patients WHERE coverage_type = 'Medicaid' GROUP BY region ORDER BY n DESC, region LIMIT 1",
+        "SELECT region, COUNT(*) AS n FROM gold_patients WHERE coverage_type = 'Medicaid' GROUP BY region ORDER BY n DESC, region DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "Northeast"
+        ],
+        [
+          "West"
+        ]
+      ]
+    },
+    {
+      "id": 16,
+      "category": "Patients",
+      "question": "who is the oldest patient",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT patient_id FROM gold_patients ORDER BY birth_date LIMIT 1"
+      ],
+      "expected": [
+        [
+          "P034"
+        ]
+      ]
+    },
+    {
+      "id": 17,
+      "category": "Patients",
+      "question": "how many patients were born before 1960",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_patients WHERE birth_date < '1960-01-01'"
+      ],
+      "expected": [
+        [
+          "8"
+        ]
+      ]
+    },
+    {
+      "id": 18,
+      "category": "Most common",
+      "question": "what is the most common admission type",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT admission_type, COUNT(*) AS n FROM gold_decision_ready_admissions GROUP BY 1 ORDER BY n DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "Emergency"
+        ]
+      ]
+    },
+    {
+      "id": 19,
+      "category": "Most common",
+      "question": "which facility had the most admissions",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT facility_id, COUNT(*) AS n FROM gold_decision_ready_admissions GROUP BY 1 ORDER BY n DESC LIMIT 1",
+        "SELECT f.facility_name FROM gold_decision_ready_admissions a JOIN gold_facilities f ON f.facility_id = a.facility_id GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "F002"
+        ],
+        [
+          "Central Public Medical Center"
+        ]
+      ]
+    },
+    {
+      "id": 20,
+      "category": "Most common",
+      "question": "which facility had the fewest admissions",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT facility_id, COUNT(*) AS n FROM gold_decision_ready_admissions GROUP BY 1 ORDER BY n, 1 LIMIT 1",
+        "SELECT facility_id, COUNT(*) AS n FROM gold_decision_ready_admissions GROUP BY 1 ORDER BY n, 1 DESC LIMIT 1",
+        "SELECT f.facility_name FROM gold_decision_ready_admissions a JOIN gold_facilities f ON f.facility_id = a.facility_id GROUP BY 1 ORDER BY COUNT(*), 1 LIMIT 1",
+        "SELECT f.facility_name FROM gold_decision_ready_admissions a JOIN gold_facilities f ON f.facility_id = a.facility_id GROUP BY 1 ORDER BY COUNT(*), 1 DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "F001"
+        ],
+        [
+          "F003"
+        ],
+        [
+          "North Public Medical Center"
+        ],
+        [
+          "South Public Medical Center"
+        ]
+      ]
+    },
+    {
+      "id": 21,
+      "category": "Most common",
+      "question": "which patient has been admitted the most",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT patient_id, COUNT(*) AS n FROM gold_decision_ready_admissions GROUP BY 1 ORDER BY n DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "P001"
+        ]
+      ]
+    },
+    {
+      "id": 22,
+      "category": "Most common",
+      "question": "what is the most common coverage type",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT coverage_type, COUNT(*) AS n FROM gold_patients GROUP BY 1 ORDER BY n DESC LIMIT 1",
+        "SELECT coverage_at_admit, COUNT(*) AS n FROM gold_admission_coverage GROUP BY 1 ORDER BY n DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "Commercial"
+        ],
+        [
+          "Commercial"
+        ]
+      ]
+    },
+    {
+      "id": 23,
+      "category": "Most common",
+      "question": "what was the most common coverage at admission",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT coverage_at_admit, COUNT(*) AS n FROM gold_admission_coverage GROUP BY 1 ORDER BY n DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "Commercial"
+        ]
+      ]
+    },
+    {
+      "id": 24,
+      "category": "Most common",
+      "question": "what is the most common admission type in F001",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT admission_type, COUNT(*) AS n FROM gold_decision_ready_admissions WHERE facility_id = 'F001' GROUP BY 1 ORDER BY n DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "Elective"
+        ]
+      ]
+    },
+    {
+      "id": 25,
+      "category": "Most common",
+      "question": "what is the most common admission type at F003",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT admission_type, COUNT(*) AS n FROM gold_decision_ready_admissions WHERE facility_id = 'F003' GROUP BY 1 ORDER BY n DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "Emergency"
+        ]
+      ]
+    },
+    {
+      "id": 26,
+      "category": "Most common",
+      "question": "what was the most common coverage at admit in F002",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT coverage_at_admit, COUNT(*) AS n FROM gold_admission_coverage WHERE facility_id = 'F002' GROUP BY 1 ORDER BY n DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "Commercial"
+        ]
+      ]
+    },
+    {
+      "id": 27,
+      "category": "Most common",
+      "question": "whats the most common admission and cov type in F001",
+      "look_in_rows": 2,
+      "reference_sql": [
+        "SELECT (SELECT admission_type FROM gold_decision_ready_admissions WHERE facility_id = 'F001' GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1), (SELECT coverage_at_admit FROM gold_admission_coverage WHERE facility_id = 'F001' GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT 1)",
+        "SELECT (SELECT admission_type FROM gold_decision_ready_admissions WHERE facility_id = 'F001' GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1), (SELECT coverage_at_admit FROM gold_admission_coverage WHERE facility_id = 'F001' GROUP BY 1 ORDER BY COUNT(*) DESC, 1 DESC LIMIT 1)"
+      ],
+      "expected": [
+        [
+          "Elective",
+          "Commercial"
+        ],
+        [
+          "Elective",
+          "Medicaid"
+        ]
+      ]
+    },
+    {
+      "id": 28,
+      "category": "Length of stay",
+      "question": "what is the average length of stay",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT ROUND(AVG(CAST(NULLIF(length_of_stay, '') AS NUMERIC)), 1) FROM gold_decision_ready_admissions"
+      ],
+      "expected": [
+        [
+          "6.1"
+        ]
+      ]
+    },
+    {
+      "id": 29,
+      "category": "Length of stay",
+      "question": "what is the longest hospital stay in days",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT MAX(CAST(NULLIF(length_of_stay, '') AS NUMERIC)) FROM gold_decision_ready_admissions"
+      ],
+      "expected": [
+        [
+          "24"
+        ]
+      ]
+    },
+    {
+      "id": 30,
+      "category": "Length of stay",
+      "question": "which admission had the longest stay",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT admission_id FROM gold_decision_ready_admissions WHERE CAST(NULLIF(length_of_stay, '') AS NUMERIC) IS NOT NULL ORDER BY CAST(NULLIF(length_of_stay, '') AS NUMERIC) DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "A006"
+        ]
+      ]
+    },
+    {
+      "id": 31,
+      "category": "Length of stay",
+      "question": "which patient had the longest stay",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT patient_id FROM gold_decision_ready_admissions WHERE CAST(NULLIF(length_of_stay, '') AS NUMERIC) IS NOT NULL ORDER BY CAST(NULLIF(length_of_stay, '') AS NUMERIC) DESC LIMIT 1"
+      ],
+      "expected": [
+        [
+          "P004"
+        ]
+      ]
+    },
+    {
+      "id": 32,
+      "category": "Length of stay",
+      "question": "what is the average length of stay for emergency admissions",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT ROUND(AVG(CAST(NULLIF(length_of_stay, '') AS NUMERIC)), 1) FROM gold_decision_ready_admissions WHERE admission_type = 'Emergency'"
+      ],
+      "expected": [
+        [
+          "6.2"
+        ]
+      ]
+    },
+    {
+      "id": 33,
+      "category": "Length of stay",
+      "question": "which admission type has the longest average stay",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT admission_type FROM gold_decision_ready_admissions GROUP BY 1 ORDER BY AVG(CAST(NULLIF(length_of_stay, '') AS NUMERIC)) DESC NULLS LAST LIMIT 1"
+      ],
+      "expected": [
+        [
+          "Elective"
+        ]
+      ]
+    },
+    {
+      "id": 34,
+      "category": "Length of stay",
+      "question": "what is the average length of stay at F002",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT ROUND(AVG(CAST(NULLIF(length_of_stay, '') AS NUMERIC)), 1) FROM gold_decision_ready_admissions WHERE facility_id = 'F002'"
+      ],
+      "expected": [
+        [
+          "4.8"
+        ]
+      ]
+    },
+    {
+      "id": 35,
+      "category": "Length of stay",
+      "question": "how many admissions lasted more than 5 days",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE CAST(NULLIF(length_of_stay, '') AS NUMERIC) > 5"
+      ],
+      "expected": [
+        [
+          "18"
+        ]
+      ]
+    },
+    {
+      "id": 36,
+      "category": "Length of stay",
+      "question": "how many stays were 0 days long",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE CAST(NULLIF(length_of_stay, '') AS NUMERIC) = 0"
+      ],
+      "expected": [
+        [
+          "7"
+        ]
+      ]
+    },
+    {
+      "id": 37,
+      "category": "Length of stay",
+      "question": "how many patients are still in hospital",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(DISTINCT patient_id) FROM gold_decision_ready_admissions WHERE discharge_date IS NULL OR discharge_date = ''"
+      ],
+      "expected": [
+        [
+          "8"
+        ]
+      ]
+    },
+    {
+      "id": 38,
+      "category": "Length of stay",
+      "question": "how many admissions have no discharge date yet",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE discharge_date IS NULL OR discharge_date = ''"
+      ],
+      "expected": [
+        [
+          "8"
+        ]
+      ]
+    },
+    {
+      "id": 39,
+      "category": "Dates",
+      "question": "how many admissions were there in October 2026",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE admit_date >= '2026-10-01' AND admit_date < '2026-11-01'"
+      ],
+      "expected": [
+        [
+          "14"
+        ]
+      ]
+    },
+    {
+      "id": 40,
+      "category": "Dates",
+      "question": "how many admissions were there in November 2026",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE admit_date >= '2026-11-01' AND admit_date < '2026-12-01'"
+      ],
+      "expected": [
+        [
+          "16"
+        ]
+      ]
+    },
+    {
+      "id": 41,
+      "category": "Dates",
+      "question": "when was the first admission",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT MIN(admit_date) FROM gold_decision_ready_admissions"
+      ],
+      "expected": [
+        [
+          "2026-10-01"
+        ]
+      ]
+    },
+    {
+      "id": 42,
+      "category": "Dates",
+      "question": "when was the most recent admission",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT MAX(admit_date) FROM gold_decision_ready_admissions"
+      ],
+      "expected": [
+        [
+          "2026-12-26"
+        ]
+      ]
+    },
+    {
+      "id": 43,
+      "category": "Dates",
+      "question": "how many admissions were there on 2026-11-16",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE admit_date = '2026-11-16'"
+      ],
+      "expected": [
+        [
+          "3"
+        ]
+      ]
+    },
+    {
+      "id": 44,
+      "category": "Dates",
+      "question": "when was P001 last admitted",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT MAX(admit_date) FROM gold_decision_ready_admissions WHERE patient_id = 'P001'"
+      ],
+      "expected": [
+        [
+          "2026-11-13"
+        ]
+      ]
+    },
+    {
+      "id": 45,
+      "category": "Dates",
+      "question": "how many admissions were there between November 1 and November 7 2026",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_decision_ready_admissions WHERE admit_date BETWEEN '2026-11-01' AND '2026-11-07'"
+      ],
+      "expected": [
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "id": 46,
+      "category": "Coverage changes",
+      "question": "how many admissions had a coverage change during the stay",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_admission_coverage WHERE changed_during_stay = 'yes'"
+      ],
+      "expected": [
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "id": 47,
+      "category": "Coverage changes",
+      "question": "how many patients have ever changed coverage",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(DISTINCT patient_id) FROM gold_admission_coverage WHERE patient_changed_coverage = 'yes'"
+      ],
+      "expected": [
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "id": 48,
+      "category": "Coverage changes",
+      "question": "how many coverage periods does P001 have",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT COUNT(*) FROM gold_scd2_coverage_history WHERE patient_id = 'P001'"
+      ],
+      "expected": [
+        [
+          "3"
+        ]
+      ]
+    },
+    {
+      "id": 49,
+      "category": "Coverage changes",
+      "question": "what coverage did P004 have when admitted",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT coverage_at_admit FROM gold_admission_coverage WHERE patient_id = 'P004'"
+      ],
+      "expected": [
+        [
+          "Commercial"
+        ]
+      ]
+    },
+    {
+      "id": 50,
+      "category": "Coverage changes",
+      "question": "what is P001's current coverage",
+      "look_in_rows": 1,
+      "reference_sql": [
+        "SELECT coverage_type FROM gold_patients WHERE patient_id = 'P001'"
+      ],
+      "expected": [
+        [
+          "Medicare"
+        ]
+      ]
+    }
+  ]
+}

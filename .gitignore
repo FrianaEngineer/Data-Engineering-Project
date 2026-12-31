@@ -28,6 +28,9 @@ __pycache__/
 !2_PROJECT/data/bronze/facilities.csv
 !2_PROJECT/data/fixtures/baseline_admissions.csv
 !2_PROJECT/engineering/contracts/data_contract.json
+# ...and the questions and earlier prompts the tests and compare_models.py read
+!2_PROJECT/app/old_prompts.json
+!2_PROJECT/tests/ask_questions*.json
 outputs/
 test_files/
 docs/
