@@ -82,7 +82,7 @@ def sentence(e):
     }.get(e['event'], f'Patient {pid}: {e["event"]} on {d}.')
 
 
-# Split audit records into normal patient movements and genuine validation issues. scd_demo.py's
+# Split audit records into normal patient movements and genuine validation issues. coverage_history.py's
 # patient_not_in_every_day only says a patient wasn't in every day file, which is normal between
 # stays, so it is replaced by what actually happened. Every other record is kept as an issue.
 def split_audit(audit, events):

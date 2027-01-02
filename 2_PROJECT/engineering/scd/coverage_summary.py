@@ -1,5 +1,5 @@
-# Counts patients by coverage type, and how many changed coverage type, from scd_demo.py's history.
-# Reads  data/gold/scd2_coverage_history.csv (engineering/scd/scd_demo.py)
+# Counts patients by coverage type, and how many changed coverage type, from coverage_history.py's history.
+# Reads  data/gold/scd2_coverage_history.csv (engineering/scd/coverage_history.py)
 # Writes outputs/coverage_summary.json
 #   patients_by_current_coverage  patients per coverage type, using each patient's current version
 #   patients_who_changed_coverage patients with more than one coverage version, and what they changed from/to
@@ -10,7 +10,7 @@ import pandas as pd, json, sys
 ROOT = Path(__file__).resolve().parents[2]
 HISTORY = ROOT / 'data/gold/scd2_coverage_history.csv'
 if not HISTORY.exists():
-    sys.exit(f'{HISTORY.relative_to(ROOT)} not found; run engineering/scd/scd_demo.py first')
+    sys.exit(f'{HISTORY.relative_to(ROOT)} not found; run engineering/scd/coverage_history.py first')
 
 hist = pd.read_csv(HISTORY, dtype=str, keep_default_na=False).sort_values(['patient_id', 'effective_from'])
 current = hist[hist['current_flag'] == '1']

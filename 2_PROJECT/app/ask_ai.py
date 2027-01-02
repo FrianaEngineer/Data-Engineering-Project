@@ -1,4 +1,4 @@
-# brain.py: turns a plain question ("which patient has been admitted the most?") into a SQL query with a local
+# ask_ai.py: turns a plain question ("which patient has been admitted the most?") into a SQL query with a local
 # LLM, then runs that query safely on the core tables (and gold, for coverage history).
 #
 # How it fits together (read the sections in order):
@@ -18,8 +18,8 @@
 # Nothing leaves the computer.
 #
 # Try it from the project folder:
-#   uv run python 2_PROJECT/app/brain.py "how many times has P004 been admitted"
-#   uv run python 2_PROJECT/app/brain.py "what is the most common admission type" --model sqlcoder-chat:latest
+#   uv run python 2_PROJECT/app/ask_ai.py "how many times has P004 been admitted"
+#   uv run python 2_PROJECT/app/ask_ai.py "what is the most common admission type" --model sqlcoder-chat:latest
 import json
 import os
 import re

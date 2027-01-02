@@ -1,5 +1,5 @@
 # Builds evaluation/ask_questions_holdout.json: 20 Ask the data questions kept apart from evaluation/ask_questions.json.
-# They were written after the revised prompt in app/brain.py was finished and are never used to change it, so the
+# They were written after the revised prompt in app/ask_ai.py was finished and are never used to change it, so the
 # score on them shows how the prompts do on questions they weren't written for.
 #
 # Each answer is worked out twice, in two independent ways, and the file is only written if both agree:
@@ -17,7 +17,7 @@ import pandas as pd
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / 'app'))
-import brain
+import ask_ai
 import store
 
 A, C, P, F, H = ('gold_decision_ready_admissions', 'gold_admission_coverage', 'gold_patients', 'gold_facilities',
@@ -129,7 +129,7 @@ for i, (cat, question, refs, checks) in enumerate(Q, 1):
     assert question not in old, ('already in the tuning set', question)
     expected = []
     for sql, check in zip(refs, checks):
-        row = brain.run_sql(sql).drop(columns=['n'], errors='ignore').iloc[0]
+        row = ask_ai.run_sql(sql).drop(columns=['n'], errors='ignore').iloc[0]
         assert row.notna().all(), (question, sql)
         assert [norm(v) for v in row] == [norm(v) for v in check], ('SQL and pandas disagree', question,
                                                                      list(row), check)
@@ -140,7 +140,7 @@ for i, (cat, question, refs, checks) in enumerate(Q, 1):
 
 run_id = store.query('SELECT run_id FROM pipeline_runs WHERE released ORDER BY started_at DESC LIMIT 1')['run_id'][0]
 doc = {
-    'about': 'Held-out Ask the data questions: written after the revised prompt in brain.py and never used to change '
+    'about': 'Held-out Ask the data questions: written after the revised prompt in ask_ai.py and never used to change '
              'it. Each expected answer comes from a hand-written reference query and was checked against a separate '
              f'pandas calculation on the released gold data (run {run_id}); see evaluation/build_holdout_questions.py. '
              'Marked the same way as ask_questions.json.',

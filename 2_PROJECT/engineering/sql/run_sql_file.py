@@ -1,6 +1,6 @@
 # Run the queries in a .sql file against the CSVs in data/bronze/ (no database server needed).
 # facilities.csv comes with the project; run_patient_tracking.py makes patients.csv and admissions.csv from the stored days.
-# Usage:  uv run python 2_PROJECT/engineering/sql/sql.py [file.sql]   (default: temporal_labels.sql next to this script)
+# Usage:  uv run python 2_PROJECT/engineering/sql/run_sql_file.py [file.sql]   (default: temporal_labels.sql next to this script)
 #   quality_and_gold.sql   rows that break a rule: 0 rows means it passes
 #   temporal_labels.sql    30-day readmission label for each admission
 import sys

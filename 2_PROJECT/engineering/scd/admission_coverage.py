@@ -1,7 +1,7 @@
-# Joins each admission to the patient's coverage history from scd_demo.py, to show the coverage
+# Joins each admission to the patient's coverage history from coverage_history.py, to show the coverage
 # a patient had during each stay and whether their coverage changed.
 # Reads  data/bronze/admissions.csv          (run_patient_tracking.py)
-#        data/gold/scd2_coverage_history.csv (engineering/scd/scd_demo.py)
+#        data/gold/scd2_coverage_history.csv (engineering/scd/coverage_history.py)
 # Writes data/gold/admission_coverage.csv, one row per admission:
 #   coverage_at_admit / coverage_at_discharge  the SCD2 version valid on those dates
 #                                              (a stay with no discharge yet uses the current version)
@@ -9,7 +9,7 @@
 #   current_coverage                           the patient's current SCD2 version
 #   patient_changed_coverage                   yes if the patient has more than one coverage version
 #   coverage_history                           every version, e.g. Medicare (2026-01-03) -> Commercial (2026-01-20)
-# A patient scd_demo.py quarantined has no history, so their coverage is MISSING.
+# A patient coverage_history.py quarantined has no history, so their coverage is MISSING.
 # Usage:  python engineering/scd/admission_coverage.py   (from inside 2_PROJECT)
 from pathlib import Path
 import pandas as pd, json, sys
@@ -17,7 +17,7 @@ import pandas as pd, json, sys
 ROOT = Path(__file__).resolve().parents[2]
 ADMISSIONS = ROOT / 'data/bronze/admissions.csv'
 HISTORY = ROOT / 'data/gold/scd2_coverage_history.csv'
-for path, script in [(ADMISSIONS, 'run_patient_tracking.py'), (HISTORY, 'engineering/scd/scd_demo.py')]:
+for path, script in [(ADMISSIONS, 'run_patient_tracking.py'), (HISTORY, 'engineering/scd/coverage_history.py')]:
     if not path.exists():
         sys.exit(f'{path.relative_to(ROOT)} not found; run {script} first')
 

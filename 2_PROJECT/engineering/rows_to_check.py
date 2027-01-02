@@ -1,4 +1,4 @@
-# The rows the quick check (quick_check.py) asks incremental_load.py and scd_demo.py to look at, in place of every row of
+# The rows the quick check (quick_check.py) asks incremental_load.py and coverage_history.py to look at, in place of every row of
 # every day: `--only part.json`. The two scripts apply the same rules either way; only what they read, and the folder
 # they write to, differ. The file holds
 #   out                                         where the results go

@@ -8,7 +8,7 @@ import json, shutil
 import pytest
 
 from test_core_wiring import ADMIN, HEADER, facilities
-import ask, auth, core_rules, core_sync, daily_inputs, pipeline, quick_check, recent_cache, store
+import ask_rules, auth, core_rules, core_sync, daily_inputs, pipeline, quick_check, recent_cache, store
 
 PROJECT = Path(__file__).resolve().parents[1]
 ALL_STEPS = pipeline.STEPS
@@ -323,7 +323,7 @@ def test_the_pipeline_works_past_1000_admissions(project, monkeypatch):
         assert core_rules.audit(con) == {}
         assert core_rules._next_admission(con, 'P9999', D[3]) == 'A1004'
         left = core_rules.pending_discharges(con)['admission_id'].tolist()
-    listed = ask.released()['adm']['admission_id'].tolist()
+    listed = ask_rules.released()['adm']['admission_id'].tolist()
     assert listed == ids                                   # in number order, not A100, A1000, A101
     assert 'A1000' in left and left == [i for i in ids if i in set(left)]
 

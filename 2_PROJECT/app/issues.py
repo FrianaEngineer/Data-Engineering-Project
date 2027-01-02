@@ -1,7 +1,7 @@
 # Turns a run's held rows (outputs/quarantine.csv) and human-review flags (outputs/human_review.csv)
 # into one list of patient issues for the "Rows to review" tab: each (patient, date, rule) once, with a
 # plain-language explanation and what to correct. Only reads the run record; the files are not changed.
-# scd_demo.py's patient-level coverage issue (coverage_changed_multiple_times in its audit trail) is added too:
+# coverage_history.py's patient-level coverage issue (coverage_changed_multiple_times in its audit trail) is added too:
 # intake only catches a flip and flip back on consecutive days, so coverage that changed more than once over
 # a longer span is raised only there. Its date is ALL_DAYS, since it is about the patient's whole history.
 from pathlib import Path
@@ -13,7 +13,7 @@ LABEL = {'sex': 'sex', 'birth_date': 'birth date', 'region': 'region', 'coverage
          'extract_date': 'extract date', 'patient_id': 'patient ID'}
 VALUE_COLUMNS = ['birth_date', 'sex', 'region', 'coverage_type', 'extract_date']
 ALL_DAYS = 'all days'
-# scd_demo.py rules that intake never raises; its per-day rules repeat intake's and are already tracked from there.
+# coverage_history.py rules that intake never raises; its per-day rules repeat intake's and are already tracked from there.
 SCD_RULES = {'coverage_changed_multiple_times'}
 
 

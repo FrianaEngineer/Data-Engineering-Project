@@ -1,6 +1,6 @@
 # Persistent flag tracking: when the system flagged an issue, how long it stayed open, and how it was resolved.
 # Every patient issue a pipeline run raises (the cards on Rows to review: intake's held rows
-# and human-review flags, and scd_demo.py's coverage issue) is kept in DuckDB, keyed by patient, data date and
+# and human-review flags, and coverage_history.py's coverage issue) is kept in DuckDB, keyed by patient, data date and
 # rule, so it survives app restarts and pipeline reruns (tables created in store.py):
 #   flags          one row per issue: when it was first flagged, last opened, last seen, sent to review and resolved,
 #                  how and by whom it was resolved, and how many times it was reopened. When a step happens again,
@@ -36,7 +36,7 @@ def key(pid, date, rule):
 
 # The checks this run re-ran over every stored day: 'intake' when Build bronze succeeded (it stops before
 # writing anything when the date gate fails, and exits non-zero when its own checks fail), 'scd' when
-# scd_demo.py succeeded.
+# coverage_history.py succeeded.
 def checked(record):
     ok = {s['name'] for s in record.get('steps', []) if s.get('returncode') == 0}
     if record.get('day_files') is None:

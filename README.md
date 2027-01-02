@@ -27,4 +27,14 @@ uv run streamlit run 2_PROJECT/app/streamlit_app.py
 No database server is needed: by default the app keeps its data in a local DuckDB file, which starts empty. Postgres, Redis
 and Ollama are optional; the [full guide](2_PROJECT/README.md#launch-the-app) covers them and the sample data.
 
-All project code and data live in [`2_PROJECT/`](2_PROJECT/).
+## Where to find things
+
+| Looking for | Go to |
+|---|---|
+| The app's pages | [`2_PROJECT/app/streamlit_app.py`](2_PROJECT/app/streamlit_app.py) |
+| The pipeline steps, in order | [`2_PROJECT/app/pipeline.py`](2_PROJECT/app/pipeline.py); the scripts are in [`2_PROJECT/engineering/`](2_PROJECT/engineering/) |
+| Duplicate patient scoring | [`2_PROJECT/engineering/duplicate_patients.py`](2_PROJECT/engineering/duplicate_patients.py) |
+| Ask the data | [`2_PROJECT/app/ask_ai.py`](2_PROJECT/app/ask_ai.py) |
+| Database tables | [`2_PROJECT/db/`](2_PROJECT/db/) and the [data model picture](2_PROJECT/docs/data_model.svg) |
+| Tests | [`2_PROJECT/tests/`](2_PROJECT/tests/) |
+| What every file does | [Project layout](2_PROJECT/README.md#project-layout) |

@@ -1,4 +1,4 @@
--- Pack 1: SQL-first relational checks (run with engineering/sql/sql.py, DuckDB)
+-- Pack 1: SQL-first relational checks (run with engineering/sql/run_sql_file.py, DuckDB)
 -- BR-01-02 / RULE-01-RELEASE
 -- Each query lists rows that FAIL a rule, so 0 rows means the rule passes.
 

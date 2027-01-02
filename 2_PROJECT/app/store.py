@@ -32,7 +32,7 @@ def _load_changed_code():
     if getattr(dbmod, 'CODE_LOADED', None) == now:
         return
     for name in ('dates', 'patient_checks', 'stored_rows', 'patient_master', 'storage_merge', 'storage_limits', 'recent_cache',
-                 'cities', 'duplicate_patients', 'part_of_days', 'daily_inputs', 'core_rules', 'db_init', 'quick_check'):
+                 'cities', 'duplicate_patients', 'rows_to_check', 'daily_inputs', 'core_rules', 'db_init', 'quick_check'):
         if name in sys.modules:
             importlib.reload(sys.modules[name])
     dbmod.forget_schemas()

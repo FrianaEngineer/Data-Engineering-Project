@@ -18,13 +18,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'engineering'))
 from patient_checks import MISSING, as_text, as_date, batch_date, duplicate_status, check_rows, read_batch, day_files
 import daily_inputs
-from part_of_days import Part
+from rows_to_check import Part
 
 # By default every day in the daily inputs (DuckDB, see daily_inputs.py) is loaded in day order.
 # --folder loads the dayN_patients.csv files of a folder instead (for example a test_files folder).
 # --previous and --incoming load just one pair: a day's label (data/fixtures/dayN_patients.csv) is read
 # from the daily inputs, any other path as that file.
-# --only checks just the rows the quick check asks for (part_of_days.py), with the same rules.
+# --only checks just the rows the quick check asks for (rows_to_check.py), with the same rules.
 parser = argparse.ArgumentParser()
 parser.add_argument('--folder')
 parser.add_argument('--previous')

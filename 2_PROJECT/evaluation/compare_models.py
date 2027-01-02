@@ -1,5 +1,5 @@
-# compare_models.py: asks every model in brain.MODELS the same Ask the data questions and writes a report saying how
-# many each got right and how long each took. Models get the rules the page uses (brain.DEFAULT_PROMPT); --prompts runs
+# compare_models.py: asks every model in ask_ai.MODELS the same Ask the data questions and writes a report saying how
+# many each got right and how long each took. Models get the rules the page uses (ask_ai.DEFAULT_PROMPT); --prompts runs
 # the chat models (qwen) once per version named, so versions can be compared. sqlcoder has one prompt and runs once.
 #
 # The questions are in 2_PROJECT/evaluation/ask_questions.json. Each has one or more reference queries we wrote by hand
@@ -12,7 +12,7 @@
 #                Numbers are compared to 1 decimal place, so 4.67 matches 4.7; text ignores upper/lower case.
 #   wrong        the query ran but returned something else
 #   sql_error    the database refused the query
-#   blocked      brain.py's safety check refused it (not one SELECT on the allowed tables), so it never ran
+#   blocked      ask_ai.py's safety check refused it (not one SELECT on the allowed tables), so it never ran
 #   bad_reply    the reply had no query in it
 # A question can also have a trap_answer: what mixing up patient_id and admission_id gives. A wrong answer that matches
 # it is counted as a mix-up in the report (evaluation/ask_questions_ids.json, made by evaluation/build_id_questions.py).
@@ -36,7 +36,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / 'app'))
-import brain
+import ask_ai
 import store
 
 QUESTIONS = HERE / 'ask_questions.json'
@@ -48,11 +48,11 @@ MARK = {'correct': '✅ correct', 'wrong': '❌ wrong answer', 'sql_error': '�
 
 
 # ---------------------------------------------------------------- the earlier rules
-# Adds the versions in old_prompts.json (baseline and revised) to brain.PROMPTS, so --prompts can name them.
+# Adds the versions in old_prompts.json (baseline and revised) to ask_ai.PROMPTS, so --prompts can name them.
 def add_old_prompts():
     old = json.loads(OLD_PROMPTS.read_text())
     for name, version in old['versions'].items():
-        brain.PROMPTS[name] = {'rules': '\n'.join(version['rules']), 'tables': old['tables'],
+        ask_ai.PROMPTS[name] = {'rules': '\n'.join(version['rules']), 'tables': old['tables'],
                                'notes': old['sqlcoder_notes']}
 
 
@@ -76,7 +76,7 @@ def norm(v):
 def stale(questions):
     out = []
     for q in questions:
-        now = [[norm(v) for v in brain.run_sql(sql).drop(columns=['n'], errors='ignore').iloc[0]]
+        now = [[norm(v) for v in ask_ai.run_sql(sql).drop(columns=['n'], errors='ignore').iloc[0]]
                for sql in q['reference_sql']]
         if now != [[norm(v) for v in e] for e in q['expected']]:
             out.append(q['id'])
@@ -115,7 +115,7 @@ def short(df, n=1):
 def runs(models, prompts):
     out = []
     for model in models:
-        if brain.MODELS.get(model, {}).get('prompt', 'chat') == 'chat':
+        if ask_ai.MODELS.get(model, {}).get('prompt', 'chat') == 'chat':
             out += [(f'{model} ({p} prompt)', model, p) for p in prompts]
         else:
             out.append((model, model, None))
@@ -128,10 +128,10 @@ def run(plan, questions):
     results = {label: {} for label, _, _ in plan}
     for label, model, prompt in plan:
         print(f'\nLoading {label} ...', flush=True)
-        brain.ask('how many patients are there', model, prompt)
+        ask_ai.ask('how many patients are there', model, prompt)
         for q in questions:
             print(f'[{q["id"]:>2}/{len(questions)}] {label}: {q["question"]} ...', end=' ', flush=True)
-            r = brain.ask(q['question'], model, prompt)
+            r = ask_ai.ask(q['question'], model, prompt)
             r['mark'] = mark(r, q)
             results[label][q['id']] = r
             print(MARK[r['mark']], f'({r["seconds"]} s)' if r['seconds'] is not None else '', flush=True)
@@ -159,7 +159,7 @@ def report(results, plan, questions, stale_ids, source=QUESTIONS, path=REPORT, s
          f'last released run ({run_info["run_id"][0]}, {run_info["status"][0]}) on {store.backend_label()}. '
          'Made by `2_PROJECT/evaluation/compare_models.py`; run it again to refresh this page.', '']
     if skipped:
-        L += [f'Left out: questions {list(skipped)}, because the instructions (`brain.EXAMPLES`) give their answer.',
+        L += [f'Left out: questions {list(skipped)}, because the instructions (`ask_ai.EXAMPLES`) give their answer.',
               '']
     if stale_ids:
         L += [f'> ⚠️ The data has changed since the expected answers were written: questions {stale_ids} no longer '
@@ -259,20 +259,20 @@ def report(results, plan, questions, stale_ids, source=QUESTIONS, path=REPORT, s
 if __name__ == '__main__':
     add_old_prompts()
     parser = argparse.ArgumentParser(description='Compare the models on the Ask the data questions.')
-    parser.add_argument('--models', nargs='+', default=list(brain.MODELS))
-    parser.add_argument('--prompts', nargs='+', default=[brain.DEFAULT_PROMPT], choices=list(brain.PROMPTS),
+    parser.add_argument('--models', nargs='+', default=list(ask_ai.MODELS))
+    parser.add_argument('--prompts', nargs='+', default=[ask_ai.DEFAULT_PROMPT], choices=list(ask_ai.PROMPTS),
                         help='prompt versions for chat models')
     parser.add_argument('--questions', default=str(QUESTIONS), help='the questions file')
     parser.add_argument('--report', default=str(REPORT), help='where to write the report')
     parser.add_argument('--limit', type=int, help='only the first N questions')
     args = parser.parse_args()
-    missing = [m for m in args.models if m not in brain.available_models()]
+    missing = [m for m in args.models if m not in ask_ai.available_models()]
     if missing:
-        sys.exit(f'Not available in Ollama at {brain.OLLAMA_URL}: {", ".join(missing)}. '
-                 'Start Ollama, or make them (see brain.py, section 1).')
+        sys.exit(f'Not available in Ollama at {ask_ai.OLLAMA_URL}: {", ".join(missing)}. '
+                 'Start Ollama, or make them (see ask_ai.py, section 1).')
     questions = load(args.questions)[:args.limit]
-    # A question given with its answer in the core rules (brain.EXAMPLES) doesn't test anything.
-    given = {text for text, _ in brain.EXAMPLES} if 'core' in args.prompts else set()
+    # A question given with its answer in the core rules (ask_ai.EXAMPLES) doesn't test anything.
+    given = {text for text, _ in ask_ai.EXAMPLES} if 'core' in args.prompts else set()
     skipped = [q['id'] for q in questions if q['question'] in given]
     questions = [q for q in questions if q['question'] not in given]
     print(f'Left out, as the instructions give their answer: questions {skipped or "none"}.')

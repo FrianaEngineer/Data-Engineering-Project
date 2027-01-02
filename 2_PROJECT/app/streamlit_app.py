@@ -19,15 +19,15 @@ import plotly.graph_objects as go
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import store, gates, pipeline, issues, events, snapshot, flags, changes, coverage_forms, change_form, auth, approvals
-import coverage_cases, tasks, ui, core_sync, entry_checks, ask, brain
+import store, gates, pipeline, issues, events, snapshot, flags, changes, coverage_forms, fill_coverage_pdf, auth, approvals
+import coverage_cases, tasks, ui, core_sync, entry_checks, ask_rules, ask_ai
 import dates, period
 # A running app keeps modules imported before an edit to them (an old store.py without a new table, or an
 # old build() signature, then fails here), so reload every app module on each run, each after the modules
 # it uses. store.py creates any new table on its next connection.
 import importlib
-for module in (period, store, issues, snapshot, events, changes, coverage_forms, change_form, flags, gates, pipeline, auth,
-               core_sync, approvals, coverage_cases, tasks, ui, entry_checks, ask, brain):
+for module in (period, store, issues, snapshot, events, changes, coverage_forms, fill_coverage_pdf, flags, gates, pipeline, auth,
+               core_sync, approvals, coverage_cases, tasks, ui, entry_checks, ask_rules, ask_ai):
     importlib.reload(module)
 from store import ROOT, DAY_COLUMNS, ENTERED_COLUMNS, MISSING, as_text
 from cities import ALL_CITIES
@@ -1909,7 +1909,7 @@ def audit_tab(run):
     with st.expander('Underlying audit records (unchanged)'):
         st.markdown('**Medallion audit trail** (`data/gold/audit_trail.csv`, validation + release gate)')
         table(medallion, 'rule')
-        st.markdown('**SCD audit trail** (written by `scd_demo.py` before medallion overwrites the file)')
+        st.markdown('**SCD audit trail** (written by `coverage_history.py` before medallion overwrites the file)')
         table(scd, 'rule')
 
 
@@ -2175,7 +2175,7 @@ def record_values(change, row=None):
     return {k: v for k, v in rec.items() if v not in (None, '')}
 
 
-FIELD_LABELS = {f: lbl for fields in change_form.SECTIONS.values() for f, lbl, _ in fields}
+FIELD_LABELS = {f: lbl for fields in fill_coverage_pdf.SECTIONS.values() for f, lbl, _ in fields}
 
 
 # Prefilled values that the form doesn't keep: ['Date of birth: the record says ..., the form says ...'].
@@ -2183,7 +2183,7 @@ FIELD_LABELS = {f: lbl for fields in change_form.SECTIONS.values() for f, lbl, _
 def record_mismatches(record, given):
     out = []
     for f, want in record.items():
-        a, b = change_form.as_form_date(want).strip(), change_form.as_form_date(given.get(f)).strip()
+        a, b = fill_coverage_pdf.as_form_date(want).strip(), fill_coverage_pdf.as_form_date(given.get(f)).strip()
         if a.lower() != b.lower():
             out.append(f'{FIELD_LABELS.get(f, f)}: the record says **{a}**, the form says **{b or "(blank)"}**')
     return out
@@ -2198,7 +2198,7 @@ def date_problems(change, new_start, old_end):
     start, end, out = day(new_start), day(old_end), []
     if start is None:
         return ['Enter the new coverage effective date.']
-    fmt = change_form.as_form_date
+    fmt = fill_coverage_pdf.as_form_date
     if end and start <= end:
         out.append(f'The new coverage starts on **{fmt(start)}**, but the previous coverage ends on **{fmt(end)}**: they '
                    'overlap. The new coverage has to start after the previous coverage ends.')
@@ -2214,7 +2214,7 @@ def date_problems(change, new_start, old_end):
 # When the policyholder is the patient ("Self"), their date of birth has to be the patient's.
 def holder_problems(values):
     rel = str(values.get('relationship') or '').strip().lower()
-    a, b = change_form.as_form_date(values.get('patient_dob')), change_form.as_form_date(values.get('holder_dob'))
+    a, b = fill_coverage_pdf.as_form_date(values.get('patient_dob')), fill_coverage_pdf.as_form_date(values.get('holder_dob'))
     if rel == 'self' and b.strip() and a.strip() != b.strip():
         return [f'The policyholder is the patient ("Self"), so their date of birth has to be the patient\'s '
                 f'(**{a}**), not **{b}**. Fix it, or change the relationship.']
@@ -2228,7 +2228,7 @@ def upload_ok(change, data, row=None):
         st.error('That file is not a PDF.')
         return False
     try:
-        given = change_form.read(data)
+        given = fill_coverage_pdf.read(data)
     except Exception:
         given = {}
     if not set(given) & set(FIELD_LABELS):
@@ -2266,14 +2266,14 @@ def form_inputs(change, key, label, row=None):
                'MM/DD/YYYY, as on the paper form.')
     with st.form(f'change_form_{key}'):
         values, docs = {}, set()
-        for section, fields in change_form.SECTIONS.items():
+        for section, fields in fill_coverage_pdf.SECTIONS.items():
             if section.startswith('5.'):
                 st.caption('Section 5 (hospital use only) is completed by the Insurance Verifier.')
                 continue
             st.markdown(f'**{section}**')
             if section.startswith('4.'):
                 c = st.columns(3)
-                docs = {f for col, (f, lbl) in zip(c, change_form.DOCUMENTS.items())
+                docs = {f for col, (f, lbl) in zip(c, fill_coverage_pdf.DOCUMENTS.items())
                         if col.checkbox(lbl, key=f'cf_{key}_{f}')}
                 st.caption('I confirm that the information provided is accurate to the best of my knowledge. I request '
                            'that the hospital update my insurance record using these details and the supporting documents.')
@@ -2310,7 +2310,7 @@ def form_inputs(change, key, label, row=None):
     if not (values['patient_name'] or '').strip():
         st.error('Enter the patient\'s full name.')
         return None
-    data = change_form.fill(values, docs)
+    data = fill_coverage_pdf.fill(values, docs)
     name = (f'{pid}_{change["old_value"]}_to_{change["new_value"]}_{change["changed_on"]}_filled_'
             f'{pd.Timestamp.now():%Y%m%d_%H%M%S}.pdf')
     return name, data, 'Filled in the app' + (f': {note.strip()}' if note.strip() else ''), 'filled'
@@ -2626,8 +2626,8 @@ def page_query():
 
 # ---------------------------------------------------------------- ask the data
 # Plain questions answered from the core tables (gold only for coverage history, which core doesn't keep). A local model
-# (brain.py, through Ollama) turns the question into SQL, which is checked and run read-only. When the model isn't running or its
-# query fails, the built-in rules (ask.py) answer the questions they know, and say so.
+# (ask_ai.py, through Ollama) turns the question into SQL, which is checked and run read-only. When the model isn't running or its
+# query fails, the built-in rules (ask_rules.py) answer the questions they know, and say so.
 # Two tabs: Ask has the search bar, with the suggested questions in its dropdown, and only the answer to the question
 # just asked; History lists every question asked this session (the last 50, newest first), each opening to its answer.
 ASK_PILL = {'answer': 'info', 'missing': 'wait', 'cant': 'off'}
@@ -2636,7 +2636,7 @@ ASK_PILL = {'answer': 'info', 'missing': 'wait', 'cant': 'off'}
 def ask_bars(rows, ids):
     top = rows[0][1]
     return '<ul class="ask-bars">' + ''.join(
-        f'<li class="{"top" if n == top else ""}"><span class="k">{ask.mono(k) if ids else escape(k)}</span>'
+        f'<li class="{"top" if n == top else ""}"><span class="k">{ask_rules.mono(k) if ids else escape(k)}</span>'
         f'<span class="track"><span class="bar" style="width:{round(n / top * 100)}%"></span></span>'
         f'<span class="n">{n}</span></li>' for k, n in rows) + '</ul>'
 
@@ -2719,13 +2719,13 @@ def ask_summary(entry, data):
         if len(rows) == 1:
             return ', '.join(f'{str(c).replace("_", " ")}: {v}' for c, v in zip(rows.columns, rows.iloc[0]))
         return f'{len(rows)} rows'
-    return ask.summary(ask.answer(entry['q'], data, entry.get('by')))
+    return ask_rules.summary(ask_rules.answer(entry['q'], data, entry.get('by')))
 
 
-# The built-in rules' answer card (ask.py). note: why the model didn't answer, shown at the top; sql: the query the
+# The built-in rules' answer card (ask_rules.py). note: why the model didn't answer, shown at the top; sql: the query the
 # model wrote, if any, to open in the card.
 def rules_card(entry, data, where, note=None, sql=None):
-    a = ask.answer(entry['q'], data, entry.get('by'))
+    a = ask_rules.answer(entry['q'], data, entry.get('by'))
     head = (f'<div class="ask-q"><p class="q">{escape(entry["q"])}</p>{ui.pill(ASK_PILL[a["kind"]], a["pill"])}</div>'
             + (f'<p class="ask-read">{escape(note)}</p>' if note else ''))
     with st.container(border=True, key=f'card_ask_{where}_{entry["id"]}'):
@@ -2733,7 +2733,7 @@ def rules_card(entry, data, where, note=None, sql=None):
             st.html(head + f'<p class="ask-msg">{a["message"]}</p>')
             ask_sql(sql, entry, where, 'Show the model\'s SQL')
             return
-        fac = (f' · facility {ask.mono(a["facility"][0])} {escape(a["facility"][1])}' if a['facility'] else '')
+        fac = (f' · facility {ask_rules.mono(a["facility"][0])} {escape(a["facility"][1])}' if a['facility'] else '')
         parts = ''.join(f'<div><span class="pp-lbl">{escape(p["label"])}</span><p class="ask-ans">{p["sentence"]}</p>'
                         f'<div class="ask-fig"><span class="v">{p["fig"]}</span><span class="s">{escape(p["of"])}</span></div>'
                         + (ask_bars(p['rows'], p['ids']) if p['rows'] else '') + '</div>' for p in a['parts'])
@@ -2743,7 +2743,7 @@ def rules_card(entry, data, where, note=None, sql=None):
             key = f'ask_by_{where}_{entry["id"]}'
             entry.setdefault('by', a['by'])
             st.session_state.setdefault(key, entry['by'])
-            st.segmented_control('Count coverage by', ask.COUNT_BY, key=key, required=True, on_change=ask_set_by,
+            st.segmented_control('Count coverage by', ask_rules.COUNT_BY, key=key, required=True, on_change=ask_set_by,
                                  args=(entry, key), help='Patients: each patient\'s current coverage. Admissions: the coverage each '
                                       'admission had when the patient was admitted.')
         n = len(a['rows'])
@@ -2770,7 +2770,7 @@ def ask_refresh(past):
     for entry in past:
         b = entry.get('brain') or {}
         if b.get('status') in ('ok', 'sql_error') and entry.get('period') != CTX['period']:
-            entry['brain'], entry['period'] = brain.run_answer(dict(b), CTX['period']), CTX['period']
+            entry['brain'], entry['period'] = ask_ai.run_answer(dict(b), CTX['period']), CTX['period']
 
 
 # Text shown as itself in a markdown label (an expander's), with markdown characters escaped.
@@ -2779,9 +2779,9 @@ def plain(text):
 
 
 def page_ask():
-    data = ask.released()
+    data = ask_rules.released()
     if data is not None and len(data['adm']):
-        data = ask.in_period(data, CTX['period'])
+        data = ask_rules.in_period(data, CTX['period'])
     elif data is None or data['adm'].empty:
         st.info('There\'s nothing in the core database yet. A GREEN or YELLOW run fills it once an Admin has built it (Daily '
                 'patients); questions are answered from it.')
@@ -2791,14 +2791,14 @@ def page_ask():
     tab_ask, tab_hist = st.tabs(['Ask', f'History · {len(past)}' if past else 'History'])
     with tab_ask:
         with st.container(border=True, key='card_ask_box'):
-            st.selectbox('Ask a question about the released data', ask.SUGGESTED, index=None, key='ask_q',
+            st.selectbox('Ask a question about the released data', ask_rules.SUGGESTED, index=None, key='ask_q',
                          placeholder='Type a question, or click to see suggested ones', accept_new_options=True,
                          on_change=ask_asked)
         if past and past[0]['q'] == (st.session_state.get('ask_q') or '').strip():
             # The model is asked once per question; its answer is kept with the question for History.
             if 'brain' not in past[0]:
-                with st.spinner(f'Asking {brain.DEFAULT_MODEL} to write the query…'):
-                    past[0]['brain'] = brain.ask(past[0]['q'], period=CTX['period'])
+                with st.spinner(f'Asking {ask_ai.DEFAULT_MODEL} to write the query…'):
+                    past[0]['brain'] = ask_ai.ask(past[0]['q'], period=CTX['period'])
                     past[0]['period'] = CTX['period']
             ask_card(past[0], data, 'now')
     with tab_hist:
@@ -2838,7 +2838,7 @@ def submitted_form(forms):
         return None, {}
     f = forms.iloc[0]
     try:
-        given = change_form.read(coverage_forms.pdf(f['case_id']))
+        given = fill_coverage_pdf.read(coverage_forms.pdf(f['case_id']))
     except Exception:
         given = {}
     return f, (given if set(given) & set(FIELD_LABELS) else {})
@@ -3081,7 +3081,7 @@ def verify_case(case, forms):
     if len(forms):
         f = forms.iloc[0]
         try:
-            data = change_form.verify(coverage_forms.pdf(f['case_id']),
+            data = fill_coverage_pdf.verify(coverage_forms.pdf(f['case_id']),
                                       {'staff': me['name'], 'verified_date': pd.Timestamp.now().date(), 'source': source,
                                        'staff_notes': '; '.join(x for x in [reason if decision != 'Verified' else '',
                                                                             notes.strip()] if x)}, decision)

@@ -16,11 +16,11 @@ import quick_check
 # name, script, what it does, steps it needs, core. A step whose needed step failed or was skipped
 # is skipped; every other step still runs, so a failure shows as much output as possible.
 # Core steps make gold: if one doesn't succeed nothing is released. Order follows the README:
-# bronze first, scd_demo.py before medallion_pipeline.py because both write data/gold/audit_trail.csv.
+# bronze first, coverage_history.py before medallion_pipeline.py because both write data/gold/audit_trail.csv.
 STEPS = [
     ('Build bronze', 'run_patient_tracking.py', 'Incremental load over every day file, then bronze patients/admissions and their checks', [], True),
     ('Contract gate', 'tests/check_columns.py', 'Bronze patients has every column the data contract requires', ['Build bronze'], True),
-    ('SCD1 / SCD2', 'engineering/scd/scd_demo.py', 'Current patient state and dated coverage history', [], False),
+    ('SCD1 / SCD2', 'engineering/scd/coverage_history.py', 'Current patient state and dated coverage history', [], False),
     ('Admission coverage', 'engineering/scd/admission_coverage.py', 'Coverage at admit / discharge for every admission', ['Build bronze', 'SCD1 / SCD2'], False),
     ('Coverage summary', 'engineering/scd/coverage_summary.py', 'Patients per coverage type and who changed', ['SCD1 / SCD2'], False),
     ('Medallion', 'engineering/python/medallion_pipeline.py', 'Silver + gold, release gate, review queue, audit trail', ['Build bronze', 'Contract gate'], True),
@@ -33,7 +33,7 @@ STEPS = [
 # The two steps that read every row of every day, and the part of quick_check.py that does the same work for only the
 # patients with a new or edited row. Which one a run uses is the admin's choice (how_to_check); the other steps
 # are the same either way.
-QUICK = {'run_patient_tracking.py': 'bronze', 'engineering/scd/scd_demo.py': 'scd'}
+QUICK = {'run_patient_tracking.py': 'bronze', 'engineering/scd/coverage_history.py': 'scd'}
 HOW_SETTING, COMPARED_SETTING = 'pipeline_check', 'quick_check_results'
 KEEP_COMPARED = 50
 
@@ -283,8 +283,8 @@ def _run(on_step, how, folder):
             step.update(returncode=r.returncode, seconds=round(time.time() - t, 2), stdout=r.stdout, stderr=r.stderr)
             if r.returncode == 0:
                 ok.add(name)
-            # scd_demo.py's audit trail is overwritten by medallion_pipeline.py, so keep a copy now.
-            if script.endswith('scd_demo.py') and r.returncode == 0:
+            # coverage_history.py's audit trail is overwritten by medallion_pipeline.py, so keep a copy now.
+            if script.endswith('coverage_history.py') and r.returncode == 0:
                 record['audit']['scd'] = records(read_csv('data/gold/audit_trail.csv'))
         record['steps'].append(step)
         if on_step:
@@ -394,7 +394,7 @@ RULES = {
     'LINEAGE_REQUIRED': ('An admission has no source_run_id.', 'Rebuild bronze from the day files.'),
     'MISSINGNESS_DRIFT': ('facility_id is blank far more often than in data/fixtures/baseline_admissions.csv.',
                           'Fill in facility_id in the day files (YELLOW: gold is still released).'),
-    # scd_demo.py (audit trail)
+    # coverage_history.py (audit trail)
     'patient_not_in_every_day': ('Patient is missing from some days (normal between stays).', 'Nothing to do unless a stay looks split.'),
     'coverage_changed_multiple_times': ('Coverage changed more than once without being verified, so the unverified '
                                         'periods of the history are held (verified ones are kept).',

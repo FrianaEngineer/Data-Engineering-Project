@@ -34,7 +34,7 @@ def shas():
 
 
 # A run record as pipeline.run() saves it. flagged: intake issues (patient_id, date, rule); scd: patients
-# scd_demo.py quarantined for coverage_changed_multiple_times.
+# coverage_history.py quarantined for coverage_changed_multiple_times.
 def run(run_id, started, flagged=(), scd=(), bronze_ok=True, scd_ok=True):
     record = {'run_id': run_id, 'started_at': started, 'status': 'GREEN' if bronze_ok else 'FAILED',
               'released': bronze_ok,

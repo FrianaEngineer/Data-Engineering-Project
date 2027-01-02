@@ -1,5 +1,5 @@
 {
-  "about": "The earlier versions of the Ask the data rules, kept unchanged so compare_models.py can measure new rules against them. The page never uses them: its rules are in brain.py. Both were written for the released gold tables, where every column is text. Each line of a rules text is one entry in its list.",
+  "about": "The earlier versions of the Ask the data rules, kept unchanged so compare_models.py can measure new rules against them. The page never uses them: its rules are in ask_ai.py. Both were written for the released gold tables, where every column is text. Each line of a rules text is one entry in its list.",
   "versions": {
     "baseline": {
       "about": "the first version, the yardstick",

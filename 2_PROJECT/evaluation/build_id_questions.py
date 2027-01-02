@@ -23,7 +23,7 @@ import pandas as pd
 HERE = Path(__file__).resolve().parent      # also where compare_models.py is
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / 'app'))
-import brain
+import ask_ai
 import store
 from compare_models import norm
 
@@ -178,7 +178,7 @@ Q = [
 
 
 def first(sql):
-    rows = brain.run_sql(sql).drop(columns=['n'], errors='ignore')
+    rows = ask_ai.run_sql(sql).drop(columns=['n'], errors='ignore')
     return str(rows.iloc[0, 0]) if len(rows) else '(no rows)'
 
 

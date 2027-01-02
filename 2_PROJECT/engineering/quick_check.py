@@ -1,6 +1,6 @@
 # The quick check: checks only patients with a new or edited row, and keeps every other patient's result from the run
 # before. It writes the same files, with the same columns, as the two steps that read every day (run_patient_tracking.py
-# and scd/scd_demo.py) and applies the same rules, by running incremental_load.py and scd_demo.py on part of the rows.
+# and scd/coverage_history.py) and applies the same rules, by running incremental_load.py and coverage_history.py on part of the rows.
 #
 # Why a patient's own rows are enough: every rule compares a row with that patient's earlier rows, or with who was there
 # the day before. So these patients are checked again (plan(), below), from their own stored rows, and nobody else:
@@ -34,9 +34,9 @@ SCD_FILES = ['data/gold/scd1_patient_current.csv', 'data/gold/scd2_coverage_hist
              'data/gold/scd2_coverage_history_quarantine.csv']
 FILES = BRONZE_FILES + SCD_FILES          # what a run leaves behind for the next quick check
 AUDIT = 'data/gold/audit_trail.csv'       # medallion writes over this one, so the run record's copy is used
-RULE_FILES = ['run_patient_tracking.py', 'engineering/incremental/incremental_load.py', 'engineering/scd/scd_demo.py',
+RULE_FILES = ['run_patient_tracking.py', 'engineering/incremental/incremental_load.py', 'engineering/scd/coverage_history.py',
               'engineering/patient_checks.py', 'engineering/dates.py', 'engineering/daily_inputs.py',
-              'engineering/part_of_days.py', 'engineering/quick_check.py']
+              'engineering/rows_to_check.py', 'engineering/quick_check.py']
 BLANK = ''                                # stands for the rows with no patient_id
 AUDIT_COLUMNS = ['timestamp', 'stage', 'dataset', 'record_key', 'rule', 'status', 'detail']
 EVERY_DAY = 'patient_not_in_every_day'
@@ -366,7 +366,7 @@ def _held_stays(daily):
 
 def scd(p, root, work):
     todo = set(p['patients'])
-    ran = _run_rules(ROOT / 'engineering/scd/scd_demo.py', p, work)
+    ran = _run_rules(ROOT / 'engineering/scd/coverage_history.py', p, work)
     tables = {}
     for rel in SCD_FILES:
         old = _csv(root / rel)
@@ -387,7 +387,7 @@ def scd(p, root, work):
             absent[a['record_key']] = (a['timestamp'], present)
     on = {}
     for name, _, pid, *_ in p['rows']:
-        on.setdefault(pid, []).append(src(name))      # a day they were entered twice on counts twice, as in scd_demo.py
+        on.setdefault(pid, []).append(src(name))      # a day they were entered twice on counts twice, as in coverage_history.py
     stamp = new[-1]['timestamp'] if new else ''
     absent.update({pid: (stamp, there) for pid, there in on.items() if _pid(pid) != BLANK})
     for pid, (at, there) in sorted(absent.items()):

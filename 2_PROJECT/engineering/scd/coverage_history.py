@@ -14,8 +14,8 @@ GOLD=ROOT/'data/gold'
 sys.path.insert(0,str(ROOT/'engineering'))
 from patient_checks import MISSING, COVERAGE_TYPES, as_text, batch_date, duplicate_status, check_rows
 import daily_inputs
-from part_of_days import Part
-# --only: just the rows the quick check asks for (part_of_days.py), with the same rules
+from rows_to_check import Part
+# --only: just the rows the quick check asks for (rows_to_check.py), with the same rules
 parser=argparse.ArgumentParser(); parser.add_argument('--only'); args=parser.parse_args()
 part=Part(args.only) if args.only else None
 if part: GOLD=part.out

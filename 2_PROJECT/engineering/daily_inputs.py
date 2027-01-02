@@ -279,7 +279,7 @@ def confirmed_readmissions(con=None):
 # Rows whose coverage change is waiting for the Insurance Verifier (the app's coverage_cases: a case not yet
 # verified), as {(patient_id, batch_date): (case_id, old_value, new_value, changed_on)}. They are the patient's
 # rows from the change date on, while their coverage stays at the new value; incremental_load.py and
-# scd_demo.py hold them (rule coverage_unverified) until the case is verified. A change with no case (one made
+# coverage_history.py hold them (rule coverage_unverified) until the case is verified. A change with no case (one made
 # before verification existed) is not held.
 def unverified_coverage_rows(con=None):
     own = con is None
@@ -305,7 +305,7 @@ def unverified_coverage_rows(con=None):
 
 
 # Coverage changes the Insurance Verifier verified, as {(patient_id, old_value, new_value, changed_on)}.
-# scd_demo.py never holds the coverage period a verified change starts, and doesn't count it as a change.
+# coverage_history.py never holds the coverage period a verified change starts, and doesn't count it as a change.
 def verified_coverage_changes(con=None):
     own = con is None
     con = con or connect(read_only=True)

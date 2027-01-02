@@ -136,41 +136,63 @@ Paths are relative to `2_PROJECT/`.
 app/
   streamlit_app.py      Streamlit UI: a menu per role (Home, Summary, Daily patients, Insurance changes, Approvals,
                         Rows to review, Technical tools)
-  ui.py                 shared look: status pills, task cards, the red Fix needed panel, before/after diff table
-  tasks.py              what each person has to do next (Home tasks, menu counts) and one-click duplicate fixes
+  ui.py                 Shared look: status pills, task cards, the red Fix needed panel, before/after diff table
+ People and what they have to do
   auth.py               Sign-in, and what each role may do
   demo_accounts.py      Writes the sign-in accounts to .streamlit/secrets.toml
+  tasks.py              What each person has to do next (Home tasks, menu counts) and one-click duplicate fixes
+  approvals.py          Change requests: a second person approves a change to rows entered before today
+ Saving days and running the pipeline
   store.py              App access to the database; pipeline_runs and gold_* tables
+  entry_checks.py       Checks a day's rows before they are saved, and fills in a known patient's details
   gates.py              Pre-run gates (structure only)
   pipeline.py           Runs the nine pipeline steps, builds the run record, releases gold; rule explanations
-  issues.py             Turns held rows / human-review flags into one card per issue
-  events.py             Admitted / discharged / readmitted / transferred / coverage & region changed
+  core_sync.py          Rebuilds the core tables after a released run
+ Insurance changes
+  coverage_cases.py     Each insurance change from submitted to verified or sent back
+  coverage_forms.py     The change forms (PDF) stored with each case
+  fill_coverage_pdf.py  Fills in the blank form (templates/Coverage_Change_Review_Form.pdf)
+ Ask the data
+  ask_ai.py             Turns a question into SQL with a local model, checks the SQL and runs it read-only
+  ask_rules.py          Answers the questions it knows with fixed rules, when the model is off or fails
+  ollama/               Setup file for one of the local models
+ Looking at the data
+  period.py             The dates picked at the top of every page
   snapshot.py           "Who is in hospital on date X"
+  events.py             Admitted / discharged / readmitted / transferred / coverage & region changed
+  changes.py            Change report: every change to a patient's details
+  issues.py             Turns held rows / human-review flags into one card per issue
   flags.py              Persistent flag tracking (first flagged, open for, needs review, resolved)
 engineering/
-  db.py                 One set of calls for both databases
-  daily_inputs.py       Storage of daily inputs (shared by the app and every script)
-  stored_rows.py        held_rows and the stored_rows view: each stored row is kept in one place
-  core_rules.py, core_sync.py  The core tables: their rules, and rebuilding them after a released run
-  patient_master.py     Works out the one row per patient
-  duplicate_patients.py Scores pairs of patient IDs that may be one person, and keeps what a reviewer decided
-  cities.py             The cities the app offers
-  recent_cache.py       The last 7 days with data, kept in Redis
-  quick_check.py        Checks only patients with a new or edited row; the full run stays the default
-  storage_merge.py      Brings a database from before the storage redesign up to date
-  storage_limits.py     Deletes archived days after 7 days, shortens run reports after 30
-  part_of_days.py       Lets incremental_load.py and scd_demo.py check just those rows (--only)
-  patient_checks.py     Shared row checks and CSV parsing
+ Pipeline steps
   incremental/incremental_load.py   Compares each day with the day before; writes held rows and review flags
-  scd/scd_demo.py       SCD1 current state and SCD2 coverage history
-  scd/admission_coverage.py  Coverage at admit / discharge for each admission
-  scd/coverage_summary.py    Patients per coverage type and who changed
+  scd/coverage_history.py           SCD1 current state and SCD2 coverage history
+  scd/admission_coverage.py         Coverage at admit / discharge for each admission
+  scd/coverage_summary.py           Patients per coverage type and who changed
   python/medallion_pipeline.py      Silver + gold, release gate, review queue, audit trail
   python/leakage_safe_features.py   Features known at admit time
   join/relational_engineering.py    Admissions × facilities join diagnostics
-  cdc/cdc_pipeline.py   Day 1 vs day 2 change data capture
+  cdc/cdc_pipeline.py               Day 1 vs day 2 change data capture
   contracts/data_contract.json      Required columns for bronze patients
-  sql/                  sql.py runs a query file on data/bronze: quality_and_gold.sql, temporal_labels.sql
+ Checks and rules
+  patient_checks.py     Shared row checks and CSV parsing
+  core_rules.py         The hospital rules on the core tables
+  duplicate_patients.py Scores pairs of patient IDs that may be one person, and keeps what a reviewer decided
+  quick_check.py        Checks only patients with a new or edited row
+  rows_to_check.py      Tells incremental_load.py and coverage_history.py which rows the quick check wants (--only)
+ Storage
+  db.py                 One set of calls for both databases
+  db_init.py            Creates the core tables
+  daily_inputs.py       Storage of daily inputs (shared by the app and every script)
+  stored_rows.py        held_rows and the stored_rows view: each stored row is kept in one place
+  patient_master.py     Works out the one row per patient
+  recent_cache.py       The last 7 days with data, kept in Redis
+  storage_merge.py      Brings a database from before the storage redesign up to date
+  storage_limits.py     Deletes archived days after 7 days, shortens run reports after 30
+ Other
+  cities.py             The cities the app offers
+  dates.py              Reads and shows dates (MM/DD/YYYY on screen, YYYY-MM-DD stored)
+  sql/                  run_sql_file.py runs a query file on data/bronze: quality_and_gold.sql, temporal_labels.sql
   maintenance/          One-off scripts, not used by the app:
     migrate_to_postgres.py   Copies a DuckDB database to Postgres
     migrate_daily_inputs.py  Imports old daily CSVs
@@ -291,7 +313,7 @@ On **Gates & pipeline run**, click **▶ Run full pipeline** (disabled while a b
 |---|---|---|---|---|
 | 1 | Build bronze | `run_patient_tracking.py` | — | yes |
 | 2 | Contract gate | `tests/check_columns.py` | 1 | yes |
-| 3 | SCD1 / SCD2 | `engineering/scd/scd_demo.py` | — | no |
+| 3 | SCD1 / SCD2 | `engineering/scd/coverage_history.py` | — | no |
 | 4 | Admission coverage | `engineering/scd/admission_coverage.py` | 1, 3 | no |
 | 5 | Coverage summary | `engineering/scd/coverage_summary.py` | 3 | no |
 | 6 | Medallion | `engineering/python/medallion_pipeline.py` | 1, 2 | yes |
@@ -590,7 +612,7 @@ uv run python engineering/maintenance/migrate_daily_inputs.py --keep day24_patie
 Each run rewrites `data/bronze/patients.csv`, `data/bronze/admissions.csv`, `data/silver/*`, `data/gold/*` and
 `outputs/*`. These are working files. Released gold is also copied into the `gold_*` tables.
 
-`data/gold/audit_trail.csv` is written by both `scd_demo.py` and `medallion_pipeline.py`; the last one wins. The app
+`data/gold/audit_trail.csv` is written by both `coverage_history.py` and `medallion_pipeline.py`; the last one wins. The app
 keeps a copy of the SCD audit trail in the run record before medallion overwrites the file.
 
 ### Core schema (`db/`)
@@ -747,7 +769,7 @@ the app (see [Make corrections](#6-make-corrections)).
 ### Coverage
 
 - `coverage_reverted`: coverage A → B on one day and back to A on the next day. The row is held.
-- `scd_demo.py` builds SCD2 history (`data/gold/scd2_coverage_history.csv`): a new version starts on the day
+- `coverage_history.py` builds SCD2 history (`data/gold/scd2_coverage_history.csv`): a new version starts on the day
   coverage changes. A patient whose coverage changed **more than once** is quarantined
   (`coverage_changed_multiple_times`) and has no SCD history.
 - `admission_coverage.py` adds coverage at admit / discharge, `changed_during_stay`, current coverage and full
@@ -818,11 +840,11 @@ same issues shown as cards on **Rows to review**. Flags survive app restarts and
 | Check | Issues | Data date of the flag |
 |---|---|---|
 | Intake (`incremental_load.py`) | Every held row and human-review flag (see the [rules](#5-review-held-rows)) | The row's `extract_date` |
-| Coverage history (`scd_demo.py`) | `coverage_changed_multiple_times`: a patient's coverage changed more than once across the days | `all days` |
+| Coverage history (`coverage_history.py`) | `coverage_changed_multiple_times`: a patient's coverage changed more than once across the days | `all days` |
 
 Intake only catches a coverage flip that is reversed the next day (`coverage_reverted`). A patient whose coverage
 changes more than once over a longer span, e.g. Medicare → Medicaid on 10-19 and → Commercial on 10-21, is caught
-only by `scd_demo.py`. It keeps all of that patient's rows out of the coverage history (their admission coverage
+only by `coverage_history.py`. It keeps all of that patient's rows out of the coverage history (their admission coverage
 shows `MISSING`). Before this version, that issue appeared only in the raw *SCD quarantine* table, with no card and
 no flag. It now has its own card (*⛔ Kept out of coverage history*) and is tracked like any other flag. The other
 SCD quarantine reasons are the same per-day checks intake runs, so they are already tracked through intake.
@@ -1002,7 +1024,7 @@ Every script finds its files from its own location. The documented convention is
 cd 2_PROJECT
 uv run python run_patient_tracking.py                       # step 1: build bronze
 uv run python tests/check_columns.py                        # step 2
-uv run python engineering/scd/scd_demo.py                   # step 3
+uv run python engineering/scd/coverage_history.py           # step 3
 uv run python engineering/scd/admission_coverage.py         # step 4
 uv run python engineering/scd/coverage_summary.py           # step 5
 uv run python engineering/python/medallion_pipeline.py      # step 6
@@ -1026,7 +1048,7 @@ These are not part of the app workflow.
 |---|---|
 | `uv run python engineering/incremental/incremental_load.py --folder data/fixtures` | Incremental load over a folder of `dayN_patients.csv` files instead of the stored days |
 | `uv run python engineering/incremental/incremental_load.py --previous <file> --incoming <file>` | Compare one pair of days |
-| `uv run python engineering/sql/sql.py [file.sql]` | Runs a `.sql` file against `data/bronze/*.csv` in an in-memory DuckDB (default: `engineering/sql/temporal_labels.sql`). Needs a pipeline run first |
+| `uv run python engineering/sql/run_sql_file.py [file.sql]` | Runs a `.sql` file against `data/bronze/*.csv` in an in-memory DuckDB (default: `engineering/sql/temporal_labels.sql`). Needs a pipeline run first |
 
 > `incremental_load.py --folder` rewrites `outputs/quarantine.csv`, `outputs/human_review.csv`,
 > `outputs/patient_change_history.csv` and the other intake outputs. Run the full pipeline again afterwards to

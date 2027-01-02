@@ -27,7 +27,7 @@ OUT = ROOT / 'outputs'
 INCREMENTAL = ROOT / 'engineering/incremental/incremental_load.py'
 CHECK_DATE = ROOT / 'tests/check_date.py'
 
-# shared patient checks, the same ones incremental_load.py and scd_demo.py use
+# shared patient checks, the same ones incremental_load.py and coverage_history.py use
 sys.path.insert(0, str(ROOT / 'engineering'))
 from patient_checks import MISSING, as_text, batch_date
 import daily_inputs
