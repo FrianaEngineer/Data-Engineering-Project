@@ -81,6 +81,12 @@ def test_issues_are_named_and_rows_counted_once():
     assert f['held_now'] == 1 and f['fixed'] == [('Duplicate patient ID', 1)]
 
 
+def test_a_row_held_by_the_core_counts_as_held():
+    f = welcome.summarise(raw(core_reviews=1, flags=raw()['flags'].iloc[:0], pending=raw()['pending'].iloc[:0]))
+    assert f['waiting'] == [("Row held by the core database's checks", 1)]
+    assert welcome.headings(f)['issues'] == '1 row is held, and 1 type of issue needs a person'
+
+
 def test_headings_follow_the_figures_and_show_ties():
     f = welcome.summarise(raw())
     h = welcome.headings(f)

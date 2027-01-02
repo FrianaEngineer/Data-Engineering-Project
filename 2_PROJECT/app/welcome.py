@@ -134,7 +134,7 @@ def summarise(raw):
         'returned_lately': back[back['admit_date'] > last - pd.Timedelta(days=WINDOW)]['patient_id'].nunique(),
         'many_hospitals': int((hospitals_per_patient > 1).sum()),
         'insurance': insurance, 'followed': len(followed),
-        'waiting': waiting, 'held_now': held(open_flags),
+        'waiting': waiting, 'held_now': held(open_flags) + raw['core_reviews'],
         'fixed': [(issue_label(rule), int(n)) for rule, n in fixed['rule'].value_counts().items()],
         'fixed_total': len(fixed), 'fixed_held': held(fixed)}
 
