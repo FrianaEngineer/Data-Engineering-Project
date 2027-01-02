@@ -7,6 +7,8 @@
 # page should open on: a patient, a request or a case). Tasks come most urgent first.
 import pandas as pd
 
+import issues
+
 URGENCY = {'fix': 0, 'wait': 1, 'info': 2}
 APPROVER_LABEL = {'receptionist': 'Admin', 'admin': 'Audit Reviewer'}
 
@@ -15,16 +17,28 @@ def _task(kind, label, title, button, target, pick=None):
     return {'kind': kind, 'label': label, 'title': title, 'button': button, 'target': target, 'pick': pick}
 
 
+# 'P042, P043 +2 more'
+def names(ids, most=6):
+    ids = list(dict.fromkeys(ids))
+    return ', '.join(ids[:most]) + (f' +{len(ids) - most} more' if len(ids) > most else '')
+
+
+# Each title is one short line: what the issue is and whose it is. The fix itself is on the page the button opens.
 # user: {username, role}; can: permission -> bool; status: the latest run's status (or None); found: the run's
 # issues (issues.build); flags_df: flags.all_flags(); requests_df: approvals.requests(); decidable: request ids
 # this user may approve; duplicates: pairs of patient IDs to check
-# (duplicate_patients.pairs, the open ones); cases_df: coverage_cases.cases(); days: stored batch dates; today: 'YYYY-MM-DD'.
-def home_tasks(user, can, status, found, flags_df, requests_df, decidable, cases_df, days, today, duplicates=()):
+# (duplicate_patients.pairs, the open ones); missing: [(patient, day)] still admitted but not on that day's list;
+# core_held: patients whose rows the core's own checks held; cases_df: coverage_cases.cases(); days: stored batch dates; today: 'YYYY-MM-DD'.
+def home_tasks(user, can, status, found, flags_df, requests_df, decidable, cases_df, days, today, duplicates=(),
+               missing=(), core_held=()):
     me, out = user['username'], []
     if can('cases.resubmit') and len(cases_df):
         back = cases_df[(cases_df['status'] == 'returned') & (cases_df['submitted_by'] == me)]
         out += [_task('fix', 'Needs fixing', f'Insurance form {c} was sent back', 'Fix the form', 'cases', c)
                 for c in back['case_id']]
+    if can('forms.attach') and len(cases_df) and 'patient_id' in cases_df:
+        out += [_task('fix', 'Needs fixing', f'Insurance form needed: {c.patient_id} {c.old_value} → {c.new_value} ({c.changed_on})',
+                      'Add the form', 'form', c.patient_id) for c in cases_df[cases_df['status'] == 'form_needed'].itertuples()]
     dups = []
     if can('daily.edit'):
         seen = set()
@@ -48,12 +62,13 @@ def home_tasks(user, can, status, found, flags_df, requests_df, decidable, cases
         out += [_task('wait', 'Waiting for you', f'Confirm {i["patient_id"]}\'s readmission on {i["date"]}', 'Review',
                       'issues', i['patient_id']) for i in readmits]
     if can('daily.edit') and duplicates:
-        first, high = duplicates[0], sum(d['level'] == 'high' for d in duplicates)
-        counts = [f'{n} {what}' for n, what in ((high, 'high-priority'), (len(duplicates) - high, 'possible')) if n]
-        out.append(_task('wait' if high else 'info', 'High priority' if high else 'Needs a check',
-                         f'{" and ".join(counts)} duplicate patient(s) to check ({first["new_id"]} and '
-                         f'{first["existing_id"]}, score {first["score"]}' + (', …' if len(duplicates) > 1 else '') + ')',
-                         'Check duplicates', 'issues'))
+        high = any(d['level'] == 'high' for d in duplicates)
+        out.append(_task('wait' if high else 'info', 'High priority' if high else 'Needs a check', 'Possible duplicate patients: '
+                         + names([f'{d["new_id"]} and {d["existing_id"]}' for d in duplicates], 3), 'Check duplicates', 'issues'))
+    if can('daily.edit') and missing:
+        for day in sorted({d for _, d in missing}):
+            who = [p for p, d in missing if d == day]
+            out.append(_task('wait', 'Waiting for you', f'Discharge not confirmed: {names(who)} (not on the {day} list)', 'Answer', 'discharge'))
     if can('flags.resolve') and len(flags_df):
         waiting = flags_df[flags_df['status'] == 'needs_review']
         if len(waiting):
@@ -62,10 +77,21 @@ def home_tasks(user, can, status, found, flags_df, requests_df, decidable, cases
                              + (', …' if len(waiting) > 2 else '') + ')', 'Review flag', 'flags'))
     if can('issues.view'):
         handled = {id(i) for i in dups + readmits}
-        rest = [i for i in found if id(i) not in handled and i['rule'] != 'duplicate_patient_id']
-        if rest:
-            out.append(_task('info', 'Needs a check', f'{len(rest)} other row(s) to review', 'Open Rows to review',
-                             'issues'))
+        no_form = {(c.patient_id, str(c.changed_on)[:10]) for c in cases_df[cases_df['status'] == 'form_needed'].itertuples()} \
+            if can('forms.attach') and 'patient_id' in cases_df else set()      # said above, with the button for the form
+        rest = [i for i in found if id(i) not in handled and i['rule'] != 'duplicate_patient_id'
+                and not (i['rule'] == 'coverage_unverified' and (i['patient_id'], i['date']) in no_form)]
+        by_rule = {}
+        for i in rest:
+            by_rule.setdefault((not i.get('held'), i['rule']), []).append(i)
+        for (released, rule), mine in sorted(by_rule.items()):
+            days_ = {i['date'] for i in mine}
+            who = names(i['patient_id'] for i in mine)
+            out.append(_task('info' if released else 'fix', 'Needs a check' if released else 'Held',
+                             f'{issues.issue_label(rule)}: {who}' + (f' ({days_.pop()})' if len(days_) == 1 else ''),
+                             'Review', 'issues', mine[0]['patient_id'] if len({i['patient_id'] for i in mine}) == 1 else None))
+        if core_held:
+            out.append(_task('info', 'Needs a check', f'Caught by the core database: {names(core_held)}', 'Review', 'issues'))
     if len(requests_df) and user['role'] in APPROVER_LABEL:
         mine = requests_df[(requests_df['requested_by'] == me) & (requests_df['status'] == 'pending')]
         out += [_task('info', 'Waiting on someone else',

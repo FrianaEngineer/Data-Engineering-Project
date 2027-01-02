@@ -128,10 +128,9 @@ def test_a_full_run_is_done_when_the_last_one_cannot_be_built_on(project):
     assert r['check']['how'] == 'full' and 'output files' in r['check']['why'] and r['status'] == 'GREEN'
     edit(D[1], line('P001', D[1]), line('P002', D[0]), line('P003', D[1]))          # a row dated another day
     r = pipeline.run(how='quick')
-    assert r['check']['how'] == 'full' and 'dated another day' in r['check']['why'] and r['status'] == 'FAILED'
+    assert r['check']['how'] == 'full' and 'dated another day' in r['check']['why'] and r['status'] == 'YELLOW'
     edit(D[1], line('P001', D[1]), line('P002', D[1]), line('P003', D[1]))
-    r = pipeline.run(how='quick')
-    assert r['check']['how'] == 'full' and 'did not finish' in r['check']['why'] and r['status'] == 'GREEN'
+    assert pipeline.run(how='quick')['status'] == 'GREEN'
 
 
 def test_a_quick_check_that_fails_becomes_a_full_run(monkeypatch):

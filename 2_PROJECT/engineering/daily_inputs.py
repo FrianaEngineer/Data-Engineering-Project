@@ -22,7 +22,7 @@ from collections import namedtuple
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-import hashlib, re, shutil, sys, time
+import csv, hashlib, io, re, shutil, sys, time
 import duckdb
 import pandas as pd
 
@@ -455,7 +455,10 @@ def _put(con, name, raw, source, action, keep_dates=False):
         # imported or restored day's text is stored unchanged, since its rows' run_dates follow from it.
         if not keep_dates and (RUN_DATE not in df.columns or list(df[RUN_DATE]) != dates):
             df[RUN_DATE] = dates
-            raw = df.to_csv(index=False) + ''.join(','.join(f) + '\n' for f in malformed)
+            # With one more column, a row that had one value too many would suddenly fit: it stays one too long.
+            out = io.StringIO()
+            csv.writer(out, lineterminator='\n').writerows(f + [''] * (len(f) == len(df.columns)) for f in malformed)
+            raw = df.to_csv(index=False) + out.getvalue()
         df[RUN_DATE] = dates
     date = batch_date(df)
     con.execute('DELETE FROM day_files WHERE file_name = ?', [name])
@@ -532,14 +535,16 @@ def plan_day(date):
     existing = files_by_date().get(date.isoformat(), [])
     if existing:
         return {'file_name': existing[0], 'existing': existing[0], 'shift': 0, 'error': None}
+    error = None
+    if date > datetime.now().date():     # its arrivals would be admitted after today, which stops every day's release
+        error = f'{dates.shown(date)} hasn\'t happened yet, so it can\'t be saved. Pick the right date; the rows stay as entered.'
     anchor = anchor_date()
     if anchor is None:
-        return {'file_name': 'day1_patients.csv', 'existing': None, 'shift': 0, 'error': None}
+        return {'file_name': 'day1_patients.csv', 'existing': None, 'shift': 0, 'error': error}
     n = (date - anchor).days + 1
     shift = max(0, 1 - n)
     name = f'day{n + shift}_patients.csv'
-    error = None
-    if not shift and has_day(name):
+    if not error and not shift and has_day(name):
         error = f'{name} already exists but does not hold {date}; fix its extract_date first (see the Gates tab)'
     return {'file_name': name, 'existing': None, 'shift': shift, 'error': error}
 

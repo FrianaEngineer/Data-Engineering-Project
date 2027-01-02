@@ -3,10 +3,12 @@
 #                           held is skipped, so a held mix-up never becomes the record); used to prefill a row as
 #                           soon as its patient ID is typed, and as the record the identity check compares with
 #   identity_conflicts      rows whose birth date or sex don't match their patient ID's record: possibly a
-#                           different patient entered under the wrong ID. They block Save until the row is
-#                           reassigned to a new patient ID or given the record's details.
-#   row_errors              every problem in an uploaded CSV; any one blocks Save (and so the run)
+#                           different patient entered under the wrong ID. Said while the row is entered, when it is
+#                           easiest to put right; saved as it is, the pipeline holds that row and no other.
+#   row_errors              every row problem in an uploaded CSV: those rows are held, the others go through
+#   record_years            a birth date typed with a two-digit year, in the century of the patient's record
 from datetime import date
+import csv, io, re
 import sys
 
 import pandas as pd
@@ -41,6 +43,35 @@ def patient_records(before):
 
 def _same(col, a, b):
     return dates.stored(a) == dates.stored(b) if col == 'birth_date' else a == b
+
+
+# 03/04/26 is read as 2026. When the patient's record says 03/04/1926 it is the same date, so the record's year is used.
+# For rows as they were typed, before their dates are converted.
+def record_years(df, records):
+    if not {'patient_id', 'birth_date'} <= set(df.columns):
+        return df
+    df = df.copy()
+    for i, pid, typed in zip(df.index, df['patient_id'].map(_text), df['birth_date'].map(_text)):
+        d, rec = dates.parse(typed), dates.parse((records.get(pid) or {}).get('birth_date'))
+        if d and rec and d != rec and re.search(r'(?<!\d)\d{2}$', typed) and not re.match(r'\d{4}', typed) \
+                and f'{d:%m%d%y}' == f'{rec:%m%d%y}':
+            df.loc[i, 'birth_date'] = rec.isoformat()
+    return df
+
+
+# An uploaded file's text, with every readable date as YYYY-MM-DD.
+def read_upload(raw):
+    text = store.normalize_dates(raw)
+    day = store.batch_date(store.parse_csv(text)[0])
+    if day == store.MISSING:
+        return text
+    df, malformed = store.parse_csv(raw)
+    fixed = record_years(df, patient_records(day))
+    if fixed.equals(df):
+        return text
+    out = io.StringIO()
+    csv.writer(out, lineterminator='\n').writerows([list(fixed.columns)] + fixed.values.tolist() + malformed)
+    return store.normalize_dates(out.getvalue())
 
 
 # [{'pos': row position in df, 'patient_id', 'fields': [...], 'record': {...}, 'entered': {...}}]
@@ -91,21 +122,28 @@ def facility_ids():
         return set()
 
 
-# Every problem in an uploaded day, as ['Row N (P001): ...']. today: rows can't be born after it.
+# Columns a file has to have: without one none of its rows can be checked, so the file can't be saved.
+def missing_columns(df):
+    return [c for c in core_rules.REQUIRED if c not in df.columns]
+
+
+# Every row problem in an uploaded day, as ['Row N (P001): ...']. today: rows can't be born after it.
 def row_errors(df, malformed=(), records=None, today=None):
     today = today or date.today()
     out = [f'Malformed row (wrong number of fields): {",".join(f)}' for f in malformed]
-    missing = [c for c in core_rules.REQUIRED if c not in df.columns]
+    missing = missing_columns(df)
     if missing:
         return out + [f'Missing column(s): {", ".join(missing)}']
     known = facility_ids()
-    ids = df['patient_id'].map(_text)
+    ids, day = df['patient_id'].map(_text), dates.parse(store.batch_date(df))
     for pos, (_, r) in enumerate(df.iterrows(), start=1):
         row = {c: _text(r.get(c)) for c in df.columns}
         problems = core_rules.check_row(row, today)
         birth, extract = dates.parse(row['birth_date']), dates.parse(row['extract_date'])
         if birth and extract and birth > extract and birth <= today:
             problems.append(f'birth_date {dates.shown(birth)} is after extract_date {dates.shown(extract)}')
+        if extract and day and extract != day:
+            problems.append(f'extract_date {dates.shown(extract)} is not this day ({dates.shown(day)})')
         if known and row['facility_id'] and row['facility_id'] not in known:
             problems.append(f'facility_id {row["facility_id"]!r} is not a known facility')
         if row['patient_id'] and (ids == row['patient_id']).sum() > 1:
@@ -113,3 +151,28 @@ def row_errors(df, malformed=(), records=None, today=None):
         if problems:
             out.append(f'Row {pos} ({row["patient_id"] or "no ID"}): ' + '; '.join(problems))
     return out
+
+
+# One file holding many days, split by extract_date: ({date: (CSV text, rows)}, rows moved). Every row is kept. One whose date
+# can't be read, or with the wrong number of columns, goes with the row above it (the first day when there is none), and the
+# pipeline holds it there.
+def split_days(text):
+    lines = [r for r in csv.reader(io.StringIO(text, newline='')) if any(v.strip() for v in r)]
+    if not lines or 'extract_date' not in [c.strip() for c in lines[0]]:
+        return {}, 0
+    head, at = lines[0], [c.strip() for c in lines[0]].index('extract_date')
+    own = [dates.parse(r[at]) if len(r) == len(head) else None for r in lines[1:]]
+    first = next((d for d in own if d), None)
+    if first is None:
+        return {}, 0
+    days, moved, current = {}, 0, first
+    for r, d in zip(lines[1:], own):
+        moved += d is None
+        current = d or current
+        days.setdefault(current.isoformat(), []).append(r)
+    out = {}
+    for d in sorted(days):
+        f = io.StringIO()
+        csv.writer(f, lineterminator='\n').writerows([head, *days[d]])
+        out[d] = (f.getvalue(), len(days[d]))
+    return out, moved

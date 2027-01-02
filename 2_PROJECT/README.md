@@ -72,7 +72,8 @@ Nothing else is needed: without any settings the app keeps its data in **DuckDB*
 
 - **Postgres**, for several people using the app at once (see [Core schema](#core-schema-db)).
 - **Redis**, for faster reads of the last 7 days (see [The last 7 days in Redis](#the-last-7-days-in-redis-engineeringrecent_cachepy)).
-- **Ollama**, for *Ask the data*. The other pages work without it.
+- **A Groq API key** (`GROQ_API_KEY` in `2_PROJECT/.env`) or **Ollama**, for *Ask the data*. Groq is used when there is a key;
+  it gets the question and the table descriptions, never patient rows. Without either, built-in rules answer common questions.
 
 ---
 
@@ -118,7 +119,7 @@ Streamlit prints the local URL (by default `http://localhost:8501`).
 The app finds its files from its own location, not from the current directory. If you activated `.venv` yourself,
 `streamlit run 2_PROJECT/app/streamlit_app.py` works too.
 
-**Settings (optional).** Without a settings file the app uses DuckDB and no Redis. To use Postgres or Redis, copy
+**Settings (optional).** Without a settings file the app uses DuckDB and no Redis. To use Postgres, Redis or Groq, copy
 `2_PROJECT/.env.example` to `2_PROJECT/.env` and edit it.
 
 > **First launch:** a fresh copy has no database, so the app makes an empty one and the pages have nothing to show until
@@ -136,27 +137,32 @@ Paths are relative to `2_PROJECT/`.
 app/
   streamlit_app.py      Streamlit UI: a menu per role (Home, Summary, Daily patients, Insurance changes, Approvals,
                         Rows to review, Technical tools)
-  ui.py                 Shared look: status pills, task cards, the red Fix needed panel, before/after diff table
+  ui.py                 Shared look: status pills, the task list, before/after diff table
  People and what they have to do
+  welcome.py            The page before sign-in: totals from core and issues by type, never a patient ID
   auth.py               Sign-in, and what each role may do
+  sessions.py           Who is signed in, and the rows they typed but haven't saved yet; signs out after 5 idle minutes
   demo_accounts.py      Writes the sign-in accounts to .streamlit/secrets.toml
-  tasks.py              What each person has to do next (Home tasks, menu counts) and one-click duplicate fixes
+  tasks.py              What each person has to do next (one line per issue on Home, menu counts) and one-click duplicate fixes
   approvals.py          Change requests: a second person approves a change to rows entered before today
  Saving days and running the pipeline
   store.py              App access to the database; pipeline_runs and gold_* tables
   entry_checks.py       Checks a day's rows before they are saved, and fills in a known patient's details
   gates.py              Pre-run gates (structure only)
   pipeline.py           Runs the nine pipeline steps, builds the run record, releases gold; rule explanations
+  checks.py             The run that starts by itself after a save, and what it says when it is done
+  runner.py             Runs it in the background, one at a time, and keeps its percentage
   core_sync.py          Rebuilds the core tables after a released run
  Insurance changes
   coverage_cases.py     Each insurance change from submitted to verified or sent back
   coverage_forms.py     The change forms (PDF) stored with each case
   fill_coverage_pdf.py  Fills in the blank form (templates/Coverage_Change_Review_Form.pdf)
  Ask the data
-  ask_ai.py             Turns a question into SQL with a local model, checks the SQL and runs it read-only
+  ask_ai.py             Turns a question into SQL with a model (Groq or Ollama), checks the SQL and runs it read-only
   ask_rules.py          Answers the questions it knows with fixed rules, when the model is off or fails
   ollama/               Setup file for one of the local models
  Looking at the data
+  search.py             The search bar: finds a patient, a facility or a day in the database, never with a model
   period.py             The dates picked at the top of every page
   snapshot.py           "Who is in hospital on date X"
   events.py             Admitted / discharged / readmitted / transferred / coverage & region changed
@@ -234,8 +240,14 @@ shows (see [The time period](#the-time-period)).
 
 - **Home** opens with what the project is for, then lists your tasks, most urgent first (a duplicate holding gold back, a form sent back to you, today's roster
   to enter, a request to approve, a readmission to confirm, a flag to check). Each button opens the page where it is
-  done, on the right item. The most urgent fix is shown right below with one-click buttons (for a duplicate: keep one
-  row, or give one a new ID).
+  done, on the right item. An issue is one line that names the patients, for example *Sex changed: P042 (2026-12-30)*.
+  Nothing is corrected on Home; that is done on **Rows to review**.
+- The **search bar** on every page finds a patient (`P042`), a facility (`F001` or its name) or a day (`12/29/2026`), or two of
+  them together. It reads the database directly and shows only what your role may see. An Admin can pass any other text on
+  to *Ask the data*.
+- **Staying signed in.** Refreshing the page keeps you signed in. After 5 minutes without moving the mouse, a click or a key press you are
+  signed out, with a warning a minute before. Rows you typed but didn't save come back when you sign in again. Restarting the
+  app signs everyone out and loses unsaved rows.
 - **Insurance changes** has three steps: **1 · Submit a form** (Receptionist or Admin), **2 · Review** (the Insurance
   Verifier verifies, sends back or can't verify, after automatic checks re-run on the form; whoever sent it fixes
   what was sent back), **3 · Track status**. Only the Insurance Verifier records decisions. A form uploaded as a scan
@@ -247,7 +259,11 @@ shows (see [The time period](#the-time-period)).
 
 Go to **Daily patients → Add a day**.
 
-**Upload CSVs**
+Saving starts the pipeline by itself. A bar shows the step it is on and the percentage, also on other pages, and then a
+message says what was fixed, which rows are held and that every other row went through. One bad row never costs the day: only
+that row waits on **Rows to review**.
+
+**Upload CSVs** (a backup: an Admin switches on **Backup CSV upload** first)
 
 1. Choose **Upload CSVs** and pick one or more CSV files (one file per day).
 2. For each file the app shows a preview and its **batch date** (the most common `extract_date` in the file).
@@ -264,12 +280,15 @@ Go to **Daily patients → Add a day**.
 2. Choose **Copy patients from the day before** (prefilled, then edit: remove discharged patients, add new
    ones) or **Start empty**.
 3. Edit the table. `sex`, `region`, `coverage_type`, `admission_type` and `facility_id` have drop-downs.
-   `extract_date` is set to the chosen date for every row.
-4. Click **Save**.
+   `extract_date` is set to the chosen date for every row. Dates can be typed as `12/16/1981`, `12/16/81` or `1981-12-16`:
+   the same day written another way is the same date, not a change.
+4. Click **Save**. If a patient's coverage changed, add the insurance form now, or choose **Save now, add the form later**:
+   then only that patient's row is held until the form is in and verified. **Back to my rows** keeps everything you typed.
 
 **Historical ingest** (many past days at once) is on **Daily patients → Historical ingest**:
 
-- *One day per file*, or *One file with many days* (split by `extract_date`; rows without a valid date are skipped).
+- *One day per file*, or *One file with many days* (split by `extract_date`; a row without a valid date goes with
+  the day of the row above it, and is held there).
 - A plan table shows each date, its row count and what will happen (new / replaces existing / renumber).
 - Tick **Replace days that already exist** and/or **Allow renaming every day file…** if needed, then **Ingest**.
   Days that cannot be saved are reported; the rest are saved.
@@ -303,7 +322,11 @@ Go to **Gates & pipeline run** (under **Technical tools** for an Admin). The gat
 | Every day has the required columns | yes | Each day has all 8 [required columns](#input-format) | Editor with the missing columns added |
 | Bronze patients meets the data contract | no (warning) | Runs `tests/check_columns.py` on the current `data/bronze/patients.csv` | — (re-checked during the run) |
 
-Blank or invalid **values** are not gated; the pipeline quarantines them.
+Blank or invalid **values** are not gated, and neither is a row dated another day: the pipeline holds those rows and lets
+the rest of the day through. The same goes for saving a day: a row with a possible patient ID mix-up, a date that isn't real
+or an error in an uploaded CSV is pointed out, but only that row is held. What can't be saved at all is a file with a missing
+column or no valid date, and a day that hasn't happened yet.
+A patient whose row is held is still on that day's list: their stay stays open, and nobody is asked whether they were discharged.
 
 ### 4. Run the full pipeline
 
@@ -345,13 +368,13 @@ every day.
 
 | Status | Meaning | Gold |
 |---|---|---|
-| ✅ GREEN | Medallion release gate found no issues | Written and released to the database |
-| ⚠️ YELLOW | MEDIUM issues only, **or** gold was GREEN but a non-gold step failed | Written and released to the database |
-| ⛔ RED | Medallion found at least one HIGH issue | No gold rows written; `data/gold/decision_ready_admissions.csv` keeps the last GREEN/YELLOW release; nothing released |
+| ✅ GREEN | Every row passed: nothing held, no issue at the medallion release gate, every step ran | Written and released to the database |
+| ⚠️ YELLOW | Some rows were held (gold is released without them), **or** MEDIUM issues only, **or** a non-gold step failed | Written and released to the database |
+| ⛔ RED | Medallion found at least one HIGH issue, **or** every row was held | No gold rows written; `data/gold/decision_ready_admissions.csv` keeps the last GREEN/YELLOW release; nothing released |
 | ⛔ FAILED | A gold-building step (1, 2 or 6) did not succeed | Not rebuilt, not released |
 
-The status is the **medallion release gate** (`data/gold/release_summary.json`). Intake (step 1) has its own status,
-shown separately: rows it holds are already left out of bronze, so they do not block gold.
+Whether gold is released is decided by the **medallion release gate** alone (`data/gold/release_summary.json`), shown
+separately. Rows held at intake (step 1) are already left out of bronze, so they make the run YELLOW but don't block gold.
 
 ### 5. Review held rows
 
@@ -416,8 +439,11 @@ registered before them, and each matching detail adds points. A blank never matc
 
 1. On an issue card, turn on **Edit dayN_patients.csv**. The day opens in an editor; the affected patient's rows
    are marked in a read-only `⚠ needs fixing` column.
-2. Fix the values and click **Save**. The previous version is kept in the day's history.
-3. Go back to **Gates & pipeline run** and run the pipeline again.
+2. Fix the values and click **Save**. The previous version is kept in the day's history. A row with the wrong number of values
+   is in the table too, with its missing values blank; one you leave alone is kept as it is and stays held.
+3. The pipeline runs by itself. A corrected row goes through and leaves the list.
+
+Putting back the coverage a patient has on record needs no insurance form. Undoing a *verified* change does.
 
 For a `re-added` card, tick **✅ This is a real readmission … confirm and run the full pipeline again**. This
 records the confirmation in the database (`confirmed_readmissions`) and reruns the pipeline (if the gates pass). That
@@ -979,7 +1005,8 @@ uv run pytest 2_PROJECT/tests
 ```
 
 Most tests run twice, on a temporary DuckDB and on the Postgres test database (`de_project_test`, which they wipe). They
-never open the app's own database. Run them in one process at a time, since the Postgres ones share that database.
+never open the app's own database, and need no Groq key and no internet: `test_qroq.py` and `test_ask_groq.py` answer in Groq's
+place. Run them in one process at a time, since the Postgres ones share that database.
 
 15 are skipped on purpose, because they check something only one of the two databases has:
 
@@ -1068,6 +1095,9 @@ The file has no `extract_date` column or no `YYYY-MM-DD` value in it. Add the co
 **Saving says "the rows are dated X, not Y; nothing was saved".**
 The rows' most common `extract_date` differs from the date being saved. Fix the dates in the file.
 
+**Saving says "DATE hasn't happened yet".**
+Pick the right date. A day after today would stop every day's release, because its new patients are admitted in the future.
+
 **Saving says "dayN_patients.csv already exists but does not hold DATE".**
 A stored day has the wrong `extract_date`, so its name and date no longer match. Fix that day's `extract_date`
 (Gates & pipeline run → dates gate, or View / edit a day).
@@ -1095,7 +1125,7 @@ Check the **Date** in the sidebar. If you picked a date earlier, it stays fixed;
 On Summary, check whether **Latest pipeline run** or **Last released gold (DuckDB)** is selected.
 
 **Rows show "⏳ Not checked yet".**
-The day was added or edited after the latest run. Run the pipeline again.
+The day was added or edited after the latest run. Click **Run the checks** in the note at the top of the page.
 
 **A script says `data/warehouse.duckdb not found: no daily inputs yet`.**
 There is no database yet (for example, a fresh clone). Add days in the app, or import CSVs with

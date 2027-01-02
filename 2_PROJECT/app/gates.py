@@ -58,7 +58,6 @@ def gate_dates(texts=None):
     mod = _check_date_module()
     code, out = mod.report(texts)
     dates = mod.file_dates(texts)
-    wrong_day = mod.wrong_day_rows(dates, texts)
     by_day = {}
     for name, d in dates.items():
         if d:
@@ -73,23 +72,18 @@ def gate_dates(texts=None):
                 missing.append(d)
             d += pd.Timedelta(days=1)
     problems = ([f'MISSING day {d}' for d in missing] + [f'DUPLICATE {d} in {", ".join(n)}' for d, n in duplicates.items()]
-                + [f'NO DATE in {n}' for n in no_date]
-                + [f'WRONG DAY in {n}: row {r} {pid} is dated {d}, the day is {dates[n]}' for n, rows in wrong_day.items()
-                   for r, pid, d in rows])
+                + [f'NO DATE in {n}' for n in no_date])
     return Gate('dates', 'Every calendar day has exactly one day of data (tests/check_date.py)', code == 0,
-                "Each day's extract_date (its most common one) is valid, no two days share a date, no date "
-                "between the first and last date is missing, and every row is dated its day's date.",
+                "Each day's extract_date (its most common one) is valid, no two days share a date, and no date "
+                "between the first and last date is missing. A row dated another day is held on its own.",
                 why='A missing day hides patients admitted and discharged inside it and shifts admit dates to the day '
                     'after, so length_of_stay comes out wrong. A duplicated day counts the same patients twice. A day '
-                    'with no valid date cannot be placed in order at all. A row dated another day is in the wrong day, so the '
-                    'patient would be counted in hospital on a day they may not have been. run_patient_tracking.py refuses to build bronze '
+                    'with no valid date cannot be placed in order at all. run_patient_tracking.py refuses to build bronze '
                     'until this passes.',
                 fix='Missing day: enter or upload that day below. Duplicate: keep the right day and archive the other. '
-                    'No date: set extract_date in that day. Wrong day: set the row to its day\'s date if that is right, '
-                    'or delete it here and add it to the day it belongs to.',
+                    'No date: set extract_date in that day.',
                 problems=problems, output=out,
-                data={'missing': missing, 'duplicates': duplicates, 'no_date': no_date,
-                      'wrong_day': {n: (dates[n].isoformat(), rows) for n, rows in wrong_day.items()}})
+                data={'missing': missing, 'duplicates': duplicates, 'no_date': no_date})
 
 
 def gate_columns(texts=None):

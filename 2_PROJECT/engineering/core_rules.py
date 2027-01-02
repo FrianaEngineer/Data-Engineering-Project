@@ -11,7 +11,7 @@ import csv, hashlib, io, re
 
 import db as dbmod
 import dates
-import patient_master, stored_rows
+import patient_checks, patient_master, stored_rows
 
 QUERIES = dbmod.named_queries(dbmod.SQL_DIR / 'ingest_day.sql')
 INVARIANTS = dbmod.named_queries(dbmod.SQL_DIR / 'invariants.sql')
@@ -258,8 +258,18 @@ def check_invariants(db):
 
 # ---- discharge pop-up ---------------------------------------------------------------------------------------
 
+# A patient who is on the day's list, but whose row is held, isn't missing from it: nobody is asked about them, and a
+# rebuild doesn't discharge them (the core's tables can't tell, because a row the pipeline holds never reaches them).
 def pending_discharges(db):
-    return db.df('SELECT * FROM core.pending_discharges ORDER BY length(admission_id), admission_id')
+    found = db.df('SELECT * FROM core.pending_discharges ORDER BY length(admission_id), admission_id')
+    if found.empty or not db.has_table('day_files'):
+        return found
+    listed = set()
+    for raw, in db.rows('SELECT raw_csv FROM day_files WHERE batch_date = ?', [str(found['missing_on'].iloc[0])[:10]]):
+        df, malformed = patient_checks.parse_text(raw)
+        listed |= set(df['patient_id'].map(str.strip)) if 'patient_id' in df.columns else set()
+        listed |= {fields[0].strip() for fields in malformed if fields}      # a row that can't be read starts with its ID
+    return found[~found['patient_id'].isin(listed)].reset_index(drop=True)
 
 
 def confirm_discharge(db, admission_id, actor, now=None):

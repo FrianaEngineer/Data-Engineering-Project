@@ -164,7 +164,7 @@ def test_prefill_and_admission_id_column():
     with core_sync.session() as c:
         prefill = c.df('SELECT * FROM core.daily_prefill')
     uploaded = core_sync.prefill_csv(prefill, D2)
-    assert uploaded.splitlines()[1] == 'P001,A001,1958-04-02,F,South,,Medicare,F001,Emergency,2026-11-02'
+    assert uploaded.splitlines()[1] == 'P001,A001,04/02/1958,F,South,,Medicare,F001,Emergency,11/02/2026'
     assert 'admission_id' not in core_sync.without_admission_id(uploaded).splitlines()[0]
 
 

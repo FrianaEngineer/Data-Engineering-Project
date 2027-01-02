@@ -215,19 +215,24 @@ def _compare(shadow, folder, run_id, plan, scd_audit):
 
 
 # Run every step in order (skipping the ones whose needed step failed). on_step(i, name, step) is
-# called after each step so the page can show progress. Only files written during this run are read
+# called after each step; on_progress(done, total, what) before each part of the run, the parts after the last step
+# included, so a page can show how far it is. Only files written during this run are read
 # into the record, so a step that failed early never shows an older run's results as this run's.
 # how: 'full' or 'quick'; by default what the admin chose. A quick run that can't build on the last run, or whose check
 # fails, is done in full. A full run has the quick check run next to it, and the record says whether they agree.
-def run(on_step=None, how=None):
+def run(on_step=None, how=None, on_progress=None):
     folder = Path(tempfile.mkdtemp(prefix='quick_check_'))
     try:
-        return _run(on_step, how or how_to_check(), folder)
+        return _run(on_step, how or how_to_check(), folder, on_progress or (lambda *_: None))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def _run(on_step, how, folder):
+AFTER_STEPS = ('Saving the results', 'Updating the rows to review', 'Updating the patient records')
+
+
+def _run(on_step, how, folder, on_progress):
+    parts = len(STEPS) + len(AFTER_STEPS)
     t0 = time.time()
     run_id = datetime.now().strftime('RUN_%Y%m%d_%H%M%S')
 
@@ -264,6 +269,7 @@ def _run(on_step, how, folder):
             record['check']['not_compared'] = why
     ok = set()
     for i, (name, script, what, needs, core) in enumerate(STEPS):
+        on_progress(i, parts, name)
         step = {'name': name, 'script': script, 'what': what, 'core': core, 'returncode': None,
                 'seconds': 0, 'stdout': '', 'stderr': '', 'skipped': None}
         blocked = [n for n in needs if n not in ok]
@@ -289,6 +295,7 @@ def _run(on_step, how, folder):
         record['steps'].append(step)
         if on_step:
             on_step(i, name, step)
+    on_progress(len(STEPS), parts, AFTER_STEPS[0])
     if {'Build bronze', 'SCD1 / SCD2'} <= ok:
         record['baseline'] = quick_check.baseline(started)
         if shadow:
@@ -339,9 +346,11 @@ def _run(on_step, how, folder):
         publish(run_id, {name: read_csv(rel) for name, rel in store.RELEASED.items() if fresh(rel)})
     save_run(record)
     # Keep every issue this run raised in the persistent flags (a failed or incomplete run never resolves one).
+    on_progress(len(STEPS) + 1, parts, AFTER_STEPS[1])
     flags.sync(record)
     # Then the core takes what this run let through (nothing, unless it is GREEN or YELLOW).
     import core_sync
+    on_progress(len(STEPS) + 2, parts, AFTER_STEPS[2])
     core_sync.after_run(record)
     return record
 
@@ -362,6 +371,11 @@ RULES = {
                              'Keep the correct row and delete the other copies from that day.'),
     'duplicated': ('The same patient_id appears more than once in one day file.', 'Keep one row per patient per day.'),
     'missing_patient_id': ('patient_id is blank, so the row cannot be matched to anyone.', 'Fill in the patient_id.'),
+    'invalid_patient_id': ('patient_id is not P and at least 3 digits.', 'Correct the patient_id.'),
+    'missing_facility_id': ('facility_id is blank.', 'Choose the facility.'),
+    'invalid_facility_id': ('facility_id is not a known facility.', 'Choose one from the list of facilities.'),
+    'missing_admission_type': ('admission_type is blank.', 'Fill in Elective, Emergency or Urgent.'),
+    'invalid_admission_type': ('admission_type is not Elective, Emergency or Urgent.', 'Correct the value.'),
     'missing_region': ('region is blank.', 'Fill in Northeast, South, Midwest or West.'),
     'invalid_region': ('region is not Northeast, South, Midwest or West.', 'Correct the value.'),
     'missing_coverage_type': ('coverage_type is blank.', 'Fill in Medicare, Medicaid or Commercial.'),

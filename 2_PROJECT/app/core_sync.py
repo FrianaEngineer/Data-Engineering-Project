@@ -17,10 +17,11 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'engineering'))
 import importlib
-import db as coredb, core_rules, db_init, daily_inputs
+import db as coredb, core_rules, db_init, daily_inputs, dates
 for _m in (core_rules, db_init):   # db.py is not reloaded: it holds the connection caches (restart the app)
     importlib.reload(_m)
 import auth
+import runner
 
 PREFILL_COLUMNS = ['patient_id', 'admission_id', 'birth_date', 'sex', 'region', 'city', 'coverage_type', 'facility_id',
                    'admission_type', 'extract_date']
@@ -48,6 +49,9 @@ def ready(c):
 
 
 def _note(kind, msg):
+    if runner.here():           # a run in the background: shown with its result
+        runner.here().notes.append((kind, msg))
+        return
     try:
         st.session_state.setdefault('flash', []).append((kind, msg))
     except Exception:   # outside a Streamlit session (scripts, tests)
@@ -55,7 +59,7 @@ def _note(kind, msg):
 
 
 def _actor():
-    u = auth.user() or {}
+    u = (runner.here().user if runner.here() else auth.user()) or {}
     return u.get('username', 'app'), u.get('role', 'unknown')
 
 
@@ -98,8 +102,8 @@ def status():
 # which are empty right after set-up).
 def prefill_csv(prefill, extract_date):
     df = prefill.reindex(columns=PREFILL_COLUMNS).copy()
-    df['birth_date'] = df['birth_date'].astype(str).str[:10]
-    df['extract_date'] = str(extract_date)
+    df['birth_date'] = df['birth_date'].astype(str).str[:10].map(dates.shown)     # MM/DD/YYYY, as people type them
+    df['extract_date'] = dates.shown(str(extract_date))
     return df.to_csv(index=False)
 
 
@@ -110,7 +114,9 @@ def _build(record, actor):
     with session() as c:
         days, results, settled = db_init.rebuild(c, record, actor)
         pending = len(core_rules.pending_discharges(c))
-    if pending:
+    if pending and runner.here():
+        runner.here().ask_discharge = True
+    elif pending:
         try:
             st.session_state['core_ask_discharge'] = True
         except Exception:
@@ -157,7 +163,10 @@ def after_run(record):
     except Exception as e:
         _note('warning', f'The pipeline ran, but the core database ({backend()}) was not updated: {e}')
         return None
-    _note('success', f'Core database ({backend()}) updated: {_summary(record, days, results, settled)}.')
+    with session() as c:
+        caught = c.df('SELECT DISTINCT patient_id FROM core.open_reviews ORDER BY patient_id')['patient_id'].fillna('unknown patient')
+    if len(caught):
+        _note('warning', f'The core database\'s own checks also hold {", ".join(caught)}: see Rows to review.')
     return results
 
 

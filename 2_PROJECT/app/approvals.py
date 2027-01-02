@@ -41,13 +41,27 @@ def _norm(v):
 def _stored(con, name):
     rows = con.execute(f'SELECT {", ".join(ENTERED_COLUMNS)}, run_date FROM stored_rows WHERE file_name = ? '
                        'ORDER BY row_num', [name]).fetchall()
-    return [(tuple(_norm(v) for v in r[:-1]), _norm(r[-1])) for r in rows]
+    out = [(tuple(_norm(v) for v in r[:-1]), _norm(r[-1])) for r in rows]
+    df, malformed = parse_csv(store.daily_inputs.text(name, con)) if _day(con, name) else (pd.DataFrame(), [])
+    # A malformed row has no run_date to read. It was entered today only if every other row of its day was.
+    entered = today() if out and not _locked(out) else ''
+    return out + [(_unreadable(f, df.columns), entered) for f in malformed]
+
+
+# A row with the wrong number of values, as its patient ID and its text, so that correcting or removing one is listed
+# and needs approval like any other row.
+def _unreadable(fields, columns):
+    at = list(columns).index('patient_id') if 'patient_id' in columns else 0
+    row = {'patient_id': fields[at] if at < len(fields) else '',
+           'admission_type': 'wrong number of values: ' + ','.join(fields).rstrip(',')}
+    return tuple(_norm(row.get(c, '')) for c in ENTERED_COLUMNS)
 
 
 def _incoming(raw, keep_dates=False):
-    df, _ = parse_csv(raw)
+    df, malformed = parse_csv(raw)
     rows = df.reindex(columns=ENTERED_COLUMNS + ['run_date']).fillna('')
     out = [(tuple(_norm(v) for v in r[:-1]), _norm(r[-1])) for r in rows.values.tolist()]
+    out += [(_unreadable(f, df.columns), '') for f in malformed]
     # An archived day is restored with its rows' own dates (no run_date: entered on the date they describe).
     return [(v, d or (v[ENTERED_COLUMNS.index('extract_date')] if keep_dates else '')) for v, d in out]
 

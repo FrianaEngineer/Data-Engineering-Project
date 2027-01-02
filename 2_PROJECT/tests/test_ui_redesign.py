@@ -367,6 +367,25 @@ def test_approved_edit_leaves_only_the_new_row_held_until_verified():
     assert ('P001', '2026-01-02') in daily_inputs.unverified_coverage_rows()
 
 
+# A receptionist's change goes to the Admin and an Admin's to the Audit Reviewer. Nobody else can decide, and never the requester.
+@pytest.mark.parametrize('asked_by, decided_by', [('receptionist', 'admin'), ('admin', 'auditor')])
+def test_only_the_right_role_can_approve_a_change(asked_by, decided_by):
+    who = {r: {'username': r, 'name': r, 'role': r} for r in ('receptionist', 'admin', 'verifier', 'auditor')}
+    name = locked_day('2026-01-01', [COV.format('Medicare', '2026-01-01')])
+    raw = store.read_day(name)[0].assign(region='West').to_csv(index=False)
+    how, rid = approvals.change('write_day', {'name': name, 'raw': raw, 'source': 'test'}, 'edit', who[asked_by])
+    assert how == 'requested'
+    for role in who:
+        if role != decided_by:
+            with pytest.raises(ValueError):
+                approvals.approve(rid, who[role])
+            with pytest.raises(ValueError):
+                approvals.reject(rid, who[role], 'no')
+    assert list(store.read_day(name)[0]['region']) != ['West']
+    approvals.approve(rid, who[decided_by])
+    assert list(store.read_day(name)[0]['region']) == ['West']
+
+
 def test_rejected_or_withdrawn_edit_keeps_the_stored_row_and_cancels_its_coverage_case():
     locked_day('2026-01-01', [COV.format('Medicare', '2026-01-01')])
     name, rid, cid = edit_coverage_request('2026-01-02')
@@ -397,9 +416,10 @@ def test_tables_show_and_take_dates_as_month_day_year():
     saved = ui.from_entry(typed)
     assert list(saved['birth_date']) == ['1949-03-22', '1949-02-30', '02/30/1950']
     assert list(saved['extract_date']) == ['2026-11-16'] * 3
-    assert ui.bad_dates(saved) == ['birth_date row 3: 02/30/1950']
+    assert ui.bad_dates(saved) == ['birth_date row 2: 1949-02-30', 'birth_date row 3: 02/30/1950']
     ok = lambda v: re.fullmatch(ui.MDY_PATTERN.replace('^$|', ''), v) is not None
-    assert ok('03/22/1949') and ok('3/2/1949') and not ok('1949-03-22') and not ok('22/03/1949') and not ok('13/01/1949')
+    assert all(map(ok, ('03/22/1949', '3/2/1949', '3/22/49', '03-22-1949', '1949-03-22'))) and not ok('soon') and not ok('3/22')
+    assert ui.from_entry(pd.DataFrame({'birth_date': ['12/16/81', '1981-12-16']}))['birth_date'].tolist() == ['1981-12-16'] * 2
 
 
 @pytest.mark.parametrize('role', ['admin', 'receptionist'])

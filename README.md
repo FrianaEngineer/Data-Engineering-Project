@@ -24,8 +24,8 @@ uv run python 2_PROJECT/app/demo_accounts.py       # makes the sign-in accounts,
 uv run streamlit run 2_PROJECT/app/streamlit_app.py
 ```
 
-No database server is needed: by default the app keeps its data in a local DuckDB file, which starts empty. Postgres, Redis
-and Ollama are optional; the [full guide](2_PROJECT/README.md#launch-the-app) covers them and the sample data.
+No database server is needed: by default the app keeps its data in a local DuckDB file, which starts empty. Postgres, Redis,
+Groq and Ollama are optional; the [full guide](2_PROJECT/README.md#launch-the-app) covers them and the sample data.
 
 ## Where to find things
 

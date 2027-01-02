@@ -10,7 +10,7 @@ import re
 # human_review.csv names a duplicate 'duplicated'; quarantine.csv calls the same problem 'duplicate_patient_id'.
 SAME_RULE = {'duplicated': 'duplicate_patient_id'}
 LABEL = {'sex': 'sex', 'birth_date': 'birth date', 'region': 'region', 'coverage_type': 'coverage',
-         'extract_date': 'extract date', 'patient_id': 'patient ID'}
+         'extract_date': 'extract date', 'patient_id': 'patient ID', 'facility_id': 'facility', 'admission_type': 'admission type'}
 VALUE_COLUMNS = ['birth_date', 'sex', 'region', 'coverage_type', 'extract_date']
 ALL_DAYS = 'all days'
 # coverage_history.py rules that intake never raises; its per-day rules repeat intake's and are already tracked from there.
@@ -84,7 +84,7 @@ def describe(rule, detail, pid, date, file, values):
         what = f'**{m.group(1)} → {m.group(2)}** from {m.group(3)} ({m.group(4)})' if m else 'change'
         return (f'{pid}\'s coverage {what} is waiting for the Insurance Verifier, so this row is held: it is kept out of '
                 'bronze, gold and the coverage history until the change is verified.',
-                'Nothing to change here. The Insurance Verifier verifies it on Insurance changes, or sends it back with a '
+                'If its insurance form isn\'t in yet, add it on Insurance changes. The Insurance Verifier then verifies it, or sends it back with a '
                 'reason to fix; the row is released when it is verified and the pipeline reruns.')
     if rule == 're-added':
         return (f'{pid} was discharged and is back the very next day. {d}',

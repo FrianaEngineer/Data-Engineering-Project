@@ -14,7 +14,7 @@
 # 3. Prints what was held, what needs human review and what was released (also saved to
 #    outputs/patient_tracking_summary.json), then checks the bronze
 #    files against the daily files. A check prints only if it fails, and then the script exits with 1.
-# 0. Gate: tests/check_date.py must find no extract_date missing or duplicated, and no row dated another day, in the daily inputs, otherwise nothing is built.
+# 0. Gate: tests/check_date.py must find no extract_date missing or duplicated in the daily inputs, otherwise nothing is built.
 #    A missing day hides patients admitted and discharged inside it and shifts admit dates, so the
 #    missing file has to be added first.
 # Usage:  python run_patient_tracking.py   (from inside 2_PROJECT)
@@ -29,7 +29,7 @@ CHECK_DATE = ROOT / 'tests/check_date.py'
 
 # shared patient checks, the same ones incremental_load.py and coverage_history.py use
 sys.path.insert(0, str(ROOT / 'engineering'))
-from patient_checks import MISSING, as_text, batch_date
+from patient_checks import MISSING, as_date, as_text, batch_date
 import daily_inputs
 
 patient_columns = ['patient_id', 'birth_date', 'sex', 'region', 'coverage_type', 'source_run_id']
@@ -59,9 +59,20 @@ def run_incremental():
 def read_days(files, held):
     rows = []
     for f in files:
-        raw, _ = daily_inputs.read(f)
+        raw, malformed = daily_inputs.read(f)
+        # A row dated another day is held, but the patient was on this day's list, so it counts for this day.
+        day = batch_date(raw)
+        if pd.notna(as_date(day)):
+            raw.loc[raw['extract_date'].map(as_date).notna(), 'extract_date'] = day
+            raw = with_unreadable(raw, malformed, day)
         rows.append(raw.assign(source_file=f.source, day=f.number))
     return place_rows(pd.concat(rows, ignore_index=True), held)
+
+# A row with too many or too few values is held too, and its patient was on the list: the first value is the patient_id, as in
+# incremental_load.py. Only who and when are used.
+def with_unreadable(rows, malformed, date, **source):
+    found = [{'patient_id': v[0].strip(), 'extract_date': date, **source} for v in malformed if v and re.fullmatch(r'P[0-9]{3,}', v[0].strip())]
+    return pd.concat([rows, pd.DataFrame(found)], ignore_index=True).fillna('') if found else rows
 
 def place_rows(daily, held):
     daily['date'] = pd.to_datetime(daily['extract_date'], format='%Y-%m-%d', errors='coerce')

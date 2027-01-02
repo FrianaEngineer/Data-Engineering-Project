@@ -36,7 +36,7 @@ FILES = BRONZE_FILES + SCD_FILES          # what a run leaves behind for the nex
 AUDIT = 'data/gold/audit_trail.csv'       # medallion writes over this one, so the run record's copy is used
 RULE_FILES = ['run_patient_tracking.py', 'engineering/incremental/incremental_load.py', 'engineering/scd/coverage_history.py',
               'engineering/patient_checks.py', 'engineering/dates.py', 'engineering/daily_inputs.py',
-              'engineering/rows_to_check.py', 'engineering/quick_check.py']
+              'engineering/rows_to_check.py', 'engineering/quick_check.py', 'data/bronze/facilities.csv']
 BLANK = ''                                # stands for the rows with no patient_id
 AUDIT_COLUMNS = ['timestamp', 'stage', 'dataset', 'record_key', 'rule', 'status', 'detail']
 EVERY_DAY = 'patient_not_in_every_day'
@@ -289,6 +289,9 @@ def bronze(p, root, work):
     last_file, last_date, _ = p['days'][-1]
     raw = pd.DataFrame([r[2:] + [src(r[0]), daily_inputs.day_number(r[0])] for r in p['rows']],
                        columns=ENTERED_COLUMNS + ['source_file', 'day'])
+    for name, d, _ in p['days']:
+        theirs = [v for v in p['malformed'].get(name, []) if _pid(v[0] if v else '') in todo]
+        raw = tracking.with_unreadable(raw, theirs, d, source_file=src(name), day=daily_inputs.day_number(name))
     old_patients, old_stays = (_csv(root / f'data/bronze/{n}.csv') for n in ('patients', 'admissions'))
     was = json.loads((root / 'outputs/patient_tracking_summary.json').read_text())['summary']
     patients, stays, held_stays = old_patients.iloc[:0], old_stays.iloc[:0], []
@@ -304,7 +307,7 @@ def bronze(p, root, work):
     held_stays = sorted([s for s in was['held_stays'] if _pid(s['patient_id']) not in todo] + held_stays,
                         key=lambda s: (s['patient_id'], s['from']))
     open_stays = set(stays.loc[stays['discharge_date'] == '', 'patient_id'])
-    here = {_pid(r[1]) for r in p['last_rows']}
+    here = {_pid(r[1]) for r in p['last_rows']} | {_pid(v[0] if v else '') for v in p['malformed'].get(last_file, [])}
     if not patients['patient_id'].is_unique or not open_stays <= here:
         sys.exit(f'the kept and the new results do not fit together: open stays of {sorted(open_stays - here)}')
 

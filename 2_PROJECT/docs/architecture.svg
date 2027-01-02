@@ -42,8 +42,8 @@
 <text x="1328" y="203" font-size="14" fill="#18212F" font-weight="700" text-anchor="start">Summary</text>
 <text x="1328" y="223" font-size="12" fill="#526072" font-weight="400" text-anchor="start">The released results</text>
 <rect x="996" y="76" width="160" height="40" rx="8" fill="#fff" stroke="#B9C4D2" stroke-width="1.2"/>
-<text x="1076" y="93" font-size="13" fill="#18212F" font-weight="700" text-anchor="middle">Ollama</text>
-<text x="1076" y="109" font-size="11" fill="#526072" font-weight="400" text-anchor="middle">local AI, writes the SQL</text>
+<text x="1076" y="93" font-size="13" fill="#18212F" font-weight="700" text-anchor="middle">Groq or Ollama</text>
+<text x="1076" y="109" font-size="11" fill="#526072" font-weight="400" text-anchor="middle">AI, writes the SQL</text>
 <path d="M1076 119V177" stroke="#526072" stroke-width="1.5" marker-start="url(#mg)" marker-end="url(#mg)"/>
 <path d="M606 252H569" fill="none" stroke="#B45309" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#ma)"/>
 <rect x="320" y="376" width="1250" height="320" rx="12" fill="#F4FAF6" stroke="#CFE5D7" stroke-width="1.2"/>

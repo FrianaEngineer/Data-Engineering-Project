@@ -259,17 +259,19 @@ def report(results, plan, questions, stale_ids, source=QUESTIONS, path=REPORT, s
 if __name__ == '__main__':
     add_old_prompts()
     parser = argparse.ArgumentParser(description='Compare the models on the Ask the data questions.')
-    parser.add_argument('--models', nargs='+', default=list(ask_ai.MODELS))
+    parser.add_argument('--models', nargs='+', default=[m for m in ask_ai.MODELS if not ask_ai.on_groq(m)],
+                        help='default: the local ones. Groq limits questions per minute and per day, so name its models')
     parser.add_argument('--prompts', nargs='+', default=[ask_ai.DEFAULT_PROMPT], choices=list(ask_ai.PROMPTS),
                         help='prompt versions for chat models')
     parser.add_argument('--questions', default=str(QUESTIONS), help='the questions file')
     parser.add_argument('--report', default=str(REPORT), help='where to write the report')
     parser.add_argument('--limit', type=int, help='only the first N questions')
     args = parser.parse_args()
-    missing = [m for m in args.models if m not in ask_ai.available_models()]
+    ready = ask_ai.available_models(args.models)
+    missing = [m for m in args.models if m not in ready]
     if missing:
-        sys.exit(f'Not available in Ollama at {ask_ai.OLLAMA_URL}: {", ".join(missing)}. '
-                 'Start Ollama, or make them (see ask_ai.py, section 1).')
+        sys.exit(f'Not available: {", ".join(missing)}. Start Ollama, or make them (see ask_ai.py, section 1); a Groq model '
+                 'needs GROQ_API_KEY.')
     questions = load(args.questions)[:args.limit]
     # A question given with its answer in the core rules (ask_ai.EXAMPLES) doesn't test anything.
     given = {text for text, _ in ask_ai.EXAMPLES} if 'core' in args.prompts else set()

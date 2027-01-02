@@ -25,3 +25,11 @@ def test_csv_text_unchanged_when_nothing_to_convert():
     raw = 'patient_id,birth_date,extract_date\nP001,1985-03-22,2026-11-16\n'
     assert dates.normalize_csv(raw) is raw
     assert dates.normalize_csv(raw.replace('1985-03-22', '03/22/1985')) == raw
+
+
+def test_a_two_digit_year_is_this_century_unless_that_is_later_than_this_year():
+    now = date.today().year % 100
+    assert dates.stored('12/16/81') == dates.stored('12/16/1981') == '1981-12-16'
+    assert dates.stored(f'1/2/{now:02d}') == f'20{now:02d}-01-02'
+    assert dates.stored(f'1/2/{now + 1:02d}') == f'19{now + 1:02d}-01-02'
+    assert dates.parse('12/16/181') is None and dates.parse('02/30/81') is None

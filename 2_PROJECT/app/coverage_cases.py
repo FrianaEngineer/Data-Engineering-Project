@@ -1,14 +1,16 @@
 # Insurance verification workflow. Every change to a patient's coverage_type in the daily roster needs a
-# Health Insurance Change Form (the app makes the person saving the change fill one out or upload one before
-# anything is saved), and becomes a case for the Insurance Verifier:
+# Health Insurance Change Form (the app asks for it when the change is saved), and becomes a case for the Insurance Verifier:
 #   awaiting_verification -> verified                       (the pipeline is rerun and the submitter told)
 #                         -> returned (Correction needed / Unable to verify, with a reason from REASONS)
 #   returned -> awaiting_verification                       (resubmitted: what was fixed, maybe a new form)
+#   form_needed -> awaiting_verification                    (the form was added)
 #   awaiting_verification / returned -> cancelled           (the roster change it was for was rejected or withdrawn
 #                                                            on Approvals, so there is nothing left to verify)
 # A case is one coverage change: patient, old and new coverage, and the first day with the new coverage.
 # It is one row: who sent it, who verified it, the newest time of each step (sent, sent back with the reason, sent again,
 # verified, pipeline rerun, cancelled), how many times it was sent back, and the newest form. log() lists those steps.
+# A change saved before its form is ready is a 'form_needed' case: its row is held like any unverified one, and the case goes
+# to the verifier once the form is added. It is cancelled by itself when the coverage is corrected instead.
 # A form stored before cases existed can have a 'draft' case: nobody sent it, so nothing waits on it.
 # A patient whose coverage has changed more than once is marked on the case and in the verifier's notice.
 # Notifications are kept in DuckDB too, addressed to a person (the submitter) or a role (the verifiers).
@@ -19,7 +21,7 @@ from datetime import datetime
 
 import pandas as pd
 
-import coverage_forms, store
+import coverage_forms, entry_checks, store
 from store import parse_csv, batch_date
 import changes
 
@@ -38,9 +40,19 @@ REASONS = [
 ]
 DECISIONS = ['Verified', 'Correction needed', 'Unable to verify']
 STATUS_LABEL = {'awaiting_verification': 'Waiting for verification', 'verified': 'Verified',
-                'returned': 'Sent back for correction', 'cancelled': 'Cancelled: roster change not approved', 'draft': 'Form only, never sent'}
+                'returned': 'Sent back for correction', 'cancelled': 'Cancelled: change not made', 'form_needed': 'Insurance form needed', 'draft': 'Form only, never sent'}
 # A case in one of these is finished: nothing to verify, and it holds no rows.
 CLOSED = ('verified', 'cancelled', 'draft')
+
+
+IDENTITY_RULES = {'possible_patient_id_mixup', 'sex_changed', 'birth_date_changed'}
+
+
+# Stored rows the latest run holds because they may be another patient's, as {(date, patient_id)}. Their coverage says
+# nothing about the patient, so it is never the coverage a change is measured from.
+def _maybe_another():
+    held = ((store.latest_run() or {}).get('review') or {}).get('held_rows', [])
+    return {(r['batch_date'], _norm(r['patient_id'])) for r in held if IDENTITY_RULES & set(r['reason'].split('; '))}
 
 
 def _norm(v):
@@ -59,6 +71,10 @@ def key(c):
 # When the stored day holds the patient more than once with different coverages (a duplicate), keeping one copy
 # is not an edit of that day: it is compared with the patient's earlier days, so a new patient's duplicate needs
 # no form, and a patient who already had coverage needs one only if the copy kept differs from it.
+# A row whose birth date or sex doesn't match the patient's record may be someone else's: it is saved without a form and
+# held. Once it is corrected, its coverage is compared with the patient's earlier days, so a change still needs a form.
+# A stored change that nobody verified isn't on record yet: a row corrected away from it is compared with the earlier
+# days too, so putting back the recorded coverage needs no form.
 def detect(items):
     stored = store.query("SELECT batch_date, patient_id, coverage_type FROM stored_rows WHERE batch_date <> 'MISSING' "
                          'ORDER BY batch_date, row_num')
@@ -66,9 +82,12 @@ def detect(items):
     for d, pid, cov in stored.itertuples(index=False):
         by_date.setdefault(d, {}).setdefault(_norm(pid), _norm(cov))
         seen_covs.setdefault((d, _norm(pid)), set()).add(_norm(cov))
-    for (d, pid), covs in seen_covs.items():
-        if len(covs) > 1:
-            del by_date[d][pid]
+    unsure = {k for k, covs in seen_covs.items() if len(covs) > 1} | (_maybe_another() & set(seen_covs))
+    for d, pid in unsure:
+        del by_date[d][pid]
+    listed = cases()
+    unverified = {(str(c.changed_on)[:10], _norm(c.patient_id)) for c in listed.itertuples() if c.status != 'verified'} \
+        - {(str(c.changed_on)[:10], _norm(c.patient_id)) for c in listed.itertuples() if c.status == 'verified'}
     order = []
     for i, (kind, p) in enumerate(items):
         if kind not in ('write_day', 'save_day'):
@@ -81,14 +100,16 @@ def detect(items):
     for date, i, df in sorted(order, key=lambda t: t[0]):
         current = by_date.get(date, {})
         rows = {}
-        for _, r in df.iterrows():
+        other = {c['pos'] for c in entry_checks.identity_conflicts(df, entry_checks.patient_records(date))} \
+            if date != store.MISSING else set()
+        for n, (_, r) in enumerate(df.iterrows()):
             pid, cov = _norm(r.get('patient_id')), _norm(r.get('coverage_type'))
-            if not pid or pid in rows:
+            if not pid or pid in rows or n in other:
                 continue
             rows[pid] = cov
             if cov not in COVERAGE:
                 continue
-            if pid in current:
+            if pid in current and (current[pid] == cov or (date, pid) not in unverified):
                 ref, seen = current[pid], date
             else:
                 earlier = [d for d in by_date if d < date and pid in by_date[d]]
@@ -108,11 +129,25 @@ def detect(items):
 def recorded_coverage(pid, date):
     df = store.query("SELECT batch_date, coverage_type FROM stored_rows WHERE trim(patient_id) = ? AND batch_date < ? "
                      "AND batch_date <> 'MISSING'", [_norm(pid), date])
+    unsure = _maybe_another()
+    df = df[~df['batch_date'].isin([d for d, other in unsure if other == _norm(pid)])]
     for d, covs in sorted(df.groupby('batch_date')['coverage_type'], key=lambda t: t[0], reverse=True):
         found = {_norm(c) for c in covs}
         if len(found) == 1:
             return found.pop(), d
     return None
+
+
+# Accepting a held row that may be another patient's also accepts its coverage. When that differs from the coverage on
+# record and no case was sent for it, this says what to do first; '' when the row can be accepted.
+def coverage_to_send(pid, date, cov):
+    rec = recorded_coverage(pid, date)
+    if not rec or rec[0] not in COVERAGE or _norm(cov) not in COVERAGE or rec[0] == _norm(cov):
+        return ''
+    sent = cases("WHERE patient_id = ? AND new_value = ? AND changed_on <= ? AND status NOT IN ('cancelled', 'draft')",
+                 [_norm(pid), _norm(cov), date])
+    return '' if len(sent) else (f'This row also changes {pid}\'s coverage from {rec[0]} to {_norm(cov)}. Send the insurance change '
+                                 'form for it first (Insurance changes → Submit a form), or correct the coverage.')
 
 
 # A roster change that was rejected or withdrawn on Approvals was never saved, so the coverage cases sent with it
@@ -197,8 +232,11 @@ def log(case_id=None):
         back, many = c['times_sent_back'] or 0, ''
         if back > 1:
             many = f' (sent back {int(back)} times; this is the last one)'
+        first = ('submitted', 'awaiting_verification') if sender[0] else ('form stored', 'draft')
+        if c['status'] == 'form_needed':
+            first = ('saved without a form', 'form_needed')
         steps = [
-            (c['submitted_at'], *sender, 'submitted' if sender[0] else 'form stored', 'awaiting_verification' if sender[0] else 'draft',
+            (c['submitted_at'], *sender, *first,
              '', f'coverage change {c["patient_id"]}: {c["old_value"]} → {c["new_value"]} on {c["changed_on"]}'),
             (c['sent_back_at'], c['sent_back_by'], c['sent_back_name'], None, c['sent_back_decision'], 'returned',
              c['sent_back_reason'], (c['sent_back_notes'] or '') + many),
@@ -208,7 +246,8 @@ def log(case_id=None):
              'pipeline not rerun' if (c['rerun_result'] or '').startswith('blocked') else 'pipeline rerun', 'verified', '',
              c['rerun_result']),
             (c['cancelled_at'], None, c['cancelled_name'], None, 'cancelled', 'cancelled', '',
-             f'the roster change it was for ({c["request_id"]}) was not approved')]
+             f'the roster change it was for ({c["request_id"]}) was not approved' if c['request_id'] else
+             'the coverage was corrected, so no form is needed')]
         out += [(c['case_id'], *s) for s in steps if s[0] is not None]
     return pd.DataFrame(out, columns=LOG_COLUMNS).sort_values('event_at', kind='stable').reset_index(drop=True)
 
@@ -223,7 +262,8 @@ def change_count(pid):
 
 # A coverage change with its form (coverage_forms.check, or None), sent to the verifiers. A change that already has an
 # open case gets the new form on that case instead, in the place of the one before. request_id: the change is still waiting for maker/checker approval.
-def submit(change, form, user, request_id=None):
+# later: the form isn't ready. The row is held, and the verifier hears of it once the form is added.
+def submit(change, form, user, request_id=None, later=False):
     open_ = cases("WHERE patient_id = ? AND old_value = ? AND new_value = ? AND changed_on = ? "
                   "AND status NOT IN ('verified', 'cancelled')",
                   list(key(change)))
@@ -235,8 +275,13 @@ def submit(change, form, user, request_id=None):
     with store.connect() as con:
         if len(open_):
             case_id = open_.iloc[0]['case_id']
+            if later:
+                return case_id          # already held, by a case that is further on
             _set(con, case_id, status='awaiting_verification', updated_at=now, change_count=n, multiple_changes=n > 1)
-            if open_.iloc[0]['status'] == 'draft':
+            if open_.iloc[0]['status'] == 'form_needed':
+                _set(con, case_id, submitted_by=user['username'], submitted_name=user['name'], submitted_role=user['role'],
+                     submitted_at=now)
+            elif open_.iloc[0]['status'] == 'draft':
                 _set(con, case_id, submitted_by=user['username'], submitted_name=user['name'], submitted_role=user['role'],
                      submitted_at=now, request_id=request_id)
             elif open_.iloc[0]['status'] == 'returned':
@@ -247,14 +292,32 @@ def submit(change, form, user, request_id=None):
                         'multiple_changes, change_count, submitted_by, submitted_name, submitted_role, submitted_at, updated_at, '
                         'request_id, old_value_last_seen, times_sent_back) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
                         [case_id, change['patient_id'], change['old_value'], change['new_value'], change['changed_on'],
-                         'awaiting_verification', n > 1, n, user['username'], user['name'], user['role'], now, now,
+                         'form_needed' if later else 'awaiting_verification', n > 1, n, user['username'], user['name'], user['role'], now, now,
                          request_id, change.get('old_value_last_seen')])
             _latest_case(con, change['patient_id'])
         if form:
             coverage_forms.attach(con, case_id, form)
+    if later:
+        return case_id
     notify(f'📋 Coverage change to verify ({case_id}): {what}, submitted by {user["name"]}.{many}{pending}',
            case_id, to_role='verifier')
     return case_id
+
+
+# A change saved without its form, whose row no longer has the new coverage, has nothing left to send: cancel its case. One whose
+# roster change still waits for approval is left. Called after each pipeline run. Returns the cancelled case IDs.
+def drop_unneeded():
+    done = []
+    with store.connect() as con:
+        for cid, pid, new, day in con.rows(
+                "SELECT case_id, patient_id, new_value, changed_on FROM coverage_cases WHERE status = 'form_needed' AND "
+                "(request_id IS NULL OR request_id NOT IN (SELECT request_id FROM change_requests WHERE status = 'pending'))"):
+            if not con.one('SELECT count(*) FROM stored_rows WHERE trim(patient_id) = ? AND batch_date = ? AND '
+                           'trim(coverage_type) = ?', [pid, day, new]):
+                now = datetime.now()
+                _set(con, cid, status='cancelled', updated_at=now, cancelled_at=now, cancelled_name='the app', request_id=None)
+                done.append(cid)
+    return done
 
 
 # Raises ValueError unless this user may record this decision: someone other than the submitter, on a case

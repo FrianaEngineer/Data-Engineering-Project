@@ -3,13 +3,13 @@
 # date is its most common valid extract_date, the same batch date incremental_load.py uses. Fails if
 #  - a file has no valid extract_date at all,
 #  - two files have the same extract_date,
-#  - a calendar day between the first and last extract_date has no file,
-#  - a row's extract_date is a valid date but not its day's date (the row belongs to another day).
+#  - a calendar day between the first and last extract_date has no file.
+# A row whose extract_date is a valid date but not its day's date is listed, but doesn't fail the check: only that row
+# is held (incremental_load.py, batch_date_mismatch), not the whole run.
 # A missing day matters because a patient admitted and discharged inside the gap never shows up, and
 # a patient admitted on the missing day looks like they were admitted the day after. A duplicated day
-# would count the same patients twice. A row dated another day is in the wrong day: it would be counted
-# on a day the patient may not have been in hospital. A blank or malformed extract_date in a row is a value
-# problem, left to incremental_load.py (missing_ / invalid_extract_date).
+# would count the same patients twice. A blank or malformed extract_date in a row is left to
+# incremental_load.py too (missing_ / invalid_extract_date).
 import csv
 import io
 import sys
@@ -77,9 +77,6 @@ def problems(dates, texts=None):
                 before, after = by_day.get(day - timedelta(days=1), ['?']), by_day.get(day + timedelta(days=1), ['?'])
                 found.append(f'MISSING    {day} (between {", ".join(before)} and {", ".join(after)})')
             day += timedelta(days=1)
-    for name, rows in wrong_day_rows(dates, texts).items():
-        for n, pid, d in rows:
-            found.append(f'WRONG DAY  {name} ({dates[name]}) row {n} {pid or "(no patient_id)"} is dated {d}')
     return found
 
 
@@ -92,7 +89,9 @@ def report(texts=None):
         return 1, 'No days in the daily inputs'
     valid = [d for d in dates.values() if d]
     found = problems(dates, texts)
-    lines = ([f'Checked {len(dates)} days, {min(valid)} to {max(valid)}'] if valid else []) + [f'  {l}' for l in found]
+    held = [f'HELD       {name} ({dates[name]}) row {n} {pid or "(no patient_id)"} is dated {d}; only this row is held'
+            for name, rows in wrong_day_rows(dates, texts).items() for n, pid, d in rows]
+    lines = ([f'Checked {len(dates)} days, {min(valid)} to {max(valid)}'] if valid else []) + [f'  {l}' for l in found + held]
     return (1 if found else 0), '\n'.join(lines)
 
 

@@ -3,13 +3,15 @@
 # fonts for the whole app are in .streamlit/config.toml; this adds what a theme can't set.
 # Streamlit gives a widget or container with a key the class st-key-<key>, so the stylesheet styles them by key
 # prefix: a button whose key starts with uifix_ is red, uiok_ green, uino_ a red outline; a container whose key
-# starts with card_ is a white card, cardfix_ a card with a red edge, alert_ the red panel, caseon_ the chosen case.
-from datetime import datetime
+# starts with card_ is a white card, alert_ the red panel, caseon_ the chosen case.
 from html import escape
 import re
 
 import pandas as pd
 import streamlit as st
+
+import store      # puts engineering/ on the path
+import dates
 
 CSS = """
 h1 {font-size: 28px !important; font-weight: 600 !important; letter-spacing: -0.01em; padding: 0 !important}
@@ -42,11 +44,12 @@ h1 {font-size: 28px !important; font-weight: 600 !important; letter-spacing: -0.
 .pp-diff .old {background: #FDF0EE}
 .pp-diff .new {background: #EEF8F1; font-weight: 600}
 .pp-list {display: flex; align-items: center; gap: 16px; padding: 10px 0; border-top: 1px solid #EDF0F4; flex-wrap: wrap}
-[class*="st-key-card_"], [class*="st-key-cardfix_"], [class*="st-key-caseon_"] {background: #fff; border-radius: 12px}
-[class*="st-key-cardfix_"] {border-color: #E9A9A2 !important}
+[class*="st-key-card_"], [class*="st-key-caseon_"] {background: #fff; border-radius: 12px}
 [class*="st-key-caseon_"] {border: 2px solid #1F5FD1 !important; background: #F5F8FE}
-[class*="st-key-card_task_"], [class*="st-key-cardfix_task_"] {min-height: 210px}
-[class*="st-key-card_task_"] > div:last-child, [class*="st-key-cardfix_task_"] > div:last-child {margin-top: auto}
+/* The running pipeline stays in view wherever the page is scrolled to. */
+.st-key-card_run {position: fixed; right: 24px; bottom: 24px; width: min(420px, calc(100vw - 48px)); z-index: 1000; background: #fff;
+                  box-shadow: 0 6px 24px rgba(24, 33, 47, .22)}
+.st-key-still_here, .st-key-still_in {display: none}
 [class*="st-key-card_stat_"] {min-height: 150px}
 /* Cards in one row stretch to the tallest one. */
 [data-testid="stHorizontalBlock"]:has(.pp-eq) {align-items: stretch}
@@ -219,24 +222,16 @@ def header(title, subtitle=''):
         st.html(f'<p class="pp-sub">{escape(subtitle)}</p>')
 
 
-# One task: a white card with a pill, a title and one button at the bottom. Every task card is the same height
-# (min-height in CSS), as is every stat card. Returns True when the button was clicked.
-def task_card(task, key):
-    style = {'fix': 'uifix_', 'wait': '', 'info': ''}[task['kind']]
-    with st.container(border=True, key=f'{"cardfix" if task["kind"] == "fix" else "card"}_task_{key}'):
-        st.html(pill(task['kind'], task['label']) + f'<p class="pp-title pp-eq" style="margin-top:10px">{escape(task["title"])}</p>')
-        primary = task['kind'] == 'wait' and task['target'] == 'approvals' or task['target'] == 'daily'
-        return st.button(task['button'], key=f'{style}task_{key}', type='primary' if primary and not style else 'secondary')
-
-
-# Task cards in a grid, most urgent first. on_open(task) runs when one is clicked.
-def task_grid(tasks, on_open, per_row=4):
-    for start in range(0, len(tasks), per_row):
-        cols = st.columns(per_row)
-        for n, (col, t) in enumerate(zip(cols, tasks[start:start + per_row])):
-            with col:
-                if task_card(t, f'{start + n}'):
-                    on_open(t)
+# The tasks as a list, most urgent first: one line each (a pill, what it is and whose, a button). on_open(task) runs when
+# one is clicked.
+def task_list(tasks, on_open):
+    with st.container(border=True, key='card_tasks'):
+        for n, t in enumerate(tasks):
+            c = st.columns([1.3, 5, 1.5], vertical_alignment='center')
+            c[0].html(pill(t['kind'], t['label']))
+            c[1].html(f'<p class="pp-title">{escape(t["title"])}</p>')
+            if c[2].button(t['button'], key=f'{"uifix_" if t["kind"] == "fix" else ""}task_{n}', width='stretch'):
+                on_open(t)
 
 
 # A one-line banner: "Your tasks" pill and a sentence, with an optional button. Returns True when clicked.
@@ -291,12 +286,12 @@ def checks(items):
 
 
 # ---------------------------------------------------------------- dates typed in tables
-# Dates are typed as month/day/year (MM/DD/YYYY; 3/22/1949 works too) and nothing else: a table cell refuses any
-# other format (MDY_PATTERN, for st.column_config.TextColumn(validate=...)). Days are stored, and read by the
+# Dates are typed as month/day/year (MM/DD/YYYY; 3/22/1949 and 3/22/49 work too) or year first, and shown as MM/DD/YYYY. A
+# table cell refuses text that isn't one of these (MDY_PATTERN, for st.column_config.TextColumn(validate=...)). Days are stored, and read by the
 # pipeline, as YYYY-MM-DD, so tables show stored dates as MM/DD/YYYY (to_entry) and from_entry turns them back
 # on save. A stored value that isn't a real date is shown as it is, so nothing is changed silently.
 DATE_COLUMNS = ('birth_date', 'extract_date')
-MDY_PATTERN = r'^$|^(0?[1-9]|1[0-2])/(0?[1-9]|[12][0-9]|3[01])/[0-9]{4}$'
+MDY_PATTERN = r'^$|^[0-9]{1,2}[-/.][0-9]{1,2}[-/.]([0-9]{4}|[0-9]{2})$|^[0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2}$'
 
 
 def to_entry(df):
@@ -308,23 +303,15 @@ def to_entry(df):
     return df
 
 
-def _from_mdy(v):
-    try:
-        return datetime.strptime(str(v).strip(), '%m/%d/%Y').date().isoformat()
-    except ValueError:
-        return v
-
-
 def from_entry(df):
     df = df.copy()
     for c in DATE_COLUMNS:
         if c in df.columns:
-            df[c] = df[c].map(_from_mdy)
+            df[c] = df[c].map(dates.stored)
     return df
 
 
-# Month/day/year values that aren't real dates (02/30/1949), after from_entry, as 'column row N: value'.
-# Saving is blocked while there are any.
+# Values that aren't real dates (02/30/1949), after from_entry, as 'column row N: value'. Their rows are held.
 def bad_dates(df):
     return [f'{c} row {i + 1}: {v}' for c in DATE_COLUMNS if c in df.columns
-            for i, v in enumerate(df[c]) if re.fullmatch(r'\d{1,2}/\d{1,2}/\d{4}', str(v).strip())]
+            for i, v in enumerate(df[c]) if str(v).strip() and dates.parse(v) is None]

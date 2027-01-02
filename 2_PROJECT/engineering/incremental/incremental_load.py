@@ -9,6 +9,7 @@ from pathlib import Path
 import pandas as pd
 import json
 import argparse
+import re
 import sys
 
 # Find the main project folder, two levels above this script's folder.
@@ -61,6 +62,12 @@ allowed_values = {
     'region': {'Northeast', 'South', 'Midwest', 'West'},
     'coverage_type': {'Medicare', 'Medicaid', 'Commercial'},
 }
+
+# The same for two columns a folder of test files may not have. The facilities are the admin's list.
+FACILITIES = ROOT / 'data/bronze/facilities.csv'
+if FACILITIES.exists():
+    allowed_values['facility_id'] = set(pd.read_csv(FACILITIES, dtype=str)['facility_id'].dropna())
+allowed_values['admission_type'] = {'Elective', 'Emergency', 'Urgent'}
 
 # Fields that say who the patient is. They shouldn't change from one day to the next.
 identity_columns = ['birth_date', 'sex']
@@ -125,8 +132,13 @@ def validate(path):
             if ids[i] == MISSING:
                 reasons[i].append(('missing_patient_id', f'patient_id is blank in {path}; row not assigned to any patient'))
 
-            # region and coverage_type must be filled in with an allowed value.
+            elif not re.fullmatch(r'P[0-9]{3,}', ids[i].strip()):
+                reasons[i].append(('invalid_patient_id', f'patient_id is {ids[i]!r}, expected P and at least 3 digits, in {path}'))
+
+            # region, coverage_type, facility_id and admission_type must be filled in with an allowed value.
             for col, allowed in allowed_values.items():
+                if col not in raw.columns:
+                    continue
                 value = as_text(r[col])
                 if value == MISSING:
                     reasons[i].append((f'missing_{col}', f'{col} is MISSING in {path}'))

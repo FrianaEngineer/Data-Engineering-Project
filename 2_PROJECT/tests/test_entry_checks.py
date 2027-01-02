@@ -32,3 +32,22 @@ def test_details_that_dont_match_the_patient_id_are_a_possible_mixup():
     found = entry_checks.identity_conflicts(df, RECORDS)
     assert [(c['pos'], c['fields']) for c in found] == [(0, ['birth_date', 'sex'])]
     assert 'wrong patient ID' in entry_checks.conflict_text(found[0])
+
+
+def test_the_same_date_written_another_way_is_not_a_mixup():
+    records = {'P038': {'birth_date': '1981-12-16', 'sex': 'F'}, 'P050': {'birth_date': '1926-03-04', 'sex': 'M'}}
+    typed = pd.DataFrame({'patient_id': ['P038', 'P038', 'P050', 'P050'], 'sex': ['F', 'F', 'M', 'M'],
+                          'birth_date': ['12/16/81', '1981/12/16', '03/04/26', '03/04/2026']})
+    fixed = entry_checks.record_years(typed, records)
+    assert fixed['birth_date'].tolist() == ['12/16/81', '1981/12/16', '1926-03-04', '03/04/2026']
+    # Only the year typed in full, and different from the record, is a mix-up.
+    assert [c['pos'] for c in entry_checks.identity_conflicts(fixed, records)] == [3]
+
+
+def test_a_day_that_has_not_happened_cannot_be_saved(app_db):
+    import daily_inputs
+    from datetime import date, timedelta
+    import store
+    store.init() if hasattr(store, 'init') else None
+    assert 'happened yet' in daily_inputs.plan_day(date.today() + timedelta(days=1))['error']
+    assert daily_inputs.plan_day(date.today())['error'] is None

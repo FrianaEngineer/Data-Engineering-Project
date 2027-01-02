@@ -1,10 +1,10 @@
-# ask_ai.py: turns a plain question ("which patient has been admitted the most?") into a SQL query with a local
-# LLM, then runs that query safely on the core tables (and gold, for coverage history).
+# ask_ai.py: turns a plain question ("which patient has been admitted the most?") into a SQL query with an LLM
+# (on Groq, or on this computer with Ollama), then runs that query safely on the core tables (and gold, for coverage history).
 #
 # How it fits together (read the sections in order):
 #
-#   1. SETTINGS        where Ollama is and which models we use
-#   2. THE CLIENT      one OpenAI client, pointed at Ollama instead of OpenAI
+#   1. SETTINGS        where Groq and Ollama are and which models we use
+#   2. THE CLIENT      one OpenAI client, pointed at Groq or Ollama instead of OpenAI
 #   3. THE SCHEMA      the tables and columns we describe to the model (core, plus gold for coverage history)
 #   4. THE PROMPT      the instructions and the question we send
 #   5. CHAT + JSON     one chat-completions call that asks for a JSON reply, and reading that reply
@@ -13,9 +13,11 @@
 #   7. RUNNING IT      a read-only transaction that is always rolled back, with a time limit
 #   8. ask()           the whole trip: question -> model -> JSON -> checks -> rows
 #
-# Ollama runs the models on this computer. Since version 0.1.24 it also speaks the OpenAI API at
-# http://localhost:11434/v1, so the official `openai` Python package works with it: we only change base_url.
-# Nothing leaves the computer.
+# Groq and Ollama both speak the OpenAI API, so the official `openai` Python package works with either: we only change
+# base_url and the key.
+#   Groq     runs the model on its own servers. It is used when GROQ_API_KEY is set. Groq gets the question, the rules and
+#            table descriptions below and the first and last admission date, never a patient's row or the answer.
+#   Ollama   runs the model on this computer (http://localhost:11434/v1), so nothing leaves it. Used without a Groq key.
 #
 # Try it from the project folder:
 #   uv run python 2_PROJECT/app/ask_ai.py "how many times has P004 been admitted"
@@ -28,19 +30,36 @@ import time
 from datetime import date
 from pathlib import Path
 
-from openai import OpenAI
+from openai import APITimeoutError, AuthenticationError, OpenAI, RateLimitError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import store
+import dates    # engineering/dates.py, on the path once store.py is imported
+import db       # engineering/db.py, which reads 2_PROJECT/.env (store.py puts its folder on the path)
 
 
 # ================================================================ 1. SETTINGS
+# From the environment, or else 2_PROJECT/.env. (Streamlit Cloud puts the app's secrets in the environment.)
+def setting(name, default=''):
+    return (os.environ.get(name) or db._read_env_file().get(name) or default).strip()
+
+
+GROQ_URL = 'https://api.groq.com/openai/v1'
+
+
+# Read each time it is needed, so the key is never kept in a module variable, printed or put in an error.
+def groq_key():
+    return setting('GROQ_API_KEY')
+
+
 # Ollama's OpenAI-compatible address. Change it with the OLLAMA_URL environment variable if Ollama runs elsewhere.
-OLLAMA_URL = os.environ.get('OLLAMA_URL', 'http://localhost:11434/v1')
+OLLAMA_URL = setting('OLLAMA_URL', 'http://localhost:11434/v1')
 
 # The models we compare (the names `ollama list` shows). Each has a few settings, because the models behave
 # differently:
-#   json_mode  True: ask Ollama to force the reply to be valid JSON (response_format, section 5).
+#   host       'groq' for a model on Groq; without it the model is on Ollama.
+#   json_mode  'schema': the reply must match REPLY_SCHEMA (section 5), which Groq's gpt-oss models support.
+#              True: ask Ollama to force the reply to be valid JSON (response_format, section 5).
 #              sqlcoder fails with "Failed to initialize samplers" when JSON is forced, so for it we only ask for
 #              JSON in the prompt and read the reply more loosely (it answers with plain SQL).
 #   prompt     how the prompt is sent (section 4). 'chat': a system message with the rules and a user message with
@@ -55,34 +74,65 @@ OLLAMA_URL = os.environ.get('OLLAMA_URL', 'http://localhost:11434/v1')
 #              the next question and answer until max_tokens, which took 95 seconds.
 #   extra      extra fields sent with the request. qwen3.5 "thinks" before it answers, which took over 100 seconds
 #              for one question here; reasoning_effort 'none' turns the thinking off (15 seconds). qwen3 thinks too,
-#              so it gets the same setting.
+#              so it gets the same setting. gpt-oss always thinks, so it is kept short ('low').
+#   max_tokens the longest reply, when it isn't MAX_TOKENS: gpt-oss's thinking counts towards it.
+GPT_OSS = {'host': 'groq', 'prompt': 'chat', 'json_mode': 'schema', 'stop': None, 'extra': {'reasoning_effort': 'low'},
+           'max_tokens': 1500}
 MODELS = {
+    'openai/gpt-oss-120b': GPT_OSS,
+    'openai/gpt-oss-20b': GPT_OSS,
     'qwen3.5:4b': {'prompt': 'chat', 'json_mode': True, 'stop': None, 'extra': {'reasoning_effort': 'none'}},
     'qwen3:14b': {'prompt': 'chat', 'json_mode': True, 'stop': None, 'extra': {'reasoning_effort': 'none'}},
     'sqlcoder-chat:latest': {'prompt': 'sqlcoder', 'json_mode': False,
                              'stop': ['[/SQL]', '[SQL]', '[QUESTION]', '<|endoftext|>'], 'extra': {}},
 }
-# The model the Ask the data page uses. Change it with the ASK_MODEL environment variable.
-DEFAULT_MODEL = os.environ.get('ASK_MODEL', 'qwen3:14b')
+# The model the Ask the data page uses: Groq's when there is a key, else the local one. ASK_MODEL (in .env or the
+# environment) picks another.
+DEFAULT_MODEL = setting('ASK_MODEL', 'openai/gpt-oss-120b' if groq_key() else 'qwen3:14b')
 
-TIMEOUT_SECONDS = 180   # the longest we wait for one model reply
+TIMEOUT_SECONDS = 180   # the longest we wait for one reply from a local model
+GROQ_SECONDS = 30       # the same for Groq, which usually answers in a second or two
 MAX_TOKENS = 600        # the longest reply (about 450 words); stops a model that keeps writing
 MAX_ROWS = 200          # the most rows a query may return
 QUERY_SECONDS = 5       # the longest a query may run on the database
 
 
 # ================================================================ 2. THE CLIENT
+def on_groq(model):
+    return MODELS.get(model, {}).get('host') == 'groq'
+
+
 # The same client you would use for OpenAI. Ollama ignores the API key, but the package needs one, so any text does.
-def client():
+def client(model=''):
+    if on_groq(model):
+        return OpenAI(base_url=GROQ_URL, api_key=groq_key(), timeout=GROQ_SECONDS, max_retries=0)
     return OpenAI(base_url=OLLAMA_URL, api_key='ollama', timeout=TIMEOUT_SECONDS, max_retries=0)
 
 
-# Is Ollama running, and which models does it have? GET /v1/models, the OpenAI "list models" call.
-def available_models():
-    try:
-        return [m.id for m in client().models.list().data]
-    except Exception:
-        return []
+# Which of these models can be used now? GET /v1/models, the OpenAI "list models" call, on each host they are on.
+def available_models(models=tuple(MODELS)):
+    found = set()
+    for example in {on_groq(m): m for m in models}.values():
+        if on_groq(example) and not groq_key():
+            continue
+        try:
+            found |= {m.id for m in client(example).models.list().data}
+        except Exception:
+            pass
+    return [m for m in models if m in found]
+
+
+# Why a model gave no reply, in words for the page. Groq's own text is left out: it can name the account.
+def no_reply(model, e):
+    if not on_groq(model):
+        return f'Couldn\'t reach {model} through Ollama at {OLLAMA_URL}: {e}'
+    if isinstance(e, RateLimitError):
+        return 'Groq\'s limit on questions is reached; try again in a minute, or tomorrow if it lasts'
+    if isinstance(e, AuthenticationError):
+        return 'Groq refused the API key; check GROQ_API_KEY'
+    if isinstance(e, APITimeoutError):
+        return f'Groq took longer than {GROQ_SECONDS} seconds'
+    return f'Groq could not answer: {type(e).__name__}'
 
 
 # ================================================================ 3. THE SCHEMA
@@ -307,6 +357,35 @@ def messages(question, style='chat', prompt=None):
     ]
 
 
+# A question for Groq leaves this computer, so patient IDs and birth dates in it are swapped for made-up ones first, and put
+# back in the SQL that comes back. Returns (the question to send, {made-up value: real value}).
+_BORN = re.compile(r'(?i)((?:born|birth\s*date|birthday|date of birth|dob)\b[^\d]{0,20})'
+                   r'(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|[a-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2} [a-z]{3,9} \d{4})')
+
+
+def without_patient_details(question):
+    back = {}
+
+    def pid(m):
+        real = f'P{int(m[1]):03d}'
+        fake = next((f for f, v in back.items() if v == real), None) or f'P{990001 + len(back)}'
+        back[fake] = real
+        return fake
+
+    def born(m):
+        d = dates.parse(m[2])
+        fake = f'1900-01-{len(back) + 1:02d}'
+        back[fake] = d.isoformat() if d else m[2]
+        return m[1] + fake
+    return re.sub(r'(?i)\bp[\s-]?(\d{1,6})\b', pid, _BORN.sub(born, question)), back
+
+
+def put_back(text, back):
+    for fake, real in back.items():
+        text = text.replace(fake, real)
+    return text
+
+
 # ================================================================ 5. CHAT + JSON
 # One call to POST /v1/chat/completions. The parts that matter:
 #   model            which model answers
@@ -314,17 +393,25 @@ def messages(question, style='chat', prompt=None):
 #   temperature 0    the most likely answer every time, so the same question gives the same SQL
 #   max_tokens       a cap on the reply's length
 #   stop             text that ends the reply early (section 1)
-#   response_format  {"type": "json_object"} makes Ollama only produce valid JSON (when the model supports it)
+#   response_format  {"type": "json_object"} makes Ollama only produce valid JSON (when the model supports it);
+#                    "json_schema" makes Groq's gpt-oss models reply with exactly the two keys we read
 # The reply text is in response.choices[0].message.content.
+REPLY_SCHEMA = {'type': 'object', 'properties': {'sql': {'type': 'string'}, 'explanation': {'type': 'string'}},
+                'required': ['sql', 'explanation'], 'additionalProperties': False}
+
+
 def chat(question, model, prompt=None):
     settings = MODELS.get(model, {'prompt': 'chat', 'json_mode': True, 'stop': None, 'extra': {}})
     request = {'model': model, 'messages': messages(question, settings['prompt'], prompt), 'temperature': 0,
-               'max_tokens': MAX_TOKENS}
+               'max_tokens': settings.get('max_tokens', MAX_TOKENS)}
     if settings['stop']:
         request['stop'] = settings['stop']
-    if settings['json_mode']:
+    if settings['json_mode'] == 'schema':
+        request['response_format'] = {'type': 'json_schema',
+                                      'json_schema': {'name': 'query', 'strict': True, 'schema': REPLY_SCHEMA}}
+    elif settings['json_mode']:
         request['response_format'] = {'type': 'json_object'}
-    response = client().chat.completions.create(**request, extra_body=settings['extra'] or None)
+    response = client(model).chat.completions.create(**request, extra_body=settings['extra'] or None)
     return response.choices[0].message.content or ''
 
 
@@ -473,11 +560,15 @@ def ask(question, model=None, prompt=None, period=None):
     model, prompt = model or DEFAULT_MODEL, prompt or DEFAULT_PROMPT
     out = {'model': model, 'prompt': prompt, 'question': question, 'seconds': None, 'reply': '', 'sql': '',
            'explanation': '', 'status': 'ok', 'error': '', 'rows': None}
+    if on_groq(model) and not groq_key():
+        out.update(status='no_model', error='GROQ_API_KEY is not set')
+        return out
     start = time.time()
     try:
-        out['reply'] = chat(question, model, prompt)                  # step 1: ask the model
+        sent, back = without_patient_details(question) if on_groq(model) else (question, {})
+        out['reply'] = put_back(chat(sent, model, prompt), back)      # step 1: ask the model
     except Exception as e:
-        out.update(status='no_model', error=f'Couldn\'t reach {model} through Ollama at {OLLAMA_URL}: {e}')
+        out.update(status='no_model', error=no_reply(model, e))
         return out
     out['seconds'] = round(time.time() - start, 1)
     out['sql'], out['explanation'] = read_reply(out['reply'])        # step 2: read its JSON
@@ -503,7 +594,7 @@ def run_answer(out, period=None):
 # Run one question from the command line and print every step.
 if __name__ == '__main__':
     import argparse
-    parser = argparse.ArgumentParser(description='Ask a question about the released data with a local LLM.')
+    parser = argparse.ArgumentParser(description='Ask a question about the released data with an LLM.')
     parser.add_argument('question')
     parser.add_argument('--model', default=DEFAULT_MODEL, help=f'one of: {", ".join(MODELS)}')
     args = parser.parse_args()

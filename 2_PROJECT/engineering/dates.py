@@ -3,6 +3,7 @@
 # held as a bad row:
 #   03/22/1985, 3/22/1985, 03-22-1985     month/day/year (the standard)
 #   1985-03-22, 1985/03/22, 1985.03.22   year first
+#   03/22/85                              two-digit year: 20YY, or 19YY when 20YY is later than this year
 #   22-03-1985, 22/03/1985               day first, only when the first number can't be a month (over 12)
 #   March 22, 1985 / Mar 22 1985 / 22 March 1985
 # A value that isn't a real date (1985-02-30, 13/45/1985, 'soon') is left as it is and is reported.
@@ -11,7 +12,7 @@ import csv, io, re
 
 DATE_COLUMNS = ('birth_date', 'extract_date')
 _YEAR_FIRST = re.compile(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})')
-_YEAR_LAST = re.compile(r'(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})')
+_YEAR_LAST = re.compile(r'(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})')
 _NAMED = ('%B %d, %Y', '%B %d %Y', '%b %d, %Y', '%b %d %Y', '%d %B %Y', '%d %b %Y')
 
 
@@ -28,6 +29,8 @@ def parse(text):
             return date(y, mo, d)
         if m := _YEAR_LAST.fullmatch(s):
             a, b, y = map(int, m.groups())
+            if y < 100 and len(m[3]) == 2:
+                y += 2000 if 2000 + y <= date.today().year else 1900
             return date(y, b, a) if a > 12 else date(y, a, b)
     except ValueError:
         return None
