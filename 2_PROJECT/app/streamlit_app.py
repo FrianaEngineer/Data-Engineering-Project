@@ -1,6 +1,6 @@
 # Streamlit front end for the 2_PROJECT pipeline.
 # Run from the repo root:  uv run streamlit run 2_PROJECT/app/streamlit_app.py
-# Each role gets its own menu (MENUS at the bottom):
+# Before sign-in, anyone sees the welcome page (welcome.py). Then each role gets its own menu (MENUS at the bottom):
 #   Home               your tasks, most urgent first, with the fix for the most urgent one (Admin, Receptionist)
 #   Summary            hero cards from the latest run (or the last released gold in the database)
 #   Ask the data       plain questions (admissions, most common type / coverage) answered from core
@@ -20,14 +20,14 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import store, gates, pipeline, issues, events, snapshot, flags, changes, coverage_forms, fill_coverage_pdf, auth, approvals
-import coverage_cases, tasks, ui, core_sync, entry_checks, ask_rules, ask_ai
+import coverage_cases, tasks, ui, core_sync, entry_checks, ask_rules, ask_ai, welcome
 import dates, period
 # A running app keeps modules imported before an edit to them (an old store.py without a new table, or an
 # old build() signature, then fails here), so reload every app module on each run, each after the modules
 # it uses. store.py creates any new table on its next connection.
 import importlib
 for module in (period, store, issues, snapshot, events, changes, coverage_forms, fill_coverage_pdf, flags, gates, pipeline, auth,
-               core_sync, approvals, coverage_cases, tasks, ui, entry_checks, ask_rules, ask_ai):
+               core_sync, approvals, coverage_cases, tasks, ui, entry_checks, ask_rules, ask_ai, welcome):
     importlib.reload(module)
 from store import ROOT, DAY_COLUMNS, ENTERED_COLUMNS, MISSING, as_text
 from cities import ALL_CITIES
@@ -962,6 +962,23 @@ def core_panel(days):
             c[0].info(f'{len(s["reviews"])} row(s) the pipeline let through were held by the core\'s own checks.')
             if c[1].button('Review', key='core_to_review'):
                 open_page('issues')
+
+
+# Patients still admitted but missing from the latest day, on Rows to review: the welcome page counts them as an issue.
+def unconfirmed_discharges():
+    s = core_sync.status()
+    if not s.get('ready') or not len(s['pending']):
+        return
+    pending = s['pending']
+    with st.container(border=True, key='card_discharges'):
+        st.markdown(f'### Discharge not confirmed ({len(pending)})')
+        st.caption(f'Still admitted, but not in the list for {day_text(pending["missing_on"].iloc[0])}. Someone has to say whether '
+                   'they left.')
+        ui.show([{'Patient': r.patient_id, 'Admission': r.admission_id, 'Hospital': r.facility_id,
+                  'Last seen': day_text(r.last_seen) or '—'} for r in pending.itertuples()])
+        if auth.can('daily.edit') and st.button('Answer', key='issues_discharges'):
+            st.session_state['core_ask_discharge'] = True
+            st.rerun()
 
 
 # Rows the pipeline let through but the core's own checks held (core.review_items), on Rows to review after the
@@ -2010,6 +2027,7 @@ def page_issues():
         if auth.can('run.status'):
             run_status(run)
         rows_to_review(run)
+    unconfirmed_discharges()
     duplicate_review()
     core_reviews()
 
@@ -3305,7 +3323,8 @@ def context():
     core = core_sync.status()
     return {'run': run, 'period': current_period(), 'found': found, 'flags': flags_df, 'decidable': decidable, 'cases': cases, 'tasks': todo,
             'duplicates': pairs, 'duplicates_open': len(waiting),
-            'core_reviews': len(core['reviews']) if core.get('ready') else 0}
+            'core_reviews': len(core['reviews']) if core.get('ready') else 0,
+            'discharges': len(core['pending']) if core.get('ready') else 0}
 
 
 # Open another page; state preselects what it shows (a tab: daily_tab, cases_tab, approvals_tab; or an item).
@@ -3632,14 +3651,25 @@ def page_header(key, title):
                 st.rerun()
 
 
+# Before sign-in: the welcome page (totals only), then the sign-in form once Sign in is pressed. Signing out clears the
+# session, so it leads back to the welcome page.
+def show_sign_in(show=True):
+    st.session_state['sign_in_open'] = show
+
+
 if not auth.user():
-    auth.sign_in_page()
+    if st.session_state.get('sign_in_open'):
+        st.button('Back to the overview', key='to_welcome', icon=':material/arrow_back:', type='tertiary',
+                  on_click=show_sign_in, args=(False,))
+        auth.sign_in_page()
+    else:
+        welcome.page(show_sign_in)
     st.stop()
 ME = auth.user()
 store.keep_limits()
 CTX = context()
 COUNTS = {'home': len(CTX['tasks']), 'approvals': len(CTX['decidable']),
-          'issues': len(CTX['found']) + CTX['core_reviews'] + CTX['duplicates_open']}
+          'issues': len(CTX['found']) + CTX['core_reviews'] + CTX['duplicates_open'] + CTX['discharges']}
 if len(CTX['cases']):
     COUNTS['cases'] = (int((CTX['cases']['status'] == 'awaiting_verification').sum()) if auth.can('cases.verify') else
                        int(((CTX['cases']['status'] == 'returned') & (CTX['cases']['submitted_by'] == ME['username'])).sum())

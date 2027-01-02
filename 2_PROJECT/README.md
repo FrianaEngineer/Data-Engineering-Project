@@ -138,6 +138,7 @@ app/
                         Rows to review, Technical tools)
   ui.py                 Shared look: status pills, task cards, the red Fix needed panel, before/after diff table
  People and what they have to do
+  welcome.py            The page before sign-in: totals from core and issues by type, never a patient ID
   auth.py               Sign-in, and what each role may do
   demo_accounts.py      Writes the sign-in accounts to .streamlit/secrets.toml
   tasks.py              What each person has to do next (Home tasks, menu counts) and one-click duplicate fixes
